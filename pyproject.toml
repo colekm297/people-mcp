@@ -1,0 +1,26 @@
+[project]
+name = "people-mcp"
+version = "0.1.0"
+description = "Read-only, access-controlled MCP server over real OPM federal workforce data"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.2,<2", "duckdb>=1.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+people-mcp = "people_mcp.server:main"
+people-mcp-load = "people_mcp.load:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["people_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

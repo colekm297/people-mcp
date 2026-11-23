@@ -1,0 +1,23 @@
+{
+  "_note": "Demo principals. In production the caller identity comes from the authenticated session (for example an OAuth token mapped to HRIS security groups). Here it is chosen with the PEOPLE_MCP_CALLER environment variable when the server starts. The model never supplies it.",
+  "census_hrbp": {
+    "role": "SubAgency_HRBP",
+    "scope": {"sub_agency_code": "CM63"},
+    "description": "HR business partner for the U.S. Census Bureau. Sees Census Bureau only, including pay."
+  },
+  "commerce_comp": {
+    "role": "Agency_Comp_Analyst",
+    "scope": {"agency_code": "CM"},
+    "description": "Compensation analyst for the Department of Commerce. Sees all Commerce sub-agencies, including pay."
+  },
+  "noaa_manager": {
+    "role": "Unit_Manager_NoComp",
+    "scope": {"sub_agency_code": "CM54"},
+    "description": "Manager in NOAA. Counts only. Pay fields are redacted and pay tools are refused."
+  },
+  "bls_hrbp": {
+    "role": "SubAgency_HRBP",
+    "scope": {"sub_agency_code": "DLLS"},
+    "description": "HR business partner for the Bureau of Labor Statistics (Department of Labor)."
+  }
+}
