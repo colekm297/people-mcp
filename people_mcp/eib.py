@@ -278,7 +278,8 @@ def _validate_selection_counts(
             _check(
                 "supervisory_positions",
                 "WARN",
-                f"{supervisors} supervisory positions move; HRIS must assign managers in the new structure",
+                f"{_supervisor_count_text(moving, supervisors)} supervisory positions move; "
+                "HRIS must assign managers in the new structure",
             )
         )
     checks.append(
@@ -289,6 +290,15 @@ def _validate_selection_counts(
         )
     )
     return checks
+
+
+def _supervisor_count_text(moving: int, supervisors: int) -> str:
+    """Show the supervisor count only when it and the non-supervisor remainder
+    are both safe, so neither can be read off or recovered by subtraction."""
+    rest = moving - supervisors
+    if supervisors >= MIN_CELL and (rest == 0 or rest >= MIN_CELL):
+        return str(supervisors)
+    return "some"
 
 
 def _build_draft_rows(
@@ -389,14 +399,15 @@ def _build_diff(
         "source": {
             "org": src_label,
             "before": suppress_scalar(src_before),
-            "after": suppress_scalar(src_before - moving),
+            # A hidden move must also hide "after", or before - after recovers it.
+            "after": suppress_scalar(src_before - moving) if moving_cell else None,
             "change": -moving_cell if moving_cell else None,
         },
         "target": (
             {
                 "org": target_label,
                 "before": suppress_scalar(tgt_before),
-                "after": suppress_scalar(tgt_before + moving),
+                "after": suppress_scalar(tgt_before + moving) if moving_cell else None,
                 "change": moving_cell,
             }
             if target_visible

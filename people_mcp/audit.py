@@ -6,6 +6,7 @@ breaks the chain and `verify()` detects the exact failure point.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ GENESIS_HASH = "0" * 64
 
 
 class AuditLog:
-    """Thread-safe append-only audit log with SHA-256 hash chaining."""
+    """Thread- and process-safe append-only audit log with SHA-256 hash chaining."""
 
     def __init__(self, path: Path | None = None) -> None:
         self._explicit_path = path
@@ -44,7 +45,10 @@ class AuditLog:
     ) -> dict[str, Any]:
         target = self.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock:
+        # threading.Lock covers threads; flock covers the separate server
+        # processes the README configures, which share one audit file.
+        with self._lock, open(target.with_suffix(".lock"), "a") as lock_handle:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
             entry: dict[str, Any] = {
                 "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 "caller": caller,
@@ -60,6 +64,7 @@ class AuditLog:
             line = json.dumps(entry, sort_keys=True, default=str)
             with open(target, "a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
+                handle.flush()
         return entry
 
     def verify(self) -> tuple[bool, int]:

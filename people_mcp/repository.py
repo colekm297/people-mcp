@@ -234,7 +234,14 @@ class WorkforceRepository:
             f"{group_sql}order by n_with_pay desc"
         )
         rows = self._query(sql, [period, *params])
-        n_sup = suppress_small_cells(rows, "n_with_pay", ("p25", "median", "p75", "mean"))
+        n_sup = suppress_small_cells(
+            rows, "n_with_pay", ("p25", "median", "p75", "mean", "n_pay_redacted_by_opm")
+        )
+        for row in rows:
+            redacted_n = row.get("n_pay_redacted_by_opm")
+            if redacted_n is not None and 0 < redacted_n < MIN_CELL:
+                row["n_pay_redacted_by_opm"] = None
+                n_sup += 1
         return {
             "as_of": period,
             "rows": rows,
