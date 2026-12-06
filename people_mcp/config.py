@@ -16,6 +16,7 @@ class Settings:
     principals_path: Path
     audit_log_path: Path
     eib_out_dir: Path
+    staging_db_path: Path
 
     @classmethod
     def from_env(cls, root: Path = PROJECT_ROOT) -> Settings:
@@ -28,4 +29,7 @@ class Settings:
                 os.environ.get("PEOPLE_MCP_AUDIT", root / "audit" / "audit.jsonl")
             ),
             eib_out_dir=Path(os.environ.get("PEOPLE_MCP_OUT", root / "out" / "eib")),
+            staging_db_path=Path(
+                os.environ.get("PEOPLE_MCP_STAGING", root / "out" / "staged_changes.sqlite")
+            ),
         )

@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "tenure_distribution",
     "compare_units",
     "propose_reorg_eib",
+    "propose_org_change",
 }
 
 

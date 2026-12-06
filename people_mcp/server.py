@@ -23,7 +23,8 @@ SERVER_INSTRUCTIONS = (
     "Results are filtered in server code to the caller's security scope before reaching the model; "
     "cells under 5 people are suppressed (null) and compensation may be REDACTED for the caller's "
     "role. Do not attempt to infer suppressed or redacted values. Reorg proposals generate DRAFT "
-    "files for human HRIS review only and never load changes into any system."
+    "files for human HRIS review only and never load changes into any system. Org change "
+    "proposals are staged as PENDING_CONFIRMATION; only a person can confirm them."
 )
 
 Filters = Annotated[
@@ -142,6 +143,47 @@ def create_server(service: PeopleService, principal: Principal) -> FastMCP:
             reason=reason,
         )
 
+    @mcp.tool()
+    def propose_org_change(
+        idempotency_key: Annotated[
+            str,
+            Field(
+                description=(
+                    "Caller-chosen key, 8..128 chars of [A-Za-z0-9._:-]. Reuse the same key when "
+                    "retrying the same request; a retry returns the original proposal and never "
+                    "creates a second one."
+                )
+            ),
+        ],
+        source_sub_agency: str,
+        target_org: Annotated[
+            str, Field(description="Existing sub_agency code, or the name of a new organization")
+        ],
+        effective_date: Annotated[str, Field(description="ISO date YYYY-MM-DD, in the future")],
+        selection: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description=(
+                    "Position selection filters: occupation_series, duty_state, grade, "
+                    "supervisory_status, work_schedule"
+                )
+            ),
+        ] = None,
+        reason: str = "Reorganization",
+    ) -> dict[str, Any]:
+        """Stage an org change as PENDING_CONFIRMATION. This never applies the change: a person must
+        review it and confirm it outside this server's tools. Show the person the summary and next_step."""
+        return service.propose_org_change(
+            principal,
+            idempotency_key=idempotency_key,
+            source_sub_agency=source_sub_agency,
+            target_org=target_org,
+            effective_date=effective_date,
+            selection=selection,
+            reason=reason,
+        )
+
+    # confirm_org_change is deliberately NOT registered: the model can ask, never commit.
     return mcp
 
 

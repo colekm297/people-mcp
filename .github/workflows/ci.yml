@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Build synthetic fixture
+        run: python -m people_mcp.synthetic --out data/synthetic.duckdb
+      - name: Test (full suite; any skip fails the job)
+        env:
+          PEOPLE_MCP_DB: data/synthetic.duckdb
+          PEOPLE_MCP_REQUIRE_DB: "1"
+        run: python -m pytest -q -rs
