@@ -11,7 +11,11 @@ from typing import Literal
 
 MIN_CELL = 5
 REDACTED = "REDACTED"
-SUPPRESSED_NOTE = f"cells with n < {MIN_CELL} are suppressed (value None)"
+SUPPRESSED_NOTE = (
+    f"suppressed cells (value None) are hidden either because n < {MIN_CELL} or via "
+    "secondary suppression (hiding the next smallest cell so totals cannot be subtracted "
+    f"to expose a small cell); never assume a suppressed cell has fewer than {MIN_CELL} people"
+)
 
 MAX_GROUP_BY = 3
 MAX_FILTER_VALUES = 50

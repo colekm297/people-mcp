@@ -62,3 +62,17 @@ def test_tiny_sub_agency_still_suppressed_for_comp_analyst(call, comp):
     # MBDA (CM59) is a real, very small sub-agency; grouping it finely must hide cells.
     out = call("headcount", comp, group_by=["grade"], filters={"sub_agency": "CM59"})
     assert all(c >= MIN_CELL for c in _counts(out["rows"], "headcount"))
+
+
+def test_secondary_suppression_note_and_indistinguishable_rows():
+    from people_mcp.domain import SUPPRESSED_NOTE
+    from people_mcp.server import SERVER_INSTRUCTIONS
+
+    assert "secondary suppression" in SUPPRESSED_NOTE.lower()
+    assert "never assume" in SUPPRESSED_NOTE.lower()
+    assert "secondary suppression" in SERVER_INSTRUCTIONS.lower()
+
+    rows = [{"n": 5000}, {"n": 2952}, {"n": 1}]
+    assert suppress_small_cells(rows, "n") == 2
+    # Primary and secondary suppressed cells must stay indistinguishable to avoid leaking which cell is < MIN_CELL.
+    assert rows[1] == rows[2] == {"n": None, "suppressed": True}

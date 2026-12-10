@@ -21,8 +21,10 @@ from .service import PeopleService
 SERVER_INSTRUCTIONS = (
     "Read-only US federal workforce analytics (OPM record-level data, Commerce and Labor). "
     "Results are filtered in server code to the caller's security scope before reaching the model; "
-    "cells under 5 people are suppressed (null) and compensation may be REDACTED for the caller's "
-    "role. Do not attempt to infer suppressed or redacted values. Reorg proposals generate DRAFT "
+    "cells under 5 people are suppressed (null), and a second larger cell may also be suppressed "
+    "(secondary suppression) to prevent subtraction from totals; never assume a suppressed cell "
+    "has fewer than 5 people. Compensation may be REDACTED for the caller's role. Do not attempt "
+    "to infer suppressed or redacted values. Reorg proposals generate DRAFT "
     "files for human HRIS review only and never load changes into any system. Org change "
     "proposals are staged as PENDING_CONFIRMATION; only a person can confirm them."
 )
