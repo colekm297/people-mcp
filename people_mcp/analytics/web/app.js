@@ -14,23 +14,28 @@ const state = {
 };
 
 const els = {
+  body: document.body,
+  bar: document.getElementById("bar"),
+  seg: document.getElementById("seg"),
   tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
   viewChat: document.getElementById("view-chat"),
   viewDashboard: document.getElementById("view-dashboard"),
   roleSelect: document.getElementById("role-select"),
+  roleFull: document.getElementById("role-full"),
+  roleShort: document.getElementById("role-short"),
   newChatBtn: document.getElementById("new-chat-btn"),
-  metricsBtn: document.getElementById("metrics-btn"),
-  brandLink: document.getElementById("brand-link"),
+  trayNewBtn: document.getElementById("tray-new-btn"),
+  browseMetrics: document.getElementById("browse-metrics"),
+  browseLabel: document.getElementById("browse-label"),
   emptyState: document.getElementById("empty-state"),
   promptList: document.getElementById("prompt-list"),
   messages: document.getElementById("messages"),
-  chatScroll: document.getElementById("chat-scroll"),
   composerForm: document.getElementById("composer-form"),
   composerInput: document.getElementById("composer-input"),
   sendBtn: document.getElementById("send-btn"),
   pinCount: document.getElementById("pin-count"),
   dashboardScope: document.getElementById("dashboard-scope"),
-  dashboardGov: document.getElementById("dashboard-gov"),
+  dashboardPins: document.getElementById("dashboard-pins"),
   dashboardEmpty: document.getElementById("dashboard-empty"),
   dashboardGrid: document.getElementById("dashboard-grid"),
   gotoChatBtn: document.getElementById("goto-chat-btn"),
@@ -41,6 +46,67 @@ const els = {
   drawerClose: document.getElementById("drawer-close"),
   tooltip: document.getElementById("chart-tooltip"),
 };
+
+/* The three ways in. Each prompt is the catalog's own wording when the catalog has it. */
+const STARTERS = [
+  {
+    mark: "m-leave",
+    title: "Deferred Resignations vs. core quits",
+    line: "Which departments lost the most people to the DRP wave, set against regular quits.",
+    match: /deferred resignation/i,
+    prompt: "Which departments saw the biggest Deferred Resignation wave versus regular voluntary quits since September 2025?",
+  },
+  {
+    mark: "m-drivers",
+    title: "What drives attrition",
+    line: "How 2024 leadership trust, supervisor effectiveness and workload predicted who left.",
+    match: /leadership trust, supervisor effectiveness/i,
+    prompt: "How did 2024 leadership trust, supervisor effectiveness, and workload predict 2025–2026 voluntary attrition?",
+  },
+  {
+    mark: "m-ai",
+    title: "Which federal roles face AI automation",
+    line: "Automation versus augmentation share by function, with attrition and hiring beside it.",
+    match: /automation share versus augmentation/i,
+    prompt: "Which functions have the highest AI task automation share versus augmentation share, and how do their attrition and hiring compare?",
+  },
+];
+
+const icon = (name, cls = "ic") => `<svg class="${cls}" aria-hidden="true"><use href="#${name}"/></svg>`;
+
+/* A soft green wash spreads from the finger on press (the approved OptionRow feel). */
+function inkPress(node) {
+  node.addEventListener("pointerdown", (ev) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const box = node.getBoundingClientRect();
+    const dot = document.createElement("span");
+    dot.className = "ink";
+    dot.style.left = `${ev.clientX - box.left}px`;
+    dot.style.top = `${ev.clientY - box.top}px`;
+    node.prepend(dot);
+    const scale = Math.max(box.width, box.height) / 12;
+    const grow = dot.animate([{ transform: "scale(.4)", opacity: 0 }, { transform: `scale(${scale})`, opacity: 1 }], {
+      duration: 420,
+      easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+      fill: "forwards",
+    });
+    const done = () => {
+      node.removeEventListener("pointerup", done);
+      node.removeEventListener("pointerleave", done);
+      node.removeEventListener("pointercancel", done);
+      grow.finished.catch(() => {}).finally(() => {
+        dot.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: "forwards" }).finished.then(() => dot.remove()).catch(() => dot.remove());
+      });
+    };
+    node.addEventListener("pointerup", done);
+    node.addEventListener("pointerleave", done);
+    node.addEventListener("pointercancel", done);
+  });
+}
+
+function clockTime(d = new Date()) {
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase().replace(/\s+/g, " ");
+}
 
 /* --- SAFE LIGHTWEIGHT MARKDOWN RENDERER --- */
 
@@ -290,16 +356,38 @@ function buildSortableTable(container, visual) {
   paint();
 }
 
-/* --- VISUAL CARD RENDERING (Charts & Tables ONLY get Pin button) --- */
+/* --- VISUAL CARD RENDERING (Charts & Tables ONLY get a Pin button) --- */
+
+function actionButton({ iconName, long, short = null, label = null, cls = "" }) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `btn-pin ${cls}`.trim();
+  const shortHtml = short === null ? "" : `<span class="lbl-short">${escapeHtml(short)}</span>`;
+  const longHtml = long ? `<span class="${short === null ? "" : "lbl-long"}">${escapeHtml(long)}</span>` : "";
+  b.innerHTML = `${icon(iconName)}${longHtml}${shortHtml}`;
+  if (!long && !short) b.classList.add("is-icon");
+  if (label) {
+    b.setAttribute("aria-label", label);
+    b.title = label;
+  }
+  return b;
+}
+
+function setPinLook(btn, pinned) {
+  btn.classList.toggle("is-pinned", pinned);
+  btn.innerHTML = pinned
+    ? `${icon("i-check")}<span>Pinned</span>`
+    : `${icon("i-pin")}<span class="lbl-long">Pin to Dashboard</span><span class="lbl-short">Pin</span>`;
+  btn.setAttribute("aria-pressed", pinned ? "true" : "false");
+  btn.title = pinned ? "Unpin from Dashboard" : "Pin to Dashboard";
+}
 
 function createVisualCard(visual, { question = "", provenance = {}, mode = "chat", pinId = null, accessDenied = false, accessDeniedReason = null, reorder = null }) {
   // Only charts and tables become cards (and are pinnable). Anything else is prose.
   if (!visual || (visual.kind !== "chart" && visual.kind !== "table")) return null;
   const card = document.createElement("div");
   card.className = "visual-card";
-  if (mode === "dashboard" && visual.kind === "table") {
-    card.classList.add("is-wide");
-  }
+  if (mode === "dashboard" && visual.kind === "table") card.classList.add("is-wide");
 
   const head = document.createElement("div");
   head.className = "visual-head";
@@ -308,7 +396,8 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
   titles.className = "visual-titles";
   const h3 = document.createElement("h3");
   h3.className = "visual-title";
-  h3.textContent = visual.title || "Result";
+  // keep hyphenated words like "Take-up" whole when the title wraps
+  h3.textContent = String(visual.title || "Result").replace(/(\w)-(\w)/g, "$1\u2011$2");
   titles.appendChild(h3);
   if (visual.subtitle) {
     const sub = document.createElement("p");
@@ -321,83 +410,60 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
   const actions = document.createElement("div");
   actions.className = "visual-actions";
 
-  if (visual.kind === "table" && !accessDenied) {
-    const csvBtn = document.createElement("button");
-    csvBtn.type = "button";
-    csvBtn.className = "btn-pin";
-    csvBtn.textContent = "CSV";
-    csvBtn.addEventListener("click", () => downloadCsv(visual));
-    actions.appendChild(csvBtn);
-  }
-
-  if (mode === "chat" && (visual.kind === "chart" || visual.kind === "table")) {
+  if (mode === "chat") {
     const pinBtn = document.createElement("button");
     pinBtn.type = "button";
     pinBtn.className = "btn-pin";
-    const existingPin = state.pinnedVisualIds.get(visual.id);
-    if (existingPin) {
-      pinBtn.classList.add("is-pinned");
-      pinBtn.textContent = "Pinned";
-    } else {
-      pinBtn.textContent = "Pin to Dashboard";
-    }
+    setPinLook(pinBtn, state.pinnedVisualIds.has(visual.id));
     pinBtn.addEventListener("click", async () => {
       const currentPin = state.pinnedVisualIds.get(visual.id);
-      if (currentPin) {
-        await unpinItem(currentPin, visual.id);
-        pinBtn.classList.remove("is-pinned");
-        pinBtn.textContent = "Pin to Dashboard";
-      } else {
-        pinBtn.disabled = true;
-        try {
+      pinBtn.disabled = true;
+      try {
+        if (currentPin) {
+          await unpinItem(currentPin, visual.id);
+          setPinLook(pinBtn, false);
+        } else {
           const created = await pinItem(visual, question, provenance);
           state.pinnedVisualIds.set(visual.id, created.id);
-          pinBtn.classList.add("is-pinned");
-          pinBtn.textContent = "Pinned";
-        } finally {
-          pinBtn.disabled = false;
+          setPinLook(pinBtn, true);
         }
+      } catch {
+        pinBtn.title = "Could not reach the server. Try again.";
+      } finally {
+        pinBtn.disabled = false;
       }
     });
     actions.appendChild(pinBtn);
   } else if (mode === "dashboard" && pinId) {
     if (reorder && reorder.total > 1) {
-      const group = document.createElement("div");
-      group.className = "reorder";
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", "Reorder pin");
       [
-        ["Up", -1, reorder.index === 0],
-        ["Down", 1, reorder.index === reorder.total - 1],
-      ].forEach(([label, delta, disabled]) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "btn-pin";
-        b.textContent = label;
+        ["i-up", "Move up", -1, reorder.index === 0],
+        ["i-down", "Move down", 1, reorder.index === reorder.total - 1],
+      ].forEach(([iconName, label, delta, disabled]) => {
+        const b = actionButton({ iconName, label, cls: "reorder-btn" });
         b.disabled = disabled;
-        b.setAttribute("aria-label", `Move pin ${label.toLowerCase()}`);
+        b.dataset.delta = String(delta);
         b.addEventListener("click", () => reorder.onMove(delta));
-        group.appendChild(b);
+        actions.appendChild(b);
       });
-      actions.appendChild(group);
     }
-
-    const detBtn = document.createElement("button");
-    detBtn.type = "button";
-    detBtn.className = "btn-pin";
-    detBtn.textContent = "Details";
-    detBtn.addEventListener("click", () => openProvenanceDrawer(provenance));
+    const detBtn = actionButton({ iconName: "i-ledger", long: "Details", label: "How this was calculated" });
+    detBtn.addEventListener("click", () => openProvenanceDrawer(provenance, detBtn));
     actions.appendChild(detBtn);
 
-    const unpinBtn = document.createElement("button");
-    unpinBtn.type = "button";
-    unpinBtn.className = "btn-pin";
-    unpinBtn.textContent = "Unpin";
+    const unpinBtn = actionButton({ iconName: "i-x", long: "Unpin" });
     unpinBtn.addEventListener("click", async () => {
+      unpinBtn.disabled = true;
       await unpinItem(pinId, visual.id);
       await loadAndRenderDashboard();
     });
     actions.appendChild(unpinBtn);
+  }
+
+  if (visual.kind === "table" && !accessDenied) {
+    const csvBtn = actionButton({ iconName: "i-save", long: "CSV", label: "Download as CSV" });
+    csvBtn.addEventListener("click", () => downloadCsv(visual));
+    actions.prepend(csvBtn);
   }
 
   head.appendChild(actions);
@@ -406,40 +472,50 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
   if (accessDenied) {
     const denied = document.createElement("div");
     denied.className = "pin-denied";
-    denied.innerHTML = `<strong>Blocked under current role.</strong> ${escapeHtml(accessDeniedReason || "Outside your active security scope.")}`;
+    denied.innerHTML = `${icon("i-lock")}<p><strong>Blocked under this role.</strong> ${escapeHtml(accessDeniedReason || "Outside your active security scope.")}</p>`;
     card.appendChild(denied);
     return card;
   }
 
   const body = document.createElement("div");
   body.className = "visual-body";
-  if (visual.kind === "chart") {
-    renderChart(body, visual, els.tooltip);
-  } else if (visual.kind === "table") {
-    buildSortableTable(body, visual);
-  }
   card.appendChild(body);
+  if (visual.kind === "chart") renderChart(body, visual, els.tooltip);
+  else buildSortableTable(body, visual);
   return card;
 }
 
-/* --- DETAIL DRAWER (R3 / R39) --- */
+/* --- DETAIL: right panel on desktop, sheet on a phone (R3 / R39) --- */
 
-function showDrawer(title) {
+let drawerReturn = null;
+
+function showDrawer(title, trigger) {
+  drawerReturn = trigger || document.activeElement;
   els.drawerTitle.textContent = title;
   els.drawerBody.scrollTop = 0;
-  els.drawerScrim.hidden = false;
-  els.drawer.hidden = false;
-  els.drawerClose.focus();
+  els.drawer.inert = false;
+  els.drawer.classList.add("is-open");
+  els.drawerScrim.classList.add("is-open");
+  els.drawerClose.focus({ preventScroll: true });
 }
 
-function openMetricsDrawer() {
+function closeDrawer() {
+  if (!els.drawer.classList.contains("is-open")) return;
+  els.drawer.classList.remove("is-open");
+  els.drawerScrim.classList.remove("is-open");
+  els.drawer.inert = true;
+  if (drawerReturn && document.contains(drawerReturn)) drawerReturn.focus({ preventScroll: true });
+  drawerReturn = null;
+}
+
+function openMetricsDrawer(trigger) {
   const cat = state.catalog;
   els.drawerBody.innerHTML = "";
   if (!cat || !(cat.categories || []).length) {
     const p = document.createElement("p");
     p.textContent = "The metric catalog is not available right now.";
     els.drawerBody.appendChild(p);
-    showDrawer("Metrics");
+    showDrawer("Metrics", trigger);
     return;
   }
   const caveats = cat.caveats || {};
@@ -486,10 +562,11 @@ function openMetricsDrawer() {
       const ask = document.createElement("button");
       ask.type = "button";
       ask.className = "link-btn";
-      ask.textContent = "Ask about this";
+      ask.innerHTML = `${icon("i-ask")}<span>Ask about this</span>`;
       ask.setAttribute("aria-label", `Ask about ${m.name}`);
       ask.addEventListener("click", () => {
-        closeProvenanceDrawer();
+        drawerReturn = null;
+        closeDrawer();
         switchTab("chat");
         sendMessage(`Tell me about ${m.name}`);
       });
@@ -498,41 +575,50 @@ function openMetricsDrawer() {
     });
     els.drawerBody.appendChild(section);
   });
-  showDrawer("Metrics");
+  showDrawer("Metrics", trigger);
 }
 
-function openProvenanceDrawer(prov) {
+function section(title, html) {
+  return `<div class="detail-section"><h3>${escapeHtml(title)}</h3>${html}</div>`;
+}
+
+function openProvenanceDrawer(prov, trigger) {
   const p = prov || {};
-  const datasets = (p.datasets || []).map((d) => `<li>${escapeHtml(d)}</li>`).join("");
-  const caveats = (p.caveats || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
-  const fallbackHtml = p.fallback_note
-    ? `<div class="detail-section"><h3>Hierarchical Driver Fallback</h3><div class="detail-box">${escapeHtml(p.fallback_note)}</div></div>`
-    : "";
-
-  els.drawerBody.innerHTML = `
-    <div class="detail-section">
-      <h3>Analytics Layer</h3>
-      <p>${escapeHtml(p.engine_layer || "Pre-Aggregated Cube")}</p>
-    </div>
-    <div class="detail-section">
-      <h3>Active Role Scope</h3>
-      <p>${escapeHtml(p.role_scope || "Enterprise Analyst")}</p>
-    </div>
-    <div class="detail-section">
-      <h3>Disclosure & Privacy Checks</h3>
-      <p>Pay redacted: <strong>${p.pay_redacted ? "Yes" : "No"}</strong> | Small cells suppressed (n &lt; 5): <strong>${Number(p.cells_suppressed || 0)}</strong></p>
-    </div>
-    ${fallbackHtml}
-    ${datasets ? `<div class="detail-section"><h3>Public Datasets Joined</h3><ul>${datasets}</ul></div>` : ""}
-    ${p.sql_preview ? `<div class="detail-section"><h3>Execution Summary</h3><div class="detail-box">${escapeHtml(p.sql_preview)}</div></div>` : ""}
-    ${caveats ? `<div class="detail-section"><h3>Known Data Caveats</h3><ul>${caveats}</ul></div>` : ""}
-  `;
-  showDrawer("How this was calculated");
-}
-
-function closeProvenanceDrawer() {
-  els.drawer.hidden = true;
-  els.drawerScrim.hidden = true;
+  const list = (items) => `<ul>${items.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`;
+  const tools = (p.tools_called || []).filter(Boolean);
+  const summaries = (p.tool_summaries || []).filter((t) => t && t.name);
+  const clean = (t) => String(t ?? "").replace(/\s*\u00b7\s*/g, ", ");
+  const sqlRan = (p.sql_executed || []).map((q) => (typeof q === "string" ? q : q && (q.sql || q.query))).filter(Boolean);
+  const parts = [
+    section("Analytics layer", `<p>${escapeHtml(p.engine_layer || "Pre-aggregated cube")}</p>`),
+    section("Asked as", `<p>${escapeHtml(p.role_scope || activeRole()?.scope_summary || "Enterprise Analyst")}</p>`),
+  ];
+  if (summaries.length) {
+    parts.push(section("Tools called", `<ul class="tool-steps">${summaries.map((t) => `<li><code>${escapeHtml(t.name)}</code> ${escapeHtml(clean(t.summary))}</li>`).join("")}</ul>`));
+  } else if (tools.length) {
+    parts.push(section("Tools called", `<div class="tool-list">${tools.map((t) => `<code>${escapeHtml(t)}</code>`).join("")}</div>`));
+  }
+  parts.push(
+    section(
+      "Privacy checks",
+      `<p>Pay redacted: <strong>${p.pay_redacted ? "Yes" : "No"}</strong><br>Small cells suppressed (n &lt; 5): <strong>${Number(p.cells_suppressed || 0)}</strong></p>`
+    )
+  );
+  if (p.fallback_note) parts.push(section("Hierarchical driver fallback", `<div class="detail-box">${escapeHtml(p.fallback_note)}</div>`));
+  if ((p.datasets || []).length) parts.push(section("Public datasets joined", list(p.datasets)));
+  if (sqlRan.length) parts.push(section("SQL executed", sqlRan.map((q) => `<div class="detail-box">${escapeHtml(q)}</div>`).join("")));
+  else if (p.sql_preview) parts.push(section("What ran", `<div class="detail-box">${escapeHtml(clean(p.sql_preview))}</div>`));
+  const model = [];
+  if (p.llm_mode) model.push(`Mode: ${p.llm_mode}`);
+  if (p.model || p.llm_model) model.push(`Model: ${p.model || p.llm_model}`);
+  const cost = p.turn_cost_usd ?? p.cost_usd;
+  if (cost != null && Number.isFinite(Number(cost))) model.push(`Cost of this answer: $${Number(cost).toFixed(4)}`);
+  if (p.api_rounds) model.push(`Model rounds: ${Number(p.api_rounds)}`);
+  if (p.latency_ms != null && Number.isFinite(Number(p.latency_ms))) model.push(`Time: ${(Number(p.latency_ms) / 1000).toFixed(1)}s`);
+  if (model.length) parts.push(section("Model", `<p>${model.map(escapeHtml).join("<br>")}</p>`));
+  if ((p.caveats || []).length) parts.push(section("Known data caveats", list(p.caveats)));
+  els.drawerBody.innerHTML = parts.join("");
+  showDrawer("How this was calculated", trigger);
 }
 
 /* --- API CALLS --- */
@@ -555,13 +641,22 @@ async function unpinItem(pinId, visualId) {
   await refreshPinCount();
 }
 
-async function refreshPinCount() {
-  const res = await fetch("api/pins");
-  if (!res.ok) return;
-  const data = await res.json();
-  state.pins = data.pins || [];
+function paintPinCount() {
   els.pinCount.textContent = String(state.pins.length);
   els.pinCount.hidden = state.pins.length === 0;
+  placeSeg();
+}
+
+async function refreshPinCount() {
+  try {
+    const res = await fetch("api/pins");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.pins = data.pins || [];
+    paintPinCount();
+  } catch {
+    /* the count waits for the next answer */
+  }
 }
 
 let dashboardToken = 0;
@@ -575,16 +670,32 @@ function roleScopeName(role) {
   return m ? m[1] : (role && role.short_label) || "";
 }
 
+function shortRoleName(role) {
+  if (!role) return "";
+  const m = /\(([^)]+)\)/.exec(role.short_label || "");
+  if (m) return m[1];
+  return String(role.short_label || role.label || "").split(/\s+/)[0] || "";
+}
+
+function paintRole() {
+  const role = activeRole();
+  if (!role) return;
+  els.roleFull.textContent = role.short_label;
+  els.roleShort.textContent = shortRoleName(role);
+  placeSeg();
+}
+
 function renderGovernance() {
   const pins = state.pins;
   const role = activeRole();
+  els.dashboardScope.innerHTML = role ? `<strong>${escapeHtml(role.label)}</strong>, ${escapeHtml(role.scope_summary)}` : "";
   if (!pins.length || !role) {
-    els.dashboardGov.hidden = true;
-    els.dashboardGov.textContent = "";
+    els.dashboardPins.hidden = true;
+    els.dashboardPins.textContent = "";
     return;
   }
   const n = pins.length;
-  const parts = [`${n} pinned ${n === 1 ? "item" : "items"} under ${role.short_label}`];
+  const parts = [`${n} pinned ${n === 1 ? "item" : "items"}, re-checked for this role`];
   const denied = pins.filter((p) => p.access_denied);
   const payBlocked = denied.filter((p) => /pay|compensation|salary/i.test(p.access_denied_reason || "")).length;
   const scopeBlocked = denied.length - payBlocked;
@@ -593,8 +704,8 @@ function renderGovernance() {
   if (payBlocked) parts.push(`${payBlocked} blocked by pay policy`);
   if (scopeBlocked) parts.push(`${scopeBlocked} blocked by access scope`);
   if (state.orderNote) parts.push(state.orderNote);
-  els.dashboardGov.textContent = parts.join(" | ");
-  els.dashboardGov.hidden = false;
+  els.dashboardPins.textContent = parts.join(" | ");
+  els.dashboardPins.hidden = false;
 }
 
 function renderDashboardPins() {
@@ -627,9 +738,9 @@ async function movePin(pinId, delta) {
   renderDashboardPins();
   const moved = els.dashboardGrid.querySelector(`[data-pin-id="${CSS.escape(pinId)}"]`);
   if (moved) {
-    const buttons = Array.from(moved.querySelectorAll(".reorder button"));
-    const target = buttons[delta < 0 ? 0 : 1];
-    (target && !target.disabled ? target : buttons.find((b) => !b.disabled))?.focus();
+    const buttons = Array.from(moved.querySelectorAll(".reorder-btn"));
+    const target = buttons.find((b) => b.dataset.delta === String(delta));
+    (target && !target.disabled ? target : buttons.find((b) => !b.disabled))?.focus({ preventScroll: true });
     moved.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
   try {
@@ -647,25 +758,49 @@ async function movePin(pinId, delta) {
 
 async function loadAndRenderDashboard() {
   const token = ++dashboardToken;
-  const role = activeRole();
-  els.dashboardScope.textContent = role ? `${role.label} | ${role.scope_summary}` : "";
-
-  const res = await fetch("api/pins/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role_id: state.roleId }),
-  });
-  if (!res.ok || token !== dashboardToken) return;
-  const data = await res.json();
+  renderGovernance();
+  let data;
+  try {
+    const res = await fetch("api/pins/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role_id: state.roleId }),
+    });
+    if (!res.ok || token !== dashboardToken) return;
+    data = await res.json();
+  } catch {
+    return;
+  }
   if (token !== dashboardToken) return;
   state.pins = data.pins || [];
   state.orderNote = "";
-  els.pinCount.textContent = String(state.pins.length);
-  els.pinCount.hidden = state.pins.length === 0;
+  paintPinCount();
   renderDashboardPins();
 }
 
 /* --- CHAT FLOW --- */
+
+function thinkingNode() {
+  const node = document.createElement("div");
+  node.className = "turn-loading";
+  node.setAttribute("role", "status");
+  node.innerHTML = `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.600c0-.9.6-1.500 1.500-1.500h11c.9 0 1.500.6 1.500 1.500v8c0 .9-.6 1.500-1.500 1.500h-6.200l-3.900 3.200v-3.200h-.9c-.9 0-1.500-.6-1.500-1.500z"/><path class="dot" d="M8.800 10.700h.01"/><path class="dot" d="M12 10.700h.01"/><path class="dot" d="M15.200 10.700h.01"/></svg><span>Analyzing workforce data</span><span class="secs"></span>`;
+  const secs = node.querySelector(".secs");
+  const started = performance.now();
+  const timer = setInterval(() => {
+    const s = Math.floor((performance.now() - started) / 1000);
+    secs.textContent = s >= 2 ? `${s}s` : "";
+  }, 500);
+  node.stop = () => clearInterval(timer);
+  return node;
+}
+
+function noticeNode(text) {
+  const div = document.createElement("div");
+  div.className = "access-notice";
+  div.innerHTML = `${icon("i-lock")}<div class="turn-prose">${renderMarkdown(text)}</div>`;
+  return div;
+}
 
 async function sendMessage(text) {
   const msg = text.trim();
@@ -678,12 +813,11 @@ async function sendMessage(text) {
   userDiv.className = "turn-user";
   userDiv.textContent = msg;
   els.messages.appendChild(userDiv);
+  setMode();
 
-  const loading = document.createElement("div");
-  loading.className = "turn-loading";
-  loading.textContent = "Querying OPM, FEVS and O*NET cubes";
+  const loading = thinkingNode();
   els.messages.appendChild(loading);
-  window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }));
 
   try {
     const res = await fetch("api/chat", {
@@ -693,17 +827,15 @@ async function sendMessage(text) {
         message: msg,
         role_id: state.roleId,
         session_id: state.sessionId,
-        history: state.history.slice(-8),
+        history: state.history.slice(-12),
       }),
     });
     const data = await res.json();
+    loading.stop();
     loading.remove();
 
     if (!res.ok) {
-      const errDiv = document.createElement("div");
-      errDiv.className = "access-notice";
-      errDiv.textContent = data.error || "Unable to answer that query right now.";
-      els.messages.appendChild(errDiv);
+      els.messages.appendChild(noticeNode(data.error || "Unable to answer that right now."));
       return;
     }
 
@@ -714,24 +846,30 @@ async function sendMessage(text) {
     const turn = document.createElement("article");
     turn.className = "turn-assistant";
 
+    const mark = document.createElement("p");
+    mark.className = "turn-mark";
+    mark.innerHTML = `${icon("m-pa", "brand-mark")}<span class="mk">Answered ${escapeHtml(clockTime())}</span>`;
+    turn.appendChild(mark);
+
     if (String(data.answer_markdown || "").trim()) {
-      const prose = document.createElement("div");
-      prose.className = data.access_denied ? "access-notice" : "turn-prose";
-      prose.innerHTML = renderMarkdown(data.answer_markdown);
-      turn.appendChild(prose);
+      if (data.access_denied) {
+        turn.appendChild(noticeNode(data.answer_markdown));
+      } else {
+        const prose = document.createElement("div");
+        prose.className = "turn-prose";
+        prose.innerHTML = renderMarkdown(data.answer_markdown);
+        turn.appendChild(prose);
+      }
     }
 
-    // Charts and tables become cards; a reply with none is plain prose with no empty gap.
+    // Charts and tables become cards; a reply with none flows as plain prose.
     let cardCount = 0;
+    const cards = [];
     (data.visuals || []).forEach((vis) => {
-      const card = createVisualCard(vis, {
-        question: msg,
-        provenance: data.provenance,
-        mode: "chat",
-      });
+      const card = createVisualCard(vis, { question: msg, provenance: data.provenance, mode: "chat" });
       if (!card) return;
       cardCount += 1;
-      turn.appendChild(card);
+      cards.push(card);
     });
     if (cardCount === 0) turn.classList.add("is-prose-only");
 
@@ -739,50 +877,66 @@ async function sendMessage(text) {
     footer.className = "turn-footer";
     const provBtn = document.createElement("button");
     provBtn.type = "button";
-    provBtn.className = "provenance-trigger";
-    provBtn.textContent = "How this was calculated";
-    provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance));
+    provBtn.className = "quiet-btn";
+    provBtn.innerHTML = `${icon("i-ledger")}<span>How this was calculated</span>`;
+    provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn));
     footer.appendChild(provBtn);
+    const metBtn = document.createElement("button");
+    metBtn.type = "button";
+    metBtn.className = "quiet-btn";
+    metBtn.innerHTML = `${icon("i-book")}<span>Metrics</span>`;
+    metBtn.addEventListener("click", () => openMetricsDrawer(metBtn));
+    footer.appendChild(metBtn);
 
-    const meta = document.createElement("span");
-    meta.className = "provenance-meta";
-    const p = data.provenance || {};
-    const parts = [p.engine_layer || "Cube", data.role?.short_label || state.roleId];
-    if (p.cells_suppressed > 0) parts.push(`${p.cells_suppressed} small cells suppressed`);
-    meta.textContent = parts.join(" | ");
-    footer.appendChild(meta);
-    turn.appendChild(footer);
-
-    if (data.followups && data.followups.length) {
-      const fWrap = document.createElement("div");
+    const followups = (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 3);
+    let fWrap = null;
+    if (followups.length) {
+      fWrap = document.createElement("div");
       fWrap.className = "followups";
-      data.followups.slice(0, 3).forEach((fq) => {
+      followups.forEach((fq) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "followup-btn";
-        b.textContent = fq;
+        b.innerHTML = `${icon("i-go")}<span>${escapeHtml(fq)}</span>`;
+        inkPress(b);
         b.addEventListener("click", () => sendMessage(fq));
         fWrap.appendChild(b);
       });
-      turn.appendChild(fWrap);
     }
 
     els.messages.appendChild(turn);
+    // Cards are attached once the turn is in the page, so every chart draws at its real width.
+    cards.forEach((card) => turn.appendChild(card));
+    turn.appendChild(footer);
+    if (fWrap) turn.appendChild(fWrap);
     turn.scrollIntoView({ block: "start", behavior: "smooth" });
   } catch (err) {
+    loading.stop();
     loading.remove();
-    const errDiv = document.createElement("div");
-    errDiv.className = "access-notice";
-    errDiv.textContent = `Connection error: ${err.message}`;
-    els.messages.appendChild(errDiv);
+    els.messages.appendChild(noticeNode(`Connection error: ${err.message}`));
   } finally {
     state.busy = false;
     els.sendBtn.disabled = false;
-    els.composerInput.focus();
+    if (window.matchMedia("(hover: hover)").matches) els.composerInput.focus({ preventScroll: true });
   }
 }
 
 /* --- NAVIGATION & EVENTS --- */
+
+function setMode() {
+  const compact = state.tab === "dashboard" || els.messages.childElementCount > 0;
+  els.body.classList.toggle("is-compact", compact);
+  els.body.classList.toggle("is-rest", !compact);
+  fitPlaceholder();
+  placeSeg();
+}
+
+function placeSeg() {
+  const active = els.tabBtns.find((b) => b.classList.contains("is-active"));
+  if (!active) return;
+  els.seg.style.setProperty("--seg-x", `${active.offsetLeft}px`);
+  els.seg.style.setProperty("--seg-w", `${active.offsetWidth}px`);
+}
 
 function switchTab(tab) {
   state.tab = tab;
@@ -791,16 +945,12 @@ function switchTab(tab) {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
-  els.viewChat.classList.toggle("is-active", tab === "chat");
   els.viewChat.hidden = tab !== "chat";
-  els.viewDashboard.classList.toggle("is-active", tab === "dashboard");
   els.viewDashboard.hidden = tab !== "dashboard";
-  if (location.hash !== `#${tab}`) {
-    history.replaceState(null, "", `#${tab}`);
-  }
-  if (tab === "dashboard") {
-    loadAndRenderDashboard();
-  }
+  if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
+  setMode();
+  window.scrollTo({ top: 0 });
+  if (tab === "dashboard") loadAndRenderDashboard();
 }
 
 function resetChat() {
@@ -809,85 +959,111 @@ function resetChat() {
   els.messages.innerHTML = "";
   els.emptyState.hidden = false;
   switchTab("chat");
-  els.composerInput.focus();
+}
+
+function fitPlaceholder() {
+  const narrow = window.innerWidth < 640;
+  const talking = els.messages.childElementCount > 0;
+  els.composerInput.placeholder = narrow
+    ? talking ? "Ask a follow-up..." : "Ask about attrition, pay or AI..."
+    : talking ? "Ask a follow-up, or anything else..." : "Ask anything about headcount, attrition, pay, engagement, or AI...";
+}
+
+function renderStarters() {
+  const prompts = (state.catalog && state.catalog.suggested_prompts) || [];
+  els.promptList.innerHTML = "";
+  STARTERS.forEach((s) => {
+    const fromCatalog = prompts.find((p) => s.match.test(p.prompt || ""));
+    const prompt = (fromCatalog && fromCatalog.prompt) || s.prompt;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "starter";
+    btn.innerHTML = `${icon(s.mark, "starter-mark")}<span class="starter-title">${escapeHtml(s.title)}</span><span class="starter-line">${escapeHtml(s.line)}</span>`;
+    btn.title = prompt;
+    inkPress(btn);
+    btn.addEventListener("click", () => sendMessage(prompt));
+    els.promptList.appendChild(btn);
+  });
 }
 
 async function boot() {
-  const [rolesRes, catRes] = await Promise.all([fetch("api/roles"), fetch("api/catalog")]);
-  if (rolesRes.ok) {
-    const rData = await rolesRes.json();
+  renderStarters();
+  fitPlaceholder();
+
+  const [rolesRes, catRes] = await Promise.allSettled([fetch("api/roles"), fetch("api/catalog")]);
+  if (rolesRes.status === "fulfilled" && rolesRes.value.ok) {
+    const rData = await rolesRes.value.json();
     state.roles = rData.roles || [];
     state.roleId = rData.default_role || "enterprise_analyst";
     els.roleSelect.innerHTML = "";
     state.roles.forEach((r) => {
       const opt = document.createElement("option");
       opt.value = r.id;
-      opt.textContent = r.short_label;
+      opt.textContent = r.label || r.short_label;
       els.roleSelect.appendChild(opt);
     });
     els.roleSelect.value = state.roleId;
+    paintRole();
   }
 
-  if (catRes.ok) {
-    const cData = await catRes.json();
-    state.catalog = cData;
-    els.promptList.innerHTML = "";
-    (cData.suggested_prompts || []).slice(0, 6).forEach((item) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "prompt-row";
-      btn.innerHTML = `<span class="prompt-row-title">${escapeHtml(item.label)}</span><span class="prompt-row-text">${escapeHtml(item.prompt)}</span>`;
-      btn.addEventListener("click", () => sendMessage(item.prompt));
-      els.promptList.appendChild(btn);
-    });
+  if (catRes.status === "fulfilled" && catRes.value.ok) {
+    state.catalog = await catRes.value.json();
+    renderStarters();
+    const n = (state.catalog.categories || []).length;
+    if (n) els.browseLabel.textContent = `Browse all ${n} metric categories`;
   }
 
   await refreshPinCount();
 
-  // Wire events
   els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
-  els.brandLink.addEventListener("click", (e) => {
-    e.preventDefault();
-    switchTab("chat");
-  });
   els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
   els.newChatBtn.addEventListener("click", resetChat);
-  els.metricsBtn.addEventListener("click", openMetricsDrawer);
+  els.trayNewBtn.addEventListener("click", resetChat);
+  els.browseMetrics.addEventListener("click", () => openMetricsDrawer(els.browseMetrics));
 
   els.roleSelect.addEventListener("change", () => {
     state.roleId = els.roleSelect.value;
-    if (state.tab === "dashboard") {
-      loadAndRenderDashboard();
-    }
+    paintRole();
+    if (state.tab === "dashboard") loadAndRenderDashboard();
   });
 
   els.composerForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = els.composerInput.value;
     els.composerInput.value = "";
-    els.composerInput.style.height = "auto";
+    els.composerInput.style.height = "";
     sendMessage(val);
   });
 
   els.composerInput.addEventListener("input", () => {
     els.composerInput.style.height = "auto";
-    els.composerInput.style.height = `${Math.min(els.composerInput.scrollHeight, 150)}px`;
+    els.composerInput.style.height = `${Math.min(els.composerInput.scrollHeight, 160)}px`;
   });
 
   els.composerInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       els.composerForm.requestSubmit();
     }
   });
 
-  els.drawerClose.addEventListener("click", closeProvenanceDrawer);
-  els.drawerScrim.addEventListener("click", closeProvenanceDrawer);
+  els.drawerClose.addEventListener("click", closeDrawer);
+  els.drawerScrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !els.drawer.hidden) closeProvenanceDrawer();
+    if (e.key === "Escape") closeDrawer();
   });
 
+  // the control row gets a soft shadow once the page scrolls under it
+  const onScroll = () => els.bar.classList.toggle("is-stuck", els.bar.getBoundingClientRect().top <= 0 && window.scrollY > 4);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", () => {
+    fitPlaceholder();
+    placeSeg();
+  });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeSeg);
+
   if (location.hash === "#dashboard") switchTab("dashboard");
+  else setMode();
 }
 
 boot();

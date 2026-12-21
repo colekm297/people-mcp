@@ -10,11 +10,14 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 import uvicorn
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
@@ -70,11 +73,34 @@ def create_app(
     async def budget(_request: Request):
         return JSONResponse(store.get_budget_status())
 
+    limit = max(1, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "30")))
+    requests: dict[str, deque[float]] = {}
+    last_cleanup = time.monotonic()
+
     async def chat_endpoint(request: Request):
+        nonlocal last_cleanup
+        now = time.monotonic()
+        if now - last_cleanup >= 60:
+            for ip in list(requests):
+                if requests[ip][-1] <= now - 60:
+                    del requests[ip]
+            last_cleanup = now
+        arrivals = requests.setdefault(request.client.host if request.client else "unknown", deque())
+        while arrivals and arrivals[0] <= now - 60:
+            arrivals.popleft()
+        if len(arrivals) >= limit:
+            retry = max(1, int(61 - (now - arrivals[0])))
+            return JSONResponse(
+                {"error": "Chat rate limit exceeded. Please try again shortly.", "retry_after": retry},
+                status_code=429, headers={"Retry-After": str(retry)},
+            )
+        arrivals.append(now)
         try:
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Expected a JSON object"}, status_code=400)
         message = str(body.get("message") or "").strip()
         if not message:
             return JSONResponse({"error": "Message cannot be empty"}, status_code=400)
@@ -82,7 +108,8 @@ def create_app(
         session_id = body.get("session_id")
         history = body.get("history") if isinstance(body.get("history"), list) else None
         try:
-            result = analyst.answer(
+            result = await run_in_threadpool(
+                analyst.answer,
                 message=message,
                 role_id=role_id,
                 session_id=session_id,
@@ -102,7 +129,7 @@ def create_app(
             "kind": vis.get("kind", pin.get("visual_kind")),
             "chart_type": vis.get("chart_type"),
             "title": vis.get("title") or pin.get("title"),
-            "subtitle": vis.get("subtitle") or "",
+            "subtitle": "",
         }
         return {
             "id": pin["id"],
@@ -142,6 +169,11 @@ def create_app(
                 refreshed.append({
                     **pin,
                     "visual": new_vis,
+                    "provenance": {
+                        **(pin["provenance"] if pin["pinned_role_id"] == role.id else {}),
+                        "role_scope": role.scope_summary,
+                        **new_vis.get("provenance", {}),
+                    },
                     "access_denied": False,
                     "access_denied_reason": None,
                     "refreshed_for_role": role.id,

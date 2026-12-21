@@ -9,9 +9,12 @@ Access control never depends on LLM obedience:
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +22,7 @@ import duckdb
 
 from ..audit import AuditLog
 from ..config import PROJECT_ROOT
-from ..domain import MIN_CELL, REDACTED
+from ..domain import MIN_CELL
 from ..privacy import redact_fields, suppress_small_cells
 
 DEFAULT_ANALYTICS_AUDIT = Path(
@@ -110,18 +113,28 @@ ALLOWED_SQL_VIEWS: dict[str, tuple[str, tuple[str, ...]]] = {
     "v_ai_tasks": ("occupation_ai_tasks", ()),
 }
 
+# Public tool vocabulary. Preserve all previously supported v_* spellings.
+ALLOWED_SQL_VIEWS.update({
+    "v_emp_active": ALLOWED_SQL_VIEWS["v_emp_latest"],
+    "cube_monthly_org": ALLOWED_SQL_VIEWS["v_cube_monthly_org"],
+    "cube_monthly_function": ALLOWED_SQL_VIEWS["v_cube_monthly_org_function"],
+    "cube_monthly_cuts": ALLOWED_SQL_VIEWS["v_cube_monthly_cuts"],
+    "cube_fevs_org": ALLOWED_SQL_VIEWS["v_fevs_subagency"],
+    "dim_occupation": ("occupation_enrichment", ()),
+})
+
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b("
     r"insert|update|delete|drop|create|alter|truncate|replace|merge|attach|detach|"
     r"copy|export|import|pragma|call|execute|prepare|install|load|set|reset|union|"
     r"read_parquet|read_csv|read_csv_auto|read_json|glob|parquet_scan|"
-    r"duckdb_|sqlite_|information_schema|pg_catalog|current_setting|temp\.|main\.|memory\."
+    r"getenv|query|query_table|read_blob|read_text|duckdb_\w*|sqlite_\w*|information_schema|pg_catalog|current_setting|temp\.|main\.|memory\."
     r")\b",
     re.IGNORECASE,
 )
 
 _COUNT_COL_NAMES = {
-    "headcount", "hc", "hc_start", "hc_end", "cnt", "n", "count", "employees",
+    "total_staff", "n_staff", "emp_count", "headcount", "hc", "hc_start", "hc_end", "cnt", "n", "count", "employees",
     "separations", "seps", "seps_total", "seps_core_vol_quit", "seps_drp",
     "hires", "hires_total", "respondents", "fevs_respondents",
 }
@@ -198,45 +211,44 @@ def apply_disclosure_controls(
     pay_keys: tuple[str, ...] = (),
 ) -> tuple[int, bool]:
     """Apply deterministic pay redaction and primary+secondary n < 5 suppression."""
-    pay_redacted = False
-    if not role.can_see_pay and rows:
-        detected_pay = tuple(
-            k for k in rows[0].keys()
-            if k in pay_keys or any(frag in k.lower() for frag in _PAY_COL_FRAGMENTS)
-            and "satisfaction" not in k.lower() and "locality" not in k.lower() and "plan" not in k.lower()
-        )
-        if detected_pay:
-            redact_fields(rows, detected_pay)
-            pay_redacted = True
-
-    suppressed = 0
-    if rows:
-        all_keys = list(rows[0].keys())
-        ck = count_key
-        if ck is None:
-            for cand in all_keys:
-                low_c = cand.lower()
-                if low_c in _COUNT_COL_NAMES or any(tok in low_c for tok in ("count", "headcount", "employees", "people", "workers", "seps", "hires", "exits", "respondents")):
-                    ck = cand
-                    break
-        if ck is None:
-            # Fallback: find any non-negative integer column across all rows (catches arbitrary COUNT(*) aliases)
-            for cand in all_keys:
-                non_null = [r.get(cand) for r in rows if r.get(cand) is not None]
-                if non_null and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in non_null):
-                    ck = cand
-                    break
-        if ck and ck in all_keys:
-            # Scan ALL rows (not just row 0) so null-first numeric dependent columns are never missed
-            dep = tuple(
-                k for k in all_keys
-                if k != ck and any(
-                    isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)
-                    for r in rows
-                )
+    keys = dict.fromkeys(k for row in rows for k in row)
+    restricted = tuple(
+        k for k in keys if not role.can_see_pay and (
+            k in pay_keys or (
+                any(frag in k.lower() for frag in _PAY_COL_FRAGMENTS)
+                and not any(x in k.lower() for x in ("satisfaction", "locality", "plan", "complexity"))
             )
-            suppressed = suppress_small_cells(rows, ck, dep, min_cell=MIN_CELL)
-    return suppressed, pay_redacted
+        )
+    )
+    if restricted:
+        redact_fields(rows, restricted)
+
+    # A group can contain several counts and an integer dimension before any
+    # of them. Determine each suppression mask on the unmodified population.
+    numeric = {}
+    for key in keys:
+        values = [r[key] for r in rows if r.get(key) is not None]
+        if any(isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) for v in values):
+            numeric[key] = values
+    candidates = [count_key] if count_key else [
+        key for key, values in numeric.items()
+        if key.lower() in _COUNT_COL_NAMES or (
+            all(isinstance(v, int) and v >= 0 for v in values)
+            and key.lower() not in {"period", "survey_year", "year", "month", "grade", "job_zone"}
+        )
+    ]
+    hidden = set()
+    for key in candidates:
+        if key not in numeric:
+            continue
+        counts = [{key: row[key] if isinstance(row.get(key), (int, float, Decimal)) else None} for row in rows]
+        suppress_small_cells(counts, key, min_cell=MIN_CELL)
+        hidden.update(i for i, row in enumerate(counts) if row.get("suppressed"))
+    for i in hidden:
+        for key in numeric:
+            rows[i][key] = None
+        rows[i]["suppressed"] = True
+    return len(hidden), bool(restricted)
 
 
 def validate_readonly_sql(sql: str) -> str:
@@ -249,7 +261,7 @@ def validate_readonly_sql(sql: str) -> str:
     if "--" in cleaned or "/*" in cleaned:
         raise AnalyticsAccessDenied("SQL comments are not permitted in controlled queries.")
     low = cleaned.lower()
-    if not (low.startswith("select ") or low.startswith("with ")):
+    if not re.match(r"^(select|with)\s", low):
         raise AnalyticsAccessDenied("Only read-only SELECT queries are permitted.")
     m = _FORBIDDEN_SQL_RE.search(cleaned)
     if m:
@@ -272,6 +284,51 @@ def validate_readonly_sql(sql: str) -> str:
             f"Allowed views: {', '.join(sorted(ALLOWED_SQL_VIEWS))}."
         )
     return cleaned
+
+
+def _sql_relations(con: duckdb.DuckDBPyConnection, sql: str) -> set[str]:
+    """Check parsed relations as well as the lexical guard, including nested joins."""
+    parsed = json.loads(con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+    if parsed.get("error"):
+        raise ValueError(parsed.get("error_message", "Invalid DuckDB query"))
+    statements = parsed["statements"]
+    if len(statements) != 1:
+        raise AnalyticsAccessDenied("Exactly one SELECT is required.")
+    referenced: set[str] = set()
+
+    def visit(node, scope):
+        if isinstance(node, list):
+            for child in node:
+                visit(child, scope)
+        if not isinstance(node, dict):
+            return
+        kind = node.get("type")
+        if kind == "SELECT_NODE":
+            scope = scope.copy()
+            for entry in node.get("cte_map", {}).get("map", []):
+                visit(entry["value"], scope)
+                name = entry["key"].lower()
+                if name in ALLOWED_SQL_VIEWS:
+                    raise AnalyticsAccessDenied("A CTE cannot shadow a governed relation.")
+                scope.add(name)
+        if kind == "BASE_TABLE":
+            name = node["table_name"].lower()
+            if node.get("schema_name") or node.get("catalog_name"):
+                raise AnalyticsAccessDenied("Qualified tables are not permitted.")
+            if name not in scope:
+                if name not in ALLOWED_SQL_VIEWS:
+                    raise AnalyticsAccessDenied("Only governed relations are permitted.")
+                referenced.add(name)
+        if kind in {"TABLE_FUNCTION", "PIVOT", "RECURSIVE_CTE_NODE", "SET_OPERATION_NODE"}:
+            raise AnalyticsAccessDenied("Only ordinary SELECTs over governed relations are permitted.")
+        for key, value in node.items():
+            if key != "cte_map":
+                visit(value, scope)
+
+    visit(statements, set())
+    if not referenced:
+        raise AnalyticsAccessDenied("Query a governed relation.")
+    return referenced
 
 
 def _build_scoped_cte_preamble(
@@ -297,10 +354,9 @@ def _build_scoped_cte_preamble(
         where_sql, w_params = scope_sql_where(role)
         # Tables without sub_agency_code (like v_fevs_history or v_ai_tasks) stay read-only safe
         if "sub_agency_code" not in cols:
-            if role.scope_level == "sub_agency_code" and "department_code" in cols:
-                ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE department_code = 'CM')")
-            else:
-                ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table})")
+            if role.scope_value and "department_code" in cols:
+                raise AnalyticsAccessDenied("Department-wide data are outside your bureau scope.")
+            ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table})")
         else:
             ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE {where_sql})")
             params.extend(w_params)
@@ -327,14 +383,11 @@ def execute_controlled_sql(
                 f"{role.label} cannot query compensation columns directly."
             )
 
-        referenced = {
-            t for t in re.findall(r"\b(?:from|join)\s+([a-zA-Z_][a-zA-Z0-9_]*)", low)
-            if t in ALLOWED_SQL_VIEWS
-        }
+        referenced = _sql_relations(con, cleaned)
         preamble, params = _build_scoped_cte_preamble(con, role, referenced)
 
         # Combine scoped CTE preamble cleanly with user's SELECT or WITH query
-        if low.startswith("with "):
+        if re.match(r"with\s", low):
             body = cleaned[5:].lstrip()
             wrapped = f"WITH {preamble},\n{body}" if preamble else cleaned
         else:
@@ -344,6 +397,24 @@ def execute_controlled_sql(
         cur = con.execute(final_sql, params)
         col_names = [d[0] for d in cur.description]
         raw_rows = [dict(zip(col_names, row)) for row in cur.fetchall()]
+        # Raw facts must carry a population for disclosure control. Allow the
+        # existing distinct organization-directory lookups without a count.
+        facts = {"v_emp_latest", "v_emp_start", "v_emp_active", "v_accessions", "v_separations"}
+        directory = {"department", "department_code", "agency", "agency_code", "sub_agency", "sub_agency_code"}
+        if referenced & facts and not set(col_names) <= directory:
+            if not re.search(r"\b(count|count_star|sum)\s*\(", low) or not any(
+                "INT" in str(desc[1]) for desc in cur.description
+            ):
+                raise ValueError("Include SUM(cnt)::BIGINT AS headcount for each group.")
+        for row in raw_rows:
+            for key, value in row.items():
+                if isinstance(value, Decimal):
+                    value = float(value)
+                if isinstance(value, float) and not math.isfinite(value):
+                    value = None
+                if not isinstance(value, (int, float, str, bool, type(None))):
+                    raise ValueError("Return only scalar numeric or text columns.")
+                row[key] = value
 
         suppressed, pay_redacted = apply_disclosure_controls(raw_rows, role)
         audit.record(

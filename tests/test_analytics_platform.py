@@ -11,13 +11,17 @@ Verifies:
 """
 from __future__ import annotations
 
+import json
+import sqlite3
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 from starlette.testclient import TestClient
 
-from people_mcp.analytics import drivers
+from people_mcp.analytics import chat, drivers, web_server
 from people_mcp.analytics.engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
 from people_mcp.analytics.governance import AnalyticsAccessDenied, get_role
 from people_mcp.analytics.storage import AnalyticsStore
@@ -211,7 +215,9 @@ def test_monthly_api_budget_cap(tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def offline_analytics(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    # An explicit empty value takes precedence even if the local .env is reloaded.
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(chat.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("Unexpected network call"))
 
 
 @pytest.fixture()
@@ -461,3 +467,248 @@ def test_quarterly_panel_uses_only_opening_and_quarter_snapshots(analytics_db, b
     """, [function] if by_function else []).fetchone()
     assert irs["avg_hc"] == pytest.approx(expected_hc)
     assert irs["core_voluntary_attrition_rate"] == pytest.approx(100 * quits / expected_hc)
+
+
+def test_chat_rate_limit_per_ip_and_expiry(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "1")
+    now = 1000.0
+    # Mock only the endpoint clock, leaving the ASGI event loop's clock untouched.
+    monkeypatch.setattr(web_server, "time", SimpleNamespace(monotonic=lambda: now))
+    app = create_app(DEFAULT_ANALYTICS_DB, tmp_path / "state.sqlite", tmp_path / "audit.jsonl")
+    first = TestClient(app, client=("192.0.2.1", 50001))
+    reconnect = TestClient(app, client=("192.0.2.1", 50002))
+    other = TestClient(app, client=("192.0.2.2", 50003))
+    message = {"message": "How many people work at NOAA?"}
+    assert first.post("/api/chat", json=message).status_code == 200
+    now += 10
+    blocked = reconnect.post("/api/chat", json={**message, "role_id": "noaa_manager"})
+    assert blocked.status_code == 429
+    assert blocked.json()["error"] and 50 <= blocked.json()["retry_after"] <= 51
+    assert int(blocked.headers["Retry-After"]) == blocked.json()["retry_after"]
+    assert other.post("/api/chat", json=message).status_code == 200
+    now += 50
+    assert first.post("/api/chat", json=message).status_code == 200
+    assert first.get("/api/budget").json()["calls"] == 0
+
+
+def test_governed_active_stem_counts_and_state_redaction(engine, analytics_db):
+    role = get_role("enterprise_analyst")
+    result = engine.run_governed_sql(role, """
+        SELECT CASE WHEN stem_occupation_type IN ('ALL OTHER OCCUPATIONS', 'UNSPECIFIED')
+                    THEN 'Non-STEM' ELSE 'STEM' END AS category, SUM(cnt)::BIGINT AS headcount
+        FROM v_emp_active WHERE department_code = 'DOD' GROUP BY 1
+    """)
+    total, stem = analytics_db.execute("""
+        SELECT SUM(headcount), SUM(stem_hc) FROM cube_monthly_org
+        WHERE period = '202609' AND department_code = 'DOD'
+    """).fetchone()
+    assert {r["category"]: r["headcount"] for r in result["rows"]} == {
+        "STEM": stem, "Non-STEM": total - stem,
+    } == {"STEM": 169847, "Non-STEM": 498877}
+    states = engine.run_governed_sql(role, """
+        SELECT duty_state, grade, SUM(cnt)::BIGINT AS headcount FROM v_emp_active
+        WHERE department_code = 'DOD' AND pay_plan_code = 'GS' AND grade IN ('14','15')
+        GROUP BY 1, 2 ORDER BY grade
+    """)
+    assert [(r["duty_state"], r["grade"], r["headcount"]) for r in states["rows"]] == [
+        ("REDACTED", "14", 23497), ("REDACTED", "15", 8301),
+    ]
+
+
+def test_census_state_grade_suppression_covers_every_measure(engine, analytics_db):
+    # Individual grades are dimensions. Each population measure needs its own suppression mask.
+    sql = """
+        SELECT duty_state, grade, SUM(cnt)::BIGINT AS headcount,
+               SUM(cnt) FILTER (WHERE annual_pay IS NOT NULL)::BIGINT AS reported,
+               AVG(annual_pay) AS mean_pay
+        FROM v_emp_active GROUP BY 1, 2 ORDER BY 1, 2
+    """
+    raw = analytics_db.execute(sql.replace("v_emp_active", "(SELECT * FROM employment_latest "
+                                           "WHERE sub_agency_code = 'CM63')")).fetchall()
+    result = engine.run_sql_fallback(get_role("census_hrbp"), sql, max_rows=500)
+    assert len(result["rows"]) == len(raw) == 313
+    assert sum(n < 5 for _, _, n, _, _ in raw) == 137
+    hidden = 0
+    for (_, _, n, reported, _), row in zip(raw, result["rows"], strict=True):
+        if n < 5 or (reported is not None and reported < 5):
+            hidden += 1
+            assert row["suppressed"]
+            assert row["headcount"] is row["reported"] is row["mean_pay"] is None
+        else:
+            assert (row["headcount"], row["reported"]) == (n, reported)
+    assert result["cells_suppressed"] == hidden
+
+
+@pytest.mark.parametrize("spec", [
+    None,
+    {"tool": "unsupported"},
+    {"tool": "governed_sql", "args": {"sql": "SELECT SUM(cnt) AS headcount FROM v_emp_active "
+                                            "WHERE department_code = 'DOD' GROUP BY department_code"}},
+])
+def test_restricted_pin_replay_strips_all_cached_content(client, spec):
+    visual = {"kind": "table", "title": "Prior results", "subtitle": "cached secret",
+              "rows": [{"pay": "cached secret"}], "series": [{"name": "cached secret"}],
+              "provenance": {"sql": "cached secret"}, "query_spec": spec}
+    posted = client.post("/api/pins", json={"role_id": "enterprise_analyst", "visual": visual,
+                                            "provenance": {"sql_preview": "cached secret"}})
+    assert posted.status_code == 201
+    assert "cached secret" not in client.get("/api/pins").text
+    for response in (client.get("/api/pins?role_id=noaa_manager"),
+                     client.post("/api/pins/refresh", json={"role_id": "noaa_manager"})):
+        assert response.status_code == 200 and "cached secret" not in response.text
+        pin, = response.json()["pins"]
+        assert pin["access_denied"] and pin["access_denied_reason"]
+        assert {"series", "rows", "provenance", "query_spec"}.isdisjoint(pin["visual"])
+        assert set(pin["provenance"]) <= {"engine_layer", "role_scope"}
+
+
+def test_offline_agent_requeries_history_accounts_for_thinking_and_persists_turn(client, tmp_path, monkeypatch):
+    # Simulate the provider only. Exercise real tool dispatch, DuckDB, rendering, and SQLite.
+    sql = "SELECT department_code, SUM(cnt)::BIGINT AS headcount FROM v_emp_active GROUP BY 1"
+    parts = iter([
+        {"functionCall": {"name": "run_governed_sql", "args": {"sql": sql}}},
+        {"functionCall": {"name": "attach_visual", "args": {
+            "kind": "chart", "source_tool": "run_governed_sql", "chart_type": "horizontal_bar",
+            "x_key": "department_code", "y_keys": ["headcount"], "unit": "pct",
+            "series": [{"name": "headcount", "points": [{"x": "DOD", "y": 999}]}],
+        }}},
+        {"text": "Defense has 668,724 active employees."},
+    ])
+    requests = []
+
+    def generate(req, **kwargs):
+        requests.append(json.loads(req.data))
+        payload = {"candidates": [{"content": {"role": "model", "parts": [next(parts)]}}],
+                   "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 20, "thoughtsTokenCount": 7}}
+        return BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(chat.urllib.request, "urlopen", generate)
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test")
+    history = [{"role": "user", "content": "How many employees by department?"},
+               {"role": "assistant", "content": "Let's compare departments."}]
+    body = ask(client, "Chart those headcounts.", history=history)
+    assert [p["role"] for p in requests[0]["contents"]] == ["user", "model", "user"]
+    assert requests[0]["contents"][1]["parts"][0]["text"] == history[1]["content"]
+    visual, = body["visuals"]
+    assert visual["unit"] == "count" and visual["series"][0]["name"] == "Active Employees"
+    assert sum(p["y"] for p in visual["series"][0]["points"]) == 1180033
+    assert "points" not in json.dumps(visual["query_spec"])
+    prov = body["provenance"]
+    assert prov["llm_mode"] == "gemini" and prov["api_rounds"] == 3
+    assert prov["tools_called"] == ["run_governed_sql", "attach_visual"]
+    ledger = client.get("/api/budget").json()
+    assert (ledger["calls"], ledger["input_tokens"], ledger["output_tokens"]) == (3, 300, 81)
+    assert ledger["spent_usd"] > 0
+    assert ledger["spent_usd"] == pytest.approx(prov["turn_cost_usd"])
+    with sqlite3.connect(tmp_path / "state.sqlite") as db:
+        messages = db.execute("SELECT role, content, payload_json FROM chat_messages "
+                              "WHERE session_id=? ORDER BY id", [body["session_id"]]).fetchall()
+    assert [m[:2] for m in messages] == [("user", "Chart those headcounts."), ("assistant", body["answer_markdown"])]
+    assert json.loads(messages[1][2]) == body
+
+
+def test_replayed_rate_chart_uses_human_labels_and_real_percentages(client):
+    spec = {"tool": "workforce_summary", "args": {"group_by": "department"}, "visual_kind": "chart",
+            "render_config": {"chart_type": "grouped_bar", "x_key": "name",
+                              "y_keys": ["drp_takeup_pct", "core_vol_attrition_pct"],
+                              "series": [{"name": "Drp Takeup Pct"}, {"name": "core_vol_attrition_pct"}]}}
+    posted = client.post("/api/pins", json={"visual": {"kind": "chart", "query_spec": spec}})
+    assert posted.status_code == 201
+    pin, = client.post("/api/pins/refresh", json={"role_id": "enterprise_analyst"}).json()["pins"]
+    assert not pin["access_denied"]
+    chart = pin["visual"]
+    assert chart["unit"] == "pct"
+    assert [s["name"] for s in chart["series"]] == ["Deferred Resignations (%)", "Core Voluntary Quits (%)"]
+    assert [next(p["y"] for p in s["points"] if p["x"] == "Treasury") for s in chart["series"]] == [23.66, 4.14]
+
+
+def test_explicit_table_overrides_model_chart_and_restores_group_labels(client, monkeypatch):
+    sql = """SELECT CASE WHEN stem_occupation_type IN ('UNSPECIFIED', 'ALL OTHER OCCUPATIONS')
+                    THEN 'Non-STEM' ELSE 'STEM' END AS category, SUM(cnt)::BIGINT AS headcount
+             FROM v_emp_active WHERE department_code = 'DOD' GROUP BY 1"""
+    responses = iter([
+        {"functionCall": {"name": "run_governed_sql", "args": {"sql": sql}}},
+        {"functionCall": {"name": "attach_visual", "args": {
+            "source_tool": "run_governed_sql", "kind": "chart", "chart_type": "horizontal_bar",
+            "x_key": "category", "y_keys": ["headcount"], "columns": [{"key": "headcount"}],
+        }}},
+        {"text": 'Defense by occupation.\n---\n{"kind":"chart","x_key":"category"}'},
+    ])
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate",
+                        lambda self, payload, turn: {"role": "model", "parts": [next(responses)]})
+    body = ask(client, "Put that in a table.", history=[
+        {"role": "user", "content": "Now break down Defense by STEM vs non-STEM."},
+        {"role": "assistant", "content": "Defense has 169,847 STEM and 498,877 non-STEM employees."},
+    ])
+    assert body["answer_markdown"] == "Defense by occupation."
+    table, = body["visuals"]
+    assert "category" in table["title"].lower() and "sql" not in table["title"].lower()
+    assert table["kind"] == table["query_spec"]["visual_kind"] == "table"
+    assert [c["key"] for c in table["columns"]] == ["category", "headcount"]
+    assert [c["format"] for c in table["columns"]] == ["text", "int"]
+    assert {r["category"]: r["headcount"] for r in table["rows"]} == {"STEM": 169847, "Non-STEM": 498877}
+
+
+def test_replayed_sql_trend_splits_repeated_months_by_department(engine, tmp_path):
+    analyst = chat.ConversationalAnalyst(engine, AnalyticsStore(tmp_path / "state.sqlite"))
+    sql = """SELECT period, department_code, 100.0 * SUM(seps_total) / SUM(headcount) AS sep_rate
+             FROM cube_monthly_org WHERE department_code IN ('DOD', 'TR') AND period >= '202510'
+             GROUP BY 1, 2 ORDER BY 1, 2"""
+    spec = {"tool": "governed_sql", "args": {"sql": sql}, "visual_kind": "chart",
+            "render_config": {"chart_type": "line", "unit": "pct", "x_key": "period", "y_keys": ["sep_rate"]}}
+    role = get_role("enterprise_analyst")
+    chart = analyst.execute_visual_spec(role, spec)
+    assert chart["chart_type"] == "line" and chart["unit"] == "pct"
+    assert chart["query_spec"]["render_config"]["series_by"] == "department_code"
+    series = {s["name"]: {p["x"]: p["y"] for p in s["points"]} for s in chart["series"]}
+    assert set(series) == {"Defense", "Treasury"} and all(len(s) == 12 for s in series.values())
+    assert series["Defense"]["202512"] == pytest.approx(2.43915, abs=.00001)
+    assert series["Treasury"]["202512"] == pytest.approx(2.08498, abs=.00001)
+    assert analyst.execute_visual_spec(role, chart["query_spec"])["series"] == chart["series"]
+
+
+@pytest.mark.parametrize("function", ["Data,Math & Information Technology", "Data, Math & IT"])
+def test_ai_task_tool_normalizes_model_function_names(engine, tmp_path, function):
+    analyst = chat.ConversationalAnalyst(engine, AnalyticsStore(tmp_path / "state.sqlite"))
+    spec = {"tool": "ai_tasks", "args": {"major_function": function, "limit": 100},
+            "visual_kind": "table", "render_config": {}}
+    rows = analyst.execute_visual_spec(get_role("enterprise_analyst"), spec)["rows"]
+    assert {r["major_function"] for r in rows} == {"Data, Math & Information Technology"}
+    assert any((r["automation_pct"] or 0) > 50 for r in rows)
+    assert any((r["augmentation_pct"] or 0) > 50 for r in rows)
+
+
+def test_summary_totals_match_full_window_facts(engine, analytics_db):
+    result = engine.query_workforce_summary(get_role("enterprise_analyst"), group_by="department", window="13m")
+    counts = analytics_db.execute("""
+        SELECT (SELECT SUM(cnt) FROM employment_start), (SELECT SUM(cnt) FROM employment_latest),
+               SUM(cnt), SUM(cnt) FILTER (drp_indicator='Y'),
+               SUM(cnt) FILTER (drp_indicator!='Y' AND separation_category_code='SC'),
+               (SELECT SUM(cnt) FROM accessions)
+        FROM separations
+    """).fetchone()
+    keys = ("total_start_headcount", "total_headcount", "total_seps", "total_drp_exits",
+            "total_core_vol_quits", "total_hires")
+    assert tuple(result["totals"][key] for key in keys) == counts
+
+
+def test_monthly_department_comparison_matches_all_24_rates(engine, analytics_db):
+    expected = analytics_db.execute("""
+        SELECT department_code, period, ROUND(100.0 * SUM(seps_total) / SUM(headcount), 2)
+        FROM cube_monthly_org WHERE department_code IN ('DOD','TR') AND period >= '202510'
+        GROUP BY 1, 2
+    """).fetchall()
+    rows = engine.query_monthly_trend(get_role("enterprise_analyst"), department_codes=["DOD", "TR"],
+                                      window="12m")["rows"]
+    assert len(rows) == 24
+    assert sorted((r["department_code"], r["period"], r["monthly_sep_rate_pct"]) for r in rows) == sorted(expected)
+
+
+def test_census_diagnostic_distinguishes_fitted_held_out_and_benchmark(engine):
+    result = engine.run_bureau_diagnostic(get_role("enterprise_analyst"), "CM63")
+    assert result["actual_rate_pct"] == result["actual_pct"] == 15.0
+    assert result["in_sample_fitted_expected_pct"] == result["predicted_pct"] == 8.56
+    assert result["leave_one_out_held_out_expected_pct"] == result["loo_predicted_pct"] == 3.51
+    assert result["leave_one_out_residual_pp"] == result["loo_residual_pp"] == 11.49
+    assert result["enterprise_average_benchmark_pct"] == result["benchmark_pct"] == 3.88

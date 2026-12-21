@@ -1,10 +1,12 @@
 """SQLite persistence for pinned dashboard visuals, chat sessions, and the $5/mo API spend cap."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -94,6 +96,7 @@ class AnalyticsStore:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         title = str(visual.get("title") or "Untitled Visual").strip()
         with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
             max_pos = con.execute("SELECT COALESCE(MAX(position), -1) FROM pins").fetchone()[0]
             con.execute(
                 """
@@ -121,7 +124,7 @@ class AnalyticsStore:
 
     def list_pins(self) -> list[dict[str, Any]]:
         with self._connect() as con:
-            rows = con.execute("SELECT * FROM pins ORDER BY position ASC, created_at DESC").fetchall()
+            rows = con.execute("SELECT * FROM pins ORDER BY position ASC, created_at DESC, id ASC").fetchall()
             return [self._row_to_pin(r) for r in rows]
 
     def delete_pin(self, pin_id: str) -> bool:
@@ -131,23 +134,13 @@ class AnalyticsStore:
 
     def reorder_pins(self, pin_ids: list[str]) -> None:
         with self._connect() as con:
-            existing = [
-                r["id"]
-                for r in con.execute("SELECT id FROM pins ORDER BY position ASC, created_at DESC").fetchall()
-            ]
-            existing_set = set(existing)
-            ordered: list[str] = []
-            seen: set[str] = set()
-            for pid in pin_ids:
-                if pid in existing_set and pid not in seen:
-                    ordered.append(pid)
-                    seen.add(pid)
-            for pid in existing:
-                if pid not in seen:
-                    ordered.append(pid)
-                    seen.add(pid)
-            for idx, pid in enumerate(ordered):
-                con.execute("UPDATE pins SET position = ? WHERE id = ?", (idx, pid))
+            con.execute("BEGIN IMMEDIATE")
+            existing = [r["id"] for r in con.execute(
+                "SELECT id FROM pins ORDER BY position ASC, created_at DESC, id ASC"
+            )]
+            known = set(existing)
+            ordered = dict.fromkeys(pid for pid in [*pin_ids, *existing] if pid in known)
+            con.executemany("UPDATE pins SET position = ? WHERE id = ?", enumerate(ordered))
 
     @staticmethod
     def _row_to_pin(row: sqlite3.Row) -> dict[str, Any]:
@@ -182,14 +175,14 @@ class AnalyticsStore:
                 """,
                 (m,),
             ).fetchone()
-        spent = round(float(row["spent"]), 6)
-        remaining = round(max(0.0, self.monthly_cap_usd - spent), 4)
+        spent = round(float(row["spent"]), 10)
+        remaining = round(max(0.0, self.monthly_cap_usd - spent), 10)
         return {
             "month": m,
             "calls": int(row["calls"]),
             "input_tokens": int(row["in_tok"]),
             "output_tokens": int(row["out_tok"]),
-            "spent_usd": round(spent, 4),
+            "spent_usd": spent,
             "cap_usd": self.monthly_cap_usd,
             "remaining_usd": remaining,
             "cap_reached": spent >= self.monthly_cap_usd,
@@ -198,6 +191,13 @@ class AnalyticsStore:
     def can_spend(self, estimated_usd: float = 0.005) -> bool:
         status = self.get_budget_status()
         return (status["spent_usd"] + estimated_usd) <= self.monthly_cap_usd
+
+    @contextmanager
+    def budget_round(self):
+        """Serialize check, provider call and accounting across workers sharing this ledger."""
+        with open(str(self.db_path) + ".budget.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def record_usage(
         self,

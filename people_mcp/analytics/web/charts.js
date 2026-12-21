@@ -1,8 +1,8 @@
 /**
- * SVG chart renderer in the editorial palette.
+ * SVG chart renderer in the house palette: green and slate carry series, ochre marks the one value to look at.
  * Types: horizontal_bar (and bar), grouped_bar, stacked_bar, line, diverging, scatter.
  * Every chart redraws at the real container width (ResizeObserver), so type is always
- * true pixel size and labels wrap instead of clipping. Weights used: 400 and 600 only.
+ * true pixel size and labels wrap instead of clipping. Weights used: 400 and 500 only.
  */
 
 const PALETTE = {
@@ -13,7 +13,8 @@ const PALETTE = {
   paper: "#faf7f0",
   card: "#fffefb",
   line: "#d6cbb8",
-  soft: "#9aa7b3",
+  soft: "#acb7c1",
+  grid: "#e6ddcd",
   wash: "#e9c27a",
   sage: "#cfe0d6",
   onGreen: "#f3f1ea",
@@ -169,6 +170,12 @@ function halo(attrs = {}) {
   return { "paint-order": "stroke", stroke: PALETTE.card, "stroke-width": 3, "stroke-linejoin": "round", ...attrs };
 }
 
+/* The ochre hand mark: one stroke under the value that matters most ("look here"). */
+function lookHere(svg, x, y, w) {
+  const d = `M${x.toFixed(1)} ${(y + 1.6).toFixed(1)}c${(w * 0.22).toFixed(1)} -2.4 ${(w * 0.48).toFixed(1)} -3 ${(w * 0.74).toFixed(1)} -1.9 ${(w * 0.08).toFixed(1)} .4 ${(w * 0.15).toFixed(1)} .9 ${(w * 0.26).toFixed(1)} 1.7`;
+  svg.appendChild(el("path", { d, fill: "none", stroke: PALETTE.ochre, "stroke-width": 2.2, "stroke-linecap": "round", "pointer-events": "none" }));
+}
+
 /* --- scales --- */
 
 function niceStep(raw) {
@@ -288,6 +295,11 @@ export function renderChart(container, spec, tooltipEl) {
   }
 
   const type = spec.chart_type || "horizontal_bar";
+  // A "percent" series with values past 100 is not a percent: print the numbers plainly rather than a false % sign.
+  if (spec.unit === "pct") {
+    const vals = series.flatMap((s) => (s.points || []).map((p) => Math.abs(Number(p.y) || 0)));
+    if (vals.some((v) => v > 100)) spec = { ...spec, unit: null };
+  }
   const colors = seriesColors(series);
 
   const legend = document.createElement("div");
@@ -344,7 +356,9 @@ export function renderChart(container, spec, tooltipEl) {
 
   const draw = (w) => {
     tooltipEl.hidden = true;
-    wrap.replaceChildren(builder(spec, tooltipEl, Math.min(960, Math.max(280, Math.floor(w))), colors));
+    const width = Math.min(960, Math.max(280, Math.floor(w)));
+    const build = type === "grouped_bar" && width < 520 ? buildHorizontalBarChart : builder;
+    wrap.replaceChildren(build(spec, tooltipEl, width, colors));
   };
 
   let lastW = 0;
@@ -379,55 +393,78 @@ function rowLayout(labels, W, narrow, leftPad, size = 13) {
 }
 
 function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
-  const s = spec.series[0];
-  const pts = s.points;
-  const color = colors[0];
+  // One bar per row, or a tight group of bars per row when there are several series (DRP vs. core quits).
+  const series = spec.series;
+  const n = series.length;
+  const pts = series[0].points;
   const narrow = W < 520;
   const leftPad = narrow ? 4 : Math.round(Math.min(230, Math.max(150, W * 0.3)));
   const rightPad = 62;
   const botPad = 28;
-  const rows = rowLayout(pts.map((p) => p.x), W, narrow, leftPad);
-  const height = rows.length ? rows[rows.length - 1].y + rows[rows.length - 1].rowH + botPad : 40;
+  const barH = n > 1 ? (narrow ? 13 : 15) : narrow ? 16 : 18;
+  const gap = 3;
+  const blockH = n * barH + (n - 1) * gap;
+  const labelW = narrow ? W - 8 : leftPad - 14;
+  let cursor = 8;
+  const rows = pts.map((p) => {
+    const lines = wrapText(p.x, labelW, 13, 400);
+    const rowH = narrow ? lines.length * 16 + blockH + 18 : Math.max(36, lines.length * 16 + 14, blockH + 18);
+    const row = { lines, y: cursor, rowH };
+    cursor += rowH;
+    return row;
+  });
+  const height = cursor + botPad;
   const plotW = W - leftPad - rightPad;
-  const maxVal = Math.max(...pts.map((p) => Number(p.y) || 0), 1e-6);
+  const allVals = series.flatMap((s) => s.points.map((p) => Number(p.y) || 0));
+  const maxVal = Math.max(...allVals, 1e-6);
   const svg = newSvg(spec, W, height);
   const gridBottom = height - botPad;
+  const peakIdx = pts.reduce((best, p, i) => ((Number(p.y) || 0) > (Number(pts[best].y) || 0) ? i : best), 0);
 
   [0, 0.5, 1].forEach((frac) => {
     const x = leftPad + frac * plotW;
-    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: gridBottom, stroke: PALETTE.line, "stroke-width": 1 }));
+    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: gridBottom, stroke: PALETTE.grid, "stroke-width": 1 }));
     svg.appendChild(
-      el("text", { x, y: height - 8, "text-anchor": frac === 0 ? "start" : frac === 1 ? "end" : "middle", fill: PALETTE.slate, "font-size": 12 }, formatValue(maxVal * frac, spec.unit))
+      el("text", { x, y: height - 8, "text-anchor": frac === 0 ? "start" : frac === 1 ? "end" : "middle", fill: PALETTE.ink, "font-size": 12 }, formatValue(maxVal * frac, spec.unit))
     );
   });
 
   pts.forEach((p, idx) => {
     const r = rows[idx];
-    const isNull = p.y === null || p.y === undefined;
-    const val = Number(p.y) || 0;
-    const barW = Math.max(2, (val / maxVal) * plotW);
-    const barH = narrow ? 16 : 18;
-    let barY;
+    let top;
     if (narrow) {
       addText(svg, 4, r.y + 14, r.lines, halo({ fill: PALETTE.ink, "font-size": 13, "font-weight": 400 }), 16);
-      barY = r.y + r.lines.length * 16 + 4;
+      top = r.y + r.lines.length * 16 + 4;
     } else {
       const mid = r.y + r.rowH / 2;
       addText(svg, leftPad - 10, mid - ((r.lines.length - 1) * 16) / 2 + 4.5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": 13, "font-weight": 400 }), 16);
-      barY = mid - barH / 2;
+      top = mid - blockH / 2;
     }
-    if (isNull) {
-      svg.appendChild(el("text", { x: leftPad + 6, y: barY + barH - 4, fill: PALETTE.slate, "font-size": 13, "font-style": "italic" }, "Suppressed (n < 5)"));
-    } else {
-      svg.appendChild(el("rect", { x: leftPad, y: barY, width: barW, height: barH, rx: 3, fill: color }));
-      svg.appendChild(el("text", { x: leftPad + barW + 6, y: barY + barH - 4, fill: PALETTE.ink, "font-size": 13, "font-weight": 600 }, formatValue(val, spec.unit)));
-    }
+    series.forEach((s, si) => {
+      const pt = s.points[idx] || {};
+      const barY = top + si * (barH + gap);
+      const textY = barY + barH - (n > 1 ? 3 : 4);
+      if (pt.y === null || pt.y === undefined) {
+        svg.appendChild(el("text", { x: leftPad + 6, y: textY, fill: PALETTE.ink, "font-size": 12, "font-style": "italic" }, "Suppressed (n < 5)"));
+        return;
+      }
+      const val = Number(pt.y) || 0;
+      const barW = Math.max(2, (val / maxVal) * plotW);
+      svg.appendChild(el("rect", { x: leftPad, y: barY, width: barW, height: barH, rx: 3, fill: colors[si] }));
+      const label = formatValue(val, spec.unit);
+      const size = n > 1 ? 12 : 13;
+      svg.appendChild(el("text", { x: leftPad + barW + 6, y: textY, fill: PALETTE.ink, "font-size": size, "font-weight": 500 }, label));
+      if (si === 0 && idx === peakIdx && pts.length > 2) lookHere(svg, leftPad + barW + 4, barY + barH + 2, textWidth(label, size, 500) + 5);
+    });
     const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
     bindTooltip(hit, tooltipEl, [
       `<strong>${esc(p.x)}</strong>`,
-      `${esc(s.name)}: ${formatTooltipValue(p.y, spec.unit)}`,
-      p.n != null ? `Sample / count: ${Number(p.n).toLocaleString()}` : "",
-    ].filter(Boolean));
+      ...series.map((s) => {
+        const pt = s.points[idx] || {};
+        const cnt = pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
+        return `${esc(s.name)}: ${formatTooltipValue(pt.y, spec.unit)}${cnt}`;
+      }),
+    ]);
     svg.appendChild(hit);
   });
 
@@ -465,9 +502,9 @@ function buildDivergingChart(spec, tooltipEl, W) {
 
   [-1, 0, 1].forEach((sgn) => {
     const x = zeroX + sgn * half;
-    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: height - botPad, stroke: sgn === 0 ? PALETTE.ink : PALETTE.line, "stroke-width": sgn === 0 ? 1.2 : 1 }));
+    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: height - botPad, stroke: sgn === 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": sgn === 0 ? 1.2 : 1 }));
     svg.appendChild(
-      el("text", { x, y: height - 8, "text-anchor": "middle", fill: PALETTE.slate, "font-size": 12 }, sgn === 0 ? "0" : signed(sgn * maxAbs, spec.unit))
+      el("text", { x, y: height - 8, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 12 }, sgn === 0 ? "0" : signed(sgn * maxAbs, spec.unit))
     );
   });
 
@@ -503,7 +540,7 @@ function buildDivergingChart(spec, tooltipEl, W) {
       endX = isPos ? Math.max(endX, hi) : Math.min(endX, lo);
     }
     svg.appendChild(
-      el("text", { x: isPos ? endX + 7 : endX - 7, y: barY + barH - 4, "text-anchor": isPos ? "start" : "end", fill: PALETTE.ink, "font-size": 13, "font-weight": 600 }, signed(val, spec.unit))
+      el("text", { x: isPos ? endX + 7 : endX - 7, y: barY + barH - 4, "text-anchor": isPos ? "start" : "end", fill: PALETTE.ink, "font-size": 13, "font-weight": 500 }, signed(val, spec.unit))
     );
 
     const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
@@ -566,8 +603,8 @@ function buildGroupedBarChart(spec, tooltipEl, W, colors) {
   const maxVal = scale.max;
   scale.ticks.forEach((t) => {
     const y = topPad + plotH * (1 - t / maxVal);
-    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, spec.unit)));
+    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, spec.unit)));
   });
 
   const innerW = Math.min(groupW * 0.8, 24 * series.length + 8);
@@ -636,8 +673,8 @@ function buildStackedBarChart(spec, tooltipEl, W, colors) {
 
   scale.ticks.forEach((t) => {
     const x = leftPad + sx(t);
-    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: height - botPad, stroke: t === 0 ? PALETTE.ink : PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x, y: height - 8, "text-anchor": t === 0 ? "start" : "middle", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, spec.unit)));
+    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: height - botPad, stroke: t === 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x, y: height - 8, "text-anchor": t === 0 ? "start" : "middle", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, spec.unit)));
   });
 
   cats.forEach((cat, ci) => {
@@ -664,12 +701,12 @@ function buildStackedBarChart(spec, tooltipEl, W, colors) {
       bindTooltip(seg, tooltipEl, stackTooltip(cat, series, matrix[ci], si, spec.unit));
       svg.appendChild(seg);
       const label = formatValue(v, spec.unit);
-      if (w >= textWidth(label, 12, 600) + 10) {
-        svg.appendChild(el("text", { x: cursor + w / 2, y: barY + barH - 5, "text-anchor": "middle", fill: segmentTextColor(colors[si]), "font-size": 12, "font-weight": 600, "pointer-events": "none" }, label));
+      if (w >= textWidth(label, 12, 500) + 10) {
+        svg.appendChild(el("text", { x: cursor + w / 2, y: barY + barH - 5, "text-anchor": "middle", fill: segmentTextColor(colors[si]), "font-size": 12, "font-weight": 500, "pointer-events": "none" }, label));
       }
       cursor += w;
     });
-    svg.appendChild(el("text", { x: cursor + 6, y: barY + barH - 5, fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
+    svg.appendChild(el("text", { x: cursor + 6, y: barY + barH - 5, fill: PALETTE.ink, "font-size": 13, "font-weight": 500, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
   });
 
   return svg;
@@ -690,8 +727,8 @@ function buildStackedColumns(spec, tooltipEl, W, colors, cats, matrix, totals, s
 
   scale.ticks.forEach((t) => {
     const y = topPad + plotH * (1 - t / scale.max);
-    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, spec.unit)));
+    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, spec.unit)));
   });
 
   cats.forEach((cat, ci) => {
@@ -708,11 +745,11 @@ function buildStackedColumns(spec, tooltipEl, W, colors, cats, matrix, totals, s
       const seg = el("rect", { x, y: cursor, width: barW, height: h, fill: colors[si], stroke: PALETTE.card, "stroke-width": 1.5 });
       bindTooltip(seg, tooltipEl, stackTooltip(cat, series, matrix[ci], si, spec.unit));
       svg.appendChild(seg);
-      if (h >= 18 && barW >= textWidth(formatValue(v, spec.unit), 12, 600) + 8) {
-        svg.appendChild(el("text", { x: x + barW / 2, y: cursor + h / 2 + 4, "text-anchor": "middle", fill: segmentTextColor(colors[si]), "font-size": 12, "font-weight": 600, "pointer-events": "none" }, formatValue(v, spec.unit)));
+      if (h >= 18 && barW >= textWidth(formatValue(v, spec.unit), 12, 500) + 8) {
+        svg.appendChild(el("text", { x: x + barW / 2, y: cursor + h / 2 + 4, "text-anchor": "middle", fill: segmentTextColor(colors[si]), "font-size": 12, "font-weight": 500, "pointer-events": "none" }, formatValue(v, spec.unit)));
       }
     });
-    svg.appendChild(el("text", { x: x + barW / 2, y: cursor - 6, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
+    svg.appendChild(el("text", { x: x + barW / 2, y: cursor - 6, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 500, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
   });
 
   categoryLabels(svg, cats, leftPad, groupW, topPad + plotH);
@@ -740,8 +777,8 @@ function buildLineChart(spec, tooltipEl, W, colors) {
 
   scale.ticks.forEach((t) => {
     const y = yOf(t);
-    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, spec.unit)));
+    svg.appendChild(el("line", { x1: leftPad, y1: y, x2: W - rightPad, y2: y, stroke: t === 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x: leftPad - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, spec.unit)));
   });
 
   const stepX = xs.length > 1 ? plotW / (xs.length - 1) : 0;
@@ -784,8 +821,14 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     });
     const [px, py] = coords[peak];
     dots[peak].setAttribute("r", 4.5);
+    if (si === 0 && s.points.length > 2) {
+      svg.appendChild(el("path", {
+        d: `M${(px - 9).toFixed(1)} ${(py + 1).toFixed(1)}c.4-5.4 4.6-9 9.6-8.6s8.4 4.6 8 9.4-4.8 8.4-9.6 8-8.6-4.2-8.2-9.2c.1-1 .4-1.9.8-2.6`,
+        fill: "none", stroke: PALETTE.ochre, "stroke-width": 2, "stroke-linecap": "round", "pointer-events": "none",
+      }));
+    }
     const text = formatValue(s.points[peak].y, spec.unit);
-    const tw = textWidth(text, 12, 600);
+    const tw = textWidth(text, 12, 500);
     const above = py - 10 >= 12;
     const ly = above ? py - 9 : py + 19;
     const lx = Math.min(Math.max(px, leftPad + tw / 2), W - 4 - tw / 2);
@@ -793,7 +836,7 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     const clash = placedLabels.some((b) => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y);
     if (!clash) {
       placedLabels.push(box);
-      svg.appendChild(el("text", halo({ x: lx, y: ly, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 12, "font-weight": 600, "pointer-events": "none" }), text));
+      svg.appendChild(el("text", halo({ x: lx, y: ly, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 12, "font-weight": 500, "pointer-events": "none" }), text));
     }
   });
 
@@ -868,23 +911,23 @@ function buildScatterChart(spec, tooltipEl, W) {
 
   yr.ticks.forEach((t) => {
     const y = sy(t);
-    svg.appendChild(el("line", { x1: L, y1: y, x2: W - R, y2: y, stroke: PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x: L - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, yUnit)));
+    svg.appendChild(el("line", { x1: L, y1: y, x2: W - R, y2: y, stroke: PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x: L - 8, y: y + 4, "text-anchor": "end", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, yUnit)));
   });
   xr.ticks.forEach((t) => {
     const x = sx(t);
-    svg.appendChild(el("line", { x1: x, y1: T, x2: x, y2: T + plotH, stroke: PALETTE.line, "stroke-width": 1 }));
-    svg.appendChild(el("text", { x, y: T + plotH + 18, "text-anchor": "middle", fill: PALETTE.slate, "font-size": 12 }, formatValue(t, xUnit)));
+    svg.appendChild(el("line", { x1: x, y1: T, x2: x, y2: T + plotH, stroke: PALETTE.grid, "stroke-width": 1 }));
+    svg.appendChild(el("text", { x, y: T + plotH + 18, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 12 }, formatValue(t, xUnit)));
   });
   svg.appendChild(el("line", { x1: L, y1: T + plotH, x2: W - R, y2: T + plotH, stroke: PALETTE.ink, "stroke-width": 1 }));
   svg.appendChild(el("line", { x1: L, y1: T, x2: L, y2: T + plotH, stroke: PALETTE.ink, "stroke-width": 1 }));
 
   // axis titles
   if (spec.x_label) {
-    addText(svg, L + plotW / 2, H - 10, wrapText(spec.x_label, plotW, 13, 600, 1), { "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 600 });
+    addText(svg, L + plotW / 2, H - 10, wrapText(spec.x_label, plotW, 13, 500, 1), { "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 500 });
   }
   if (spec.y_label) {
-    const yl = el("text", { x: 14, y: T + plotH / 2, "text-anchor": "middle", transform: `rotate(-90 14 ${T + plotH / 2})`, fill: PALETTE.ink, "font-size": 13, "font-weight": 600 }, spec.y_label);
+    const yl = el("text", { x: 14, y: T + plotH / 2, "text-anchor": "middle", transform: `rotate(-90 14 ${T + plotH / 2})`, fill: PALETTE.ink, "font-size": 13, "font-weight": 500 }, spec.y_label);
     svg.appendChild(yl);
   }
 
@@ -919,7 +962,7 @@ function buildScatterChart(spec, tooltipEl, W) {
   // very long names stay in the tooltip; the 6 labels go to the notable points that fit in 3 lines
   const labeled = [...pts]
     .sort((a, b) => b.score - a.score)
-    .filter((p) => wrapText(String(p.label || p.x), labelWrapW, 12, 600, 99).length <= 3)
+    .filter((p) => wrapText(String(p.label || p.x), labelWrapW, 12, 500, 99).length <= 3)
     .slice(0, 6);
   const labeledSet = new Set(labeled);
 
@@ -980,8 +1023,8 @@ function buildScatterChart(spec, tooltipEl, W) {
     : [];
   const hitsTrend = (b) => trend.some(([x, y]) => x >= b.x - 2 && x <= b.x + b.w + 2 && y >= b.y - 2 && y <= b.y + b.h + 2);
   labeled.forEach((p) => {
-    const lines = wrapText(String(p.label || p.x), labelWrapW, 12, 600, 3);
-    const w = Math.max(...lines.map((l) => textWidth(l, 12, 600)));
+    const lines = wrapText(String(p.label || p.x), labelWrapW, 12, 500, 3);
+    const w = Math.max(...lines.map((l) => textWidth(l, 12, 500)));
     const h = lines.length * 14;
     let best = null;
     [4, 14].forEach((gap, ring) => {
@@ -1005,7 +1048,7 @@ function buildScatterChart(spec, tooltipEl, W) {
     });
     if (!best || best.circleHits > 1) return;
     placed.push(best.bx);
-    addText(svg, best.o.x, best.bx.y + 11, lines, halo({ "text-anchor": best.o.anchor, fill: PALETTE.ink, "font-size": 12, "font-weight": 600, "pointer-events": "none" }), 14);
+    addText(svg, best.o.x, best.bx.y + 11, lines, halo({ "text-anchor": best.o.anchor, fill: PALETTE.ink, "font-size": 12, "font-weight": 500, "pointer-events": "none" }), 14);
   });
 
   return svg;
