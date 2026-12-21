@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>People Analytics</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="static/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="#chat" class="brand" id="brand-link">People Analytics</a>
+        <nav class="tabs" aria-label="Workspace views">
+          <button type="button" class="tab-btn is-active" data-tab="chat" aria-selected="true">Chat</button>
+          <button type="button" class="tab-btn" data-tab="dashboard" aria-selected="false">
+            Dashboard <span class="tab-count" id="pin-count" hidden>0</span>
+          </button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <label class="role-control" for="role-select">
+          <span class="role-label">Role</span>
+          <select id="role-select" aria-label="Active access role">
+            <option value="enterprise_analyst">Enterprise Analyst</option>
+            <option value="census_hrbp">HRBP (Census)</option>
+            <option value="noaa_manager">Manager (NOAA)</option>
+          </select>
+        </label>
+        <button type="button" class="btn-subtle" id="new-chat-btn">New chat</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace" id="workspace">
+    <!-- CHAT VIEW -->
+    <section class="view-pane is-active" id="view-chat" aria-label="Conversational analytics">
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-column" id="chat-column">
+          <div class="empty-state" id="empty-state">
+            <h1 class="empty-title">Ask anything about the federal workforce</h1>
+            <div class="prompt-list" id="prompt-list" aria-label="Example questions"></div>
+          </div>
+          <div class="messages" id="messages" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="composer-shell">
+        <form class="composer" id="composer-form">
+          <textarea
+            id="composer-input"
+            rows="1"
+            placeholder="Ask a workforce question..."
+            aria-label="Ask a workforce analytics question"
+            autocomplete="off"
+          ></textarea>
+          <button type="submit" class="btn-send" id="send-btn">Ask</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- DASHBOARD VIEW -->
+    <section class="view-pane" id="view-dashboard" aria-label="Pinned dashboard" hidden>
+      <div class="dashboard-shell">
+        <div class="dashboard-head">
+          <h1 class="dashboard-title">Pinned Dashboard</h1>
+          <div class="dashboard-scope" id="dashboard-scope"></div>
+        </div>
+        <div class="dashboard-empty" id="dashboard-empty">
+          <p>No charts or tables pinned yet. Ask a question in Chat and pin any visual or table to track it here.</p>
+          <button type="button" class="btn-primary" id="goto-chat-btn">Go to Chat</button>
+        </div>
+        <div class="dashboard-grid" id="dashboard-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- DETAIL DRAWER (Desktop right panel, mobile bottom sheet) -->
+  <div class="drawer-scrim" id="drawer-scrim" hidden></div>
+  <aside class="drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <h2 class="drawer-title" id="drawer-title">How this was calculated</h2>
+      <button type="button" class="btn-subtle" id="drawer-close" aria-label="Close details">Close</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- CHART TOOLTIP (Clamped to viewport) -->
+  <div class="chart-tooltip" id="chart-tooltip" role="tooltip" hidden></div>
+
+  <script type="module" src="static/app.js"></script>
+</body>
+</html>
