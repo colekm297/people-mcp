@@ -1629,28 +1629,35 @@ class ConversationalAnalyst:
                     ],
                 }
 
-        # 0b. Quick Single-Number Enterprise Headcount Lookup (concise prose-only, NO automatic chart)
+        # 0b. Quick Single-Number Enterprise Headcount Lookup (positively match ONLY plain total-workforce lookups)
         is_enterprise_lookup = (
-            (low.startswith("how many ") or low.startswith("what is the total headcount") or low.startswith("what's the total headcount"))
-            and not any(k in low for k in (
-                "shift", "change", "compare", "breakdown", "break down", "by ", "across", "chart", "table",
-                "trend", "plot", "drp", "deferred", "quit", "attrition", "separation", "hire", "hiring",
-                "pay", "salary", "payroll", "cost", "money", "save", "largest", "top ",
+            bool(re.fullmatch(
+                r"(?:how many(?: total)?(?: active)?(?: federal| civilian)?(?: employees| workers| people| staff)"
+                r"(?: are(?: there)?| are in (?:this|the) (?:dataset|data|workforce)| work(?: in| across)?(?: these| the)?(?: 7| seven)?(?: federal)?(?: departments| agencies)?)?"
+                r"|what(?:'s| is) the(?: total)?(?: active)?(?: federal)?(?: headcount| workforce(?: size)?| employee count))"
+                r"[?.!\s]*",
+                low,
             ))
             and not subs and not depts and not funcs and role.scope_level == "enterprise"
         )
-        if is_enterprise_lookup:
+        coverage_count = (
+            role.scope_level == "enterprise" and not (subs or depts or funcs)
+            and re.fullmatch(r"how many (?:federal )?(?:departments|agencies) (?:are (?:covered|included|there)|are in (?:this|the) (?:dataset|data))[?.!\s]*", low)
+        )
+        if is_enterprise_lookup or coverage_count:
             base_p, _, end_p, w_label = resolve_window(window)
             start_lbl = _period_month_name(base_p)
             end_lbl = _period_month_name(end_p)
             res = self.engine.query_workforce_summary(role, group_by="department", window=window, include_pay=False, limit=15)
             tot_hc = int((res.get("totals") or {}).get("total_headcount") or sum(r.get("headcount") or 0 for r in res["rows"]))
             draft = f"The seven departments cover **{_fmt_int(tot_hc)} active employees** as of {end_lbl}."
+            if coverage_count:
+                draft = f"This dataset covers **{len(res['rows'])} federal departments**."
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [],
-                "visual_context": {
+                "visual_context": None if coverage_count else {
                     "tool": "query_workforce_summary",
                     "args": {"group_by": "department", "window": window, "limit": 15},
                     "row_count": len(res["rows"]),
@@ -2144,11 +2151,26 @@ class ConversationalAnalyst:
             tot = res.get("totals") or {}
             valid_drp = [r for r in res["rows"] if r.get("drp_reported_payroll_m") is not None]
             fmt_m = lambda v: f"${abs(v) / 1000:.2f}B" if abs(v) >= 1000 else f"${abs(v):.1f}M"
+            prov_datasets = res["datasets"]
+            prov_window_label = res["window_label"]
+            followups_list = [
+                "How did total reported active payroll change across departments?",
+                "Which Treasury bureaus accounted for the biggest DRP payroll reduction?",
+                "How does median pay compare across the 12 major functions?",
+            ]
             if mode == "active_payroll_delta" and tot.get("active_payroll_delta_m") is not None:
                 delta_m = tot["active_payroll_delta_m"]
                 direction = "dropped" if delta_m < 0 else "rose"
                 snap_start_lbl = _period_month_name(res.get("base_period", "202508"))
                 snap_end_lbl = _period_month_name(res.get("end_period", "202609"))
+                snap_short = f"{snap_start_lbl[:3]} {snap_start_lbl.split()[-1]} to {snap_end_lbl[:3]} {snap_end_lbl.split()[-1]}"
+                prov_datasets = [f"OPM Federal Workforce Data ({snap_short})"]
+                prov_window_label = f"{snap_start_lbl} to {snap_end_lbl}"
+                followups_list = [
+                    "How much annualized base payroll was associated with DRP buyout exits by department?",
+                    "Which Treasury bureaus accounted for the largest active payroll drop?",
+                    "How does median pay compare across the 12 major functions?",
+                ]
                 top_drop = sorted([r for r in res["rows"] if r.get("active_payroll_delta_m") is not None], key=lambda r: r["active_payroll_delta_m"])
                 lead_bit = (
                     f" **{_short_name(top_drop[0]['name'])}** saw the largest reduction (**-{fmt_m(top_drop[0]['active_payroll_delta_m'])}**)"
@@ -2196,21 +2218,17 @@ class ConversationalAnalyst:
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_payroll_impact"],
-                    "datasets": res["datasets"],
+                    "datasets": prov_datasets,
                     "role_scope": role.scope_summary,
-                    "window_label": res["window_label"],
+                    "window_label": prov_window_label,
                     "pay_redacted": False,
                     "cells_suppressed": res["cells_suppressed"],
                     "fallback_note": None,
                     "caveats": res["caveats"],
-                    "sql_preview": f"Atomic separations & accessions payroll + snapshot active payroll ({gb}, {res['window_label']})",
+                    "sql_preview": f"Atomic separations & accessions payroll + snapshot active payroll ({gb}, {prov_window_label})",
                     "llm_mode": "local",
                 },
-                "followups": [
-                    "How did total reported active payroll change across departments?",
-                    "Which Treasury bureaus accounted for the biggest DRP payroll reduction?",
-                    "How does median pay compare across the 12 major functions?",
-                ],
+                "followups": followups_list,
             }
 
         # 10. Compensation & Pay Benchmarks (triggers live AccessDenied for noaa_manager!)
@@ -2267,7 +2285,7 @@ class ConversationalAnalyst:
             }
 
         # 11. 2024 FEVS Climate Scorecard
-        if any(k in low for k in ("fevs", "engagement", "survey", "climate", "culture", "leadership trust", "leaders lead", "supervisor", "workload", "burnout", "satisfaction", "intent to leave", "morale", "innovation", "learning")):
+        if any(k in low for k in ("fevs", "engagement", "survey", "climate", "culture", "leadership trust", "leaders lead", "supervisor effectiveness", "supervisor score", "supervisor rating", "workload", "burnout", "satisfaction", "intent to leave", "morale", "innovation", "learning")):
             cut_dim = "supervisory_tier" if ("supervisor" in low and ("vs" in low or "by" in low or "compared" in low)) else (
                 "tenure_band" if "tenure" in low else ("age_group" if "age" in low else None)
             )
@@ -2509,7 +2527,47 @@ class ConversationalAnalyst:
 
         chart_mode = "drp_vs_quit"
         sort_by = "drp_takeup_pct"
-        if any(k in low for k in ("by reason", "stacked", "breakdown of separation", "separation mix", "all separation")):
+        asks_exits_channel = any(k in low for k in (
+            "by reason", "stacked", "breakdown of separation", "separation mix", "all separation",
+            "laid off", "layoff", "layoffs", "rif", "involuntary", "retired", "left the workforce",
+            "left ", "departed", "departures", "total separation",
+        ))
+        asks_any_workforce = any(k in low for k in (
+            "headcount", "employee", "workforce", "staff", "drp", "deferred", "quit", "attrition",
+            "separation", "hire", "hiring", "backfill", "span", "manager", "supervisor", "retire",
+            "bureau", "department", "function", "agency", "agencies", "growth", "shrink", "overview",
+            "summary", "size", "shift", "change", "largest", "biggest", "turnover",
+        )) or asks_exits_channel or bool(depts or subs or funcs)
+
+        if not asks_any_workforce:
+            return {
+                "answer_markdown": (
+                    "I can answer questions about headcount, hiring, separations (DRP buyouts, voluntary quits, retirements, and layoffs), "
+                    "compensation, AI task exposure, and employee engagement across these 7 federal departments. "
+                    "Try narrowing your question to a workforce topic or opening the Prompt library."
+                ),
+                "access_denied": False,
+                "visuals": [],
+                "visual_context": None,
+                "provenance": {
+                    "engine_layer": "Clarification",
+                    "tools_called": [],
+                    "datasets": [],
+                    "role_scope": role.scope_summary,
+                    "pay_redacted": False,
+                    "cells_suppressed": 0,
+                    "fallback_note": None,
+                    "caveats": [],
+                    "sql_preview": "Clarification requested (unmatched local query)",
+                    "llm_mode": "local",
+                },
+                "followups": [
+                    "How did headcount change across departments?",
+                    "Compare Deferred Resignation take-up versus regular voluntary quits across all 7 departments.",
+                ],
+            }
+
+        if asks_exits_channel:
             chart_mode = "stacked_seps"
             sort_by = "total_sep_rate_pct"
         elif any(k in low for k in ("span of control", "span", "manager", "leadership layer", "supervisor ratio")):
@@ -2518,7 +2576,7 @@ class ConversationalAnalyst:
         elif any(k in low for k in ("hiring", "hire", "backfill", "replacement", "pathway", "intern", "growth")):
             chart_mode = "hiring_vs_seps"
             sort_by = "hiring_rate_pct"
-        elif any(k in low for k in ("retirement", "retire")):
+        elif any(k in low for k in ("retirement risk", "retirement-eligible", "retirement eligible", "retiring soon")):
             chart_mode = "retirement_risk"
             sort_by = "retirement_risk_pct"
         elif any(k in low for k in ("headcount", "size", "overview", "summary", "how many", "employees", "workforce", "staff")) and not any(
@@ -2657,8 +2715,17 @@ class ConversationalAnalyst:
                     f"{lead.get('early_career_share_pct') or 0:.1f}% early-career Pathways hires)."
                 )
             elif chart_mode == "stacked_seps":
+                tot_seps = int(scope_totals.get("total_seps", sum(r.get("separations") or 0 for r in rows)))
+                tot_ret = int(sum(r.get("core_retirements") or 0 for r in rows))
+                tot_rif = int(sum(r.get("involuntary_rif") or 0 for r in rows))
+                if any(k in low for k in ("laid off", "layoff", "layoffs", "rif", "involuntary")):
+                    lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_rif)} employees** exited via involuntary separation or RIF (out of **{_fmt_int(tot_seps)}** total separations)."
+                elif "retired" in low:
+                    lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_ret)} employees** exited via regular core retirement (separate from **{_fmt_int(tot_drp)}** DRP exits and **{_fmt_int(tot_seps)}** total separations)."
+                else:
+                    lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_seps)} employees** left across these tracked units (**{_fmt_int(tot_drp)}** DRP, **{_fmt_int(tot_quits)}** core voluntary quits, **{_fmt_int(tot_ret)}** core retirements, **{_fmt_int(tot_rif)}** involuntary/RIF)."
                 draft = (
-                    f"Breaking down total separations by exit channel over **{res['window_label']}**, **{_short_name(lead['name'])}** "
+                    f"{lead_txt} **{_short_name(lead['name'])}** "
                     f"had the highest overall separation rate at **{lead['total_sep_rate_pct']:.1f}%** "
                     f"(DRP {lead['drp_takeup_pct']:.1f}%, core voluntary quits {lead['core_vol_attrition_pct']:.1f}%, "
                     f"core retirements {lead['core_retirement_pct']:.1f}%, involuntary/RIF {lead['involuntary_rif_pct']:.1f}%)."

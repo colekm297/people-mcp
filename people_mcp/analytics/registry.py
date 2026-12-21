@@ -306,7 +306,7 @@ DIMENSIONS: tuple[DimensionSpec, ...] = (
         grain="monthly",
         in_monthly_cuts_cube=True,
         in_snapshot_cuts_cube=True,
-        keywords=("supervisory", "supervisor tier", "manager tier"),
+        keywords=("supervisory", "supervisor", "supervisor tier", "manager tier"),
         description="Individual Contributors, Team Leaders, Managers/Supervisors, and Senior Executives.",
     ),
     DimensionSpec(

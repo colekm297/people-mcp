@@ -1289,13 +1289,35 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     act_body = r_act.json()
     assert "August 2025 to September 2026" in act_body["answer_markdown"]
     assert "Aug 2025 to Sep 2026" in act_body["visuals"][0]["subtitle"]
+    assert "Aug 2025 to Sep 2026" in act_body["provenance"]["datasets"][0]
+    assert "August 2025 to September 2026" in act_body["provenance"]["window_label"]
+    assert not any("active payroll change across departments" in f.lower() for f in act_body["followups"])
 
-    # 8. Local routing regressions: "How many federal employees are there?", "What does DRP mean?", monthly headcount trend
+    # 8. Local routing regressions: plain total lookup vs. specific intents + unmatched clarification
     r_hc = client.post("/api/chat", json={"message": "How many federal employees are there?", "role_id": "enterprise_analyst"})
     assert r_hc.status_code == 200
     hc_body = r_hc.json()
     assert "The seven departments cover **1,180,033 active employees** as of September 2026." in hc_body["answer_markdown"]
     assert hc_body["visuals"] == []
+
+    r_sup = client.post("/api/chat", json={"message": "How many supervisors are there?", "role_id": "enterprise_analyst"})
+    assert r_sup.status_code == 200
+    assert "supervisory_tier" in r_sup.json()["provenance"]["sql_preview"] or "supervisory tier" in r_sup.json()["answer_markdown"].lower()
+
+    r_ret = client.post("/api/chat", json={"message": "How many employees retired?", "role_id": "enterprise_analyst"})
+    assert r_ret.status_code == 200 and "35,263" in r_ret.json()["answer_markdown"]
+
+    r_left = client.post("/api/chat", json={"message": "How many people left the workforce?", "role_id": "enterprise_analyst"})
+    assert r_left.status_code == 200 and "209,927" in r_left.json()["answer_markdown"]
+
+    r_rif = client.post("/api/chat", json={"message": "How many people were laid off?", "role_id": "enterprise_analyst"})
+    assert r_rif.status_code == 200 and "16,001" in r_rif.json()["answer_markdown"]
+
+    r_unmatched = client.post("/api/chat", json={"message": "What is the weather in Seattle?", "role_id": "enterprise_analyst"})
+    assert r_unmatched.status_code == 200 and r_unmatched.json()["visuals"] == [] and "narrowing your question" in r_unmatched.json()["answer_markdown"]
+
+    r_cov = client.post("/api/chat", json={"message": "How many departments are covered?", "role_id": "enterprise_analyst"})
+    assert r_cov.status_code == 200 and "7 federal departments" in r_cov.json()["answer_markdown"] and r_cov.json()["visuals"] == []
 
     r_chg = client.post("/api/chat", json={"message": "How did headcount change across departments?", "role_id": "enterprise_analyst"})
     assert r_chg.status_code == 200
