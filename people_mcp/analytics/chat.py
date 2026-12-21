@@ -666,8 +666,8 @@ class ConversationalAnalyst:
             "generationConfig": {"temperature": 0.15, "maxOutputTokens": 4096,
                                  "thinkingConfig": {"thinkingBudget": 512}},
         }
-        for step in range(7):
-            if step == 6 or turn.visuals or turn.denied:
+        for step in range(8):
+            if step == 7 or turn.visuals or turn.denied:
                 payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
             content = self._generate(payload, turn)
             parts = content["parts"]
@@ -685,7 +685,7 @@ class ConversationalAnalyst:
                         "Verify those figures with a tool first. If no data exist, omit the figures."}]}])
                     continue
                 return turn.finish(prose, followups)
-            if step == 6:
+            if step == 7:
                 break
             # Signatures bind to the exact original model turn, including thought parts.
             contents.append(content)
@@ -991,16 +991,52 @@ class ConversationalAnalyst:
         role_id: str | None = None,
         session_id: str | None = None,
         history: list[dict[str, str]] | None = None,
+        filters: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         role = get_role(role_id)
         sid = session_id or f"sess_{uuid.uuid4().hex[:10]}"
         raw_q = message.strip()
-        turn = _Turn(role)
+        scoped_q = raw_q
+        if filters and isinstance(filters, dict):
+            active_bits = []
+            win = str(filters.get("window") or "").strip()
+            win_periods = {
+                "1m": "period = '202609'",
+                "3m": "period BETWEEN '202607' AND '202609'",
+                "6m": "period BETWEEN '202604' AND '202609'",
+                "12m": "period BETWEEN '202510' AND '202609'",
+                "13m": "period BETWEEN '202509' AND '202609'",
+                "2025q4": "period BETWEEN '202510' AND '202512'",
+                "2026q1": "period BETWEEN '202601' AND '202603'",
+                "2026q2": "period BETWEEN '202604' AND '202606'",
+            }
+            if win and win != "13m":
+                active_bits.append(f"time window={win} ({win_periods.get(win, win)})")
+            dept = str(filters.get("department") or "").strip()
+            if dept:
+                active_bits.append(f"department_code='{dept}'")
+            fn = str(filters.get("major_function") or "").strip()
+            if fn:
+                active_bits.append(f"major_function='{fn}'")
+            cut = str(filters.get("workforce_cut") or "").strip()
+            if cut:
+                cut_hints = {
+                    "stem": "STEM roles only (for multi-month attrition/DRP use cube_monthly_cuts WHERE cut_type='stem_occupation_type' AND cut_value NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'); note cube_monthly_cuts has department_code, not department, and compute avg monthly headcount as SUM(headcount)/NULLIF(COUNT(DISTINCT period),0))",
+                    "non_stem": "Non-STEM roles only (for multi-month attrition/DRP use cube_monthly_cuts WHERE cut_type='stem_occupation_type' AND cut_value IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'); note cube_monthly_cuts has department_code, not department)",
+                    "supervisors": "Supervisors & Executives only (supervisory_tier IN ('Manager / Supervisor','Senior Executive'))",
+                    "ics": "Individual Contributors only (supervisory_tier = 'Individual Contributor')",
+                    "senior_band": "Senior Band GS-14/15 & SES only (use cube_monthly_cuts WHERE cut_type='seniority_tier' AND cut_value IN ('GS-14 / GS-15','Senior Executive (SES)'))",
+                    "high_ai": "High AI Exposure roles only (use cube_monthly_cuts WHERE cut_type='ai_exposure_tier' AND cut_value = 'High (>=40%)')",
+                }
+                active_bits.append(f"sub-population={cut_hints.get(cut, cut)}")
+            if active_bits:
+                scoped_q = f"{raw_q}\n\n[Active sidebar filters — apply these unless the user's question overrides them: {'; '.join(active_bits)}]"
+        turn = _Turn(role, raw_q)
         response = None
         if self.llm_mode() == "gemini":
             try:
-                response = self._agent(raw_q, history, turn)
+                response = self._agent(scoped_q, history, turn)
             except (OSError, ValueError, KeyError, IndexError, TypeError, _BudgetReached) as exc:
                 turn.failure = ("Monthly budget guard" if isinstance(exc, _BudgetReached)
                                 else "Gemini unavailable" + (f" (HTTP {exc.code})" if isinstance(exc, urllib.error.HTTPError) else ""))

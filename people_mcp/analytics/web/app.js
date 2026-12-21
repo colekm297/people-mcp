@@ -1,76 +1,82 @@
 import { renderChart } from "./charts.js";
 
+const DEFAULT_FILTERS = { window: "13m", department: "", major_function: "", workforce_cut: "" };
+
 const state = {
   tab: "chat",
   roleId: "enterprise_analyst",
   roles: [],
   sessionId: null,
   history: [],
+  sessions: [],
   pins: [],
   pinnedVisualIds: new Map(), // visualId -> pinId
   catalog: null,
+  filters: { ...DEFAULT_FILTERS },
+  libraryTab: "basics",
   orderNote: "",
   busy: false,
 };
 
+const $ = (id) => document.getElementById(id);
+
 const els = {
   body: document.body,
-  bar: document.getElementById("bar"),
-  seg: document.getElementById("seg"),
+  bar: $("bar"),
+  seg: $("seg"),
   tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
-  viewChat: document.getElementById("view-chat"),
-  viewDashboard: document.getElementById("view-dashboard"),
-  roleSelect: document.getElementById("role-select"),
-  roleFull: document.getElementById("role-full"),
-  roleShort: document.getElementById("role-short"),
-  newChatBtn: document.getElementById("new-chat-btn"),
-  trayNewBtn: document.getElementById("tray-new-btn"),
-  browseMetrics: document.getElementById("browse-metrics"),
-  browseLabel: document.getElementById("browse-label"),
-  emptyState: document.getElementById("empty-state"),
-  promptList: document.getElementById("prompt-list"),
-  messages: document.getElementById("messages"),
-  composerForm: document.getElementById("composer-form"),
-  composerInput: document.getElementById("composer-input"),
-  sendBtn: document.getElementById("send-btn"),
-  pinCount: document.getElementById("pin-count"),
-  dashboardScope: document.getElementById("dashboard-scope"),
-  dashboardPins: document.getElementById("dashboard-pins"),
-  dashboardEmpty: document.getElementById("dashboard-empty"),
-  dashboardGrid: document.getElementById("dashboard-grid"),
-  gotoChatBtn: document.getElementById("goto-chat-btn"),
-  drawer: document.getElementById("detail-drawer"),
-  drawerScrim: document.getElementById("drawer-scrim"),
-  drawerTitle: document.getElementById("drawer-title"),
-  drawerBody: document.getElementById("drawer-body"),
-  drawerClose: document.getElementById("drawer-close"),
-  tooltip: document.getElementById("chart-tooltip"),
+  viewChat: $("view-chat"),
+  viewDashboard: $("view-dashboard"),
+  roleSelect: $("role-select"),
+  roleFull: $("role-full"),
+  roleShort: $("role-short"),
+  scopeNote: $("scope-note"),
+  emptyState: $("empty-state"),
+  messages: $("messages"),
+  tray: $("tray"),
+  composerForm: $("composer-form"),
+  composerInput: $("composer-input"),
+  sendBtn: $("send-btn"),
+  micBtn: $("mic-btn"),
+  libraryBtn: $("library-btn"),
+  metricsBtn: $("metrics-btn"),
+  filterTags: $("filter-tags"),
+  pinCount: $("pin-count"),
+  dashboardGov: $("dashboard-gov"),
+  dashboardScope: $("dashboard-scope"),
+  dashboardPins: $("dashboard-pins"),
+  dashboardEmpty: $("dashboard-empty"),
+  dashboardGrid: $("dashboard-grid"),
+  gotoChatBtn: $("goto-chat-btn"),
+  historyToggle: $("history-toggle"),
+  historyPanel: $("history-panel"),
+  historyClose: $("history-close"),
+  newChatBtn: $("new-chat-btn"),
+  sessionList: $("session-list"),
+  sessionEmpty: $("session-empty"),
+  filterToggle: $("filter-toggle"),
+  filterPanel: $("filter-panel"),
+  filterClose: $("filter-close"),
+  filterDot: $("filter-dot"),
+  fWindow: $("f-window"),
+  fDepartment: $("f-department"),
+  fFunction: $("f-function"),
+  fCut: $("f-cut"),
+  fLock: $("f-lock"),
+  filterReset: $("filter-reset"),
+  panelScrim: $("panel-scrim"),
+  library: $("library"),
+  libraryScrim: $("library-scrim"),
+  libraryTabs: $("library-tabs"),
+  libraryBody: $("library-body"),
+  libraryClose: $("library-close"),
+  drawer: $("detail-drawer"),
+  drawerScrim: $("drawer-scrim"),
+  drawerTitle: $("drawer-title"),
+  drawerBody: $("drawer-body"),
+  drawerClose: $("drawer-close"),
+  tooltip: $("chart-tooltip"),
 };
-
-/* The three ways in. Each prompt is the catalog's own wording when the catalog has it. */
-const STARTERS = [
-  {
-    mark: "m-leave",
-    title: "Deferred Resignations vs. core quits",
-    line: "Which departments lost the most people to the DRP wave, set against regular quits.",
-    match: /deferred resignation/i,
-    prompt: "Which departments saw the biggest Deferred Resignation wave versus regular voluntary quits since September 2025?",
-  },
-  {
-    mark: "m-drivers",
-    title: "What drives attrition",
-    line: "How 2024 leadership trust, supervisor effectiveness and workload predicted who left.",
-    match: /leadership trust, supervisor effectiveness/i,
-    prompt: "How did 2024 leadership trust, supervisor effectiveness, and workload predict 2025–2026 voluntary attrition?",
-  },
-  {
-    mark: "m-ai",
-    title: "Which federal roles face AI automation",
-    line: "Automation versus augmentation share by function, with attrition and hiring beside it.",
-    match: /automation share versus augmentation/i,
-    prompt: "Which functions have the highest AI task automation share versus augmentation share, and how do their attrition and hiring compare?",
-  },
-];
 
 const icon = (name, cls = "ic") => `<svg class="${cls}" aria-hidden="true"><use href="#${name}"/></svg>`;
 
@@ -641,6 +647,10 @@ async function unpinItem(pinId, visualId) {
   await refreshPinCount();
 }
 
+function syncPinnedIds() {
+  state.pinnedVisualIds = new Map(state.pins.filter((p) => p.visual && p.visual.id).map((p) => [p.visual.id, p.id]));
+}
+
 function paintPinCount() {
   els.pinCount.textContent = String(state.pins.length);
   els.pinCount.hidden = state.pins.length === 0;
@@ -653,6 +663,7 @@ async function refreshPinCount() {
     if (!res.ok) return;
     const data = await res.json();
     state.pins = data.pins || [];
+    syncPinnedIds();
     paintPinCount();
   } catch {
     /* the count waits for the next answer */
@@ -674,7 +685,7 @@ function shortRoleName(role) {
   if (!role) return "";
   const m = /\(([^)]+)\)/.exec(role.short_label || "");
   if (m) return m[1];
-  return String(role.short_label || role.label || "").split(/\s+/)[0] || "";
+  return String(role.short_label || role.label || "").split(/\s+/).pop() || "";
 }
 
 function paintRole() {
@@ -689,6 +700,7 @@ function renderGovernance() {
   const pins = state.pins;
   const role = activeRole();
   els.dashboardScope.innerHTML = role ? `<strong>${escapeHtml(role.label)}</strong>, ${escapeHtml(role.scope_summary)}` : "";
+  els.dashboardGov.hidden = !pins.length;
   if (!pins.length || !role) {
     els.dashboardPins.hidden = true;
     els.dashboardPins.textContent = "";
@@ -774,6 +786,7 @@ async function loadAndRenderDashboard() {
   if (token !== dashboardToken) return;
   state.pins = data.pins || [];
   state.orderNote = "";
+  syncPinnedIds();
   paintPinCount();
   renderDashboardPins();
 }
@@ -802,17 +815,89 @@ function noticeNode(text) {
   return div;
 }
 
+function userNode(text) {
+  const div = document.createElement("div");
+  div.className = "turn-user";
+  div.textContent = text;
+  return div;
+}
+
+/* One answer, live or restored from history: prose, chart and table cards, the calculation link, follow-ups. */
+function appendAssistantTurn(data, question, { when = new Date(), followups = true } = {}) {
+  const turn = document.createElement("article");
+  turn.className = "turn-assistant";
+
+  const mark = document.createElement("p");
+  mark.className = "turn-mark";
+  mark.innerHTML = `${icon("m-pa", "brand-mark")}<span class="mk">Answered ${escapeHtml(clockTime(when))}</span>`;
+  turn.appendChild(mark);
+
+  if (String(data.answer_markdown || "").trim()) {
+    if (data.access_denied) {
+      turn.appendChild(noticeNode(data.answer_markdown));
+    } else {
+      const prose = document.createElement("div");
+      prose.className = "turn-prose";
+      prose.innerHTML = renderMarkdown(data.answer_markdown);
+      turn.appendChild(prose);
+    }
+  }
+
+  const cards = (data.visuals || [])
+    .map((vis) => createVisualCard(vis, { question, provenance: data.provenance, mode: "chat" }))
+    .filter(Boolean);
+  if (!cards.length) turn.classList.add("is-prose-only");
+
+  const footer = document.createElement("div");
+  footer.className = "turn-footer";
+  const provBtn = document.createElement("button");
+  provBtn.type = "button";
+  provBtn.className = "quiet-btn";
+  provBtn.innerHTML = `${icon("i-ledger")}<span>How this was calculated</span>`;
+  provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn));
+  footer.appendChild(provBtn);
+
+  let fWrap = null;
+  const asks = followups ? (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 3) : [];
+  if (asks.length) {
+    fWrap = document.createElement("div");
+    fWrap.className = "followups";
+    asks.forEach((fq) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "followup-btn";
+      b.innerHTML = `${icon("i-go")}<span>${escapeHtml(fq)}</span>`;
+      inkPress(b);
+      b.addEventListener("click", () => sendMessage(fq));
+      fWrap.appendChild(b);
+    });
+  }
+
+  els.messages.appendChild(turn);
+  // Cards are attached once the turn is in the page, so every chart draws at its real width.
+  cards.forEach((card) => turn.appendChild(card));
+  turn.appendChild(footer);
+  if (fWrap) turn.appendChild(fWrap);
+  return turn;
+}
+
+function clearFollowups() {
+  els.messages.querySelectorAll(".followups").forEach((n) => n.remove());
+}
+
 async function sendMessage(text) {
   const msg = text.trim();
   if (!msg || state.busy) return;
+  const typedHere = document.activeElement === els.composerInput;
+  const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  // On a touch screen the keyboard goes away on send so the answer can be read.
+  if (!finePointer) els.composerInput.blur();
+  stopDictation();
   state.busy = true;
   els.sendBtn.disabled = true;
-  els.emptyState.hidden = true;
+  clearFollowups();
 
-  const userDiv = document.createElement("div");
-  userDiv.className = "turn-user";
-  userDiv.textContent = msg;
-  els.messages.appendChild(userDiv);
+  els.messages.appendChild(userNode(msg));
   setMode();
 
   const loading = thinkingNode();
@@ -828,6 +913,7 @@ async function sendMessage(text) {
         role_id: state.roleId,
         session_id: state.sessionId,
         history: state.history.slice(-12),
+        filters: requestFilters(),
       }),
     });
     const data = await res.json();
@@ -843,73 +929,9 @@ async function sendMessage(text) {
     state.history.push({ role: "user", content: msg });
     state.history.push({ role: "assistant", content: data.answer_markdown || "" });
 
-    const turn = document.createElement("article");
-    turn.className = "turn-assistant";
-
-    const mark = document.createElement("p");
-    mark.className = "turn-mark";
-    mark.innerHTML = `${icon("m-pa", "brand-mark")}<span class="mk">Answered ${escapeHtml(clockTime())}</span>`;
-    turn.appendChild(mark);
-
-    if (String(data.answer_markdown || "").trim()) {
-      if (data.access_denied) {
-        turn.appendChild(noticeNode(data.answer_markdown));
-      } else {
-        const prose = document.createElement("div");
-        prose.className = "turn-prose";
-        prose.innerHTML = renderMarkdown(data.answer_markdown);
-        turn.appendChild(prose);
-      }
-    }
-
-    // Charts and tables become cards; a reply with none flows as plain prose.
-    let cardCount = 0;
-    const cards = [];
-    (data.visuals || []).forEach((vis) => {
-      const card = createVisualCard(vis, { question: msg, provenance: data.provenance, mode: "chat" });
-      if (!card) return;
-      cardCount += 1;
-      cards.push(card);
-    });
-    if (cardCount === 0) turn.classList.add("is-prose-only");
-
-    const footer = document.createElement("div");
-    footer.className = "turn-footer";
-    const provBtn = document.createElement("button");
-    provBtn.type = "button";
-    provBtn.className = "quiet-btn";
-    provBtn.innerHTML = `${icon("i-ledger")}<span>How this was calculated</span>`;
-    provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn));
-    footer.appendChild(provBtn);
-    const metBtn = document.createElement("button");
-    metBtn.type = "button";
-    metBtn.className = "quiet-btn";
-    metBtn.innerHTML = `${icon("i-book")}<span>Metrics</span>`;
-    metBtn.addEventListener("click", () => openMetricsDrawer(metBtn));
-    footer.appendChild(metBtn);
-
-    const followups = (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 3);
-    let fWrap = null;
-    if (followups.length) {
-      fWrap = document.createElement("div");
-      fWrap.className = "followups";
-      followups.forEach((fq) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "followup-btn";
-        b.innerHTML = `${icon("i-go")}<span>${escapeHtml(fq)}</span>`;
-        inkPress(b);
-        b.addEventListener("click", () => sendMessage(fq));
-        fWrap.appendChild(b);
-      });
-    }
-
-    els.messages.appendChild(turn);
-    // Cards are attached once the turn is in the page, so every chart draws at its real width.
-    cards.forEach((card) => turn.appendChild(card));
-    turn.appendChild(footer);
-    if (fWrap) turn.appendChild(fWrap);
+    const turn = appendAssistantTurn(data, msg);
     turn.scrollIntoView({ block: "start", behavior: "smooth" });
+    loadSessions();
   } catch (err) {
     loading.stop();
     loading.remove();
@@ -917,18 +939,425 @@ async function sendMessage(text) {
   } finally {
     state.busy = false;
     els.sendBtn.disabled = false;
-    if (window.matchMedia("(hover: hover)").matches) els.composerInput.focus({ preventScroll: true });
+    // Focus comes back only on a mouse-and-keyboard screen, and only if the question was typed here.
+    if (typedHere && finePointer) els.composerInput.focus({ preventScroll: true });
   }
 }
 
+/* --- CHAT HISTORY (left panel) --- */
+
+function shortDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return `Today ${clockTime(d)}`;
+  const opts = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== today.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString([], opts);
+}
+
+let sessionsToken = 0;
+
+async function loadSessions() {
+  const token = ++sessionsToken;
+  try {
+    const res = await fetch(`api/sessions?role_id=${encodeURIComponent(state.roleId)}`);
+    if (!res.ok || token !== sessionsToken) return;
+    const data = await res.json();
+    if (token !== sessionsToken) return;
+    state.sessions = data.sessions || [];
+  } catch {
+    return;
+  }
+  renderSessions();
+}
+
+function renderSessions() {
+  els.sessionList.innerHTML = "";
+  els.sessionEmpty.hidden = state.sessions.length > 0;
+  state.sessions.forEach((sess) => {
+    const li = document.createElement("li");
+    li.className = "session-row";
+    if (sess.id === state.sessionId) li.classList.add("is-current");
+
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "session-open";
+    const turns = Number(sess.turn_count || 0);
+    open.innerHTML = `<span class="session-title">${escapeHtml(sess.title)}</span><span class="session-meta">${escapeHtml(shortDate(sess.updated_at))}, ${turns} ${turns === 1 ? "question" : "questions"}</span>`;
+    open.title = sess.title;
+    if (sess.id === state.sessionId) open.setAttribute("aria-current", "true");
+    open.addEventListener("click", () => openSession(sess.id));
+
+    // Delete takes two taps: the first turns the bin into a word, the second deletes.
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "session-del";
+    del.setAttribute("aria-label", `Delete chat: ${sess.title}`);
+    del.title = "Delete chat";
+    del.innerHTML = icon("i-trash");
+    let armed = null;
+    del.addEventListener("click", async () => {
+      if (!armed) {
+        del.classList.add("is-confirm");
+        del.textContent = "Delete";
+        armed = setTimeout(() => {
+          armed = null;
+          del.classList.remove("is-confirm");
+          del.innerHTML = icon("i-trash");
+        }, 3200);
+        return;
+      }
+      clearTimeout(armed);
+      del.disabled = true;
+      try {
+        await fetch(`api/sessions/${encodeURIComponent(sess.id)}`, { method: "DELETE" });
+      } catch {
+        /* the list below shows what the server kept */
+      }
+      if (sess.id === state.sessionId) resetChat({ keepPanel: true });
+      loadSessions();
+    });
+
+    li.append(open, del);
+    els.sessionList.appendChild(li);
+  });
+}
+
+async function openSession(id) {
+  if (state.busy) return;
+  let session;
+  try {
+    const res = await fetch(`api/sessions/${encodeURIComponent(id)}?role_id=${encodeURIComponent(state.roleId)}`);
+    if (!res.ok) {
+      loadSessions();
+      return;
+    }
+    session = (await res.json()).session;
+  } catch {
+    return;
+  }
+  if (!session) return;
+  if (overlayPanels()) closePanels();
+  switchTab("chat");
+  state.sessionId = session.id;
+  state.history = [];
+  els.messages.innerHTML = "";
+  const msgs = session.messages || [];
+  let lastQuestion = "";
+  let lastTurn = null;
+  msgs.forEach((m, i) => {
+    if (m.role === "user") {
+      lastQuestion = m.content || "";
+      els.messages.appendChild(userNode(lastQuestion));
+      state.history.push({ role: "user", content: lastQuestion });
+    } else {
+      const data = m.payload || { answer_markdown: m.content };
+      const isLast = !msgs.slice(i + 1).some((n) => n.role !== "user");
+      lastTurn = appendAssistantTurn(data, lastQuestion, { when: new Date(m.created_at), followups: isLast });
+      state.history.push({ role: "assistant", content: data.answer_markdown || m.content || "" });
+    }
+  });
+  setMode();
+  renderSessions();
+  requestAnimationFrame(() => {
+    if (lastTurn) lastTurn.scrollIntoView({ block: "start" });
+  });
+}
+
+/* --- FILTERS (right panel) --- */
+
+function catalogDepartments() {
+  return (state.catalog && state.catalog.departments) || [];
+}
+
+function lockedDepartment() {
+  // A scoped role (Census, NOAA) lives inside Commerce; its department is fixed.
+  const role = activeRole();
+  if (!role || role.scope_level === "enterprise" || !role.scope_value) return null;
+  const code = String(role.scope_value).slice(0, 2);
+  const dept = catalogDepartments().find((d) => d.code === code);
+  return { code, label: roleScopeName(role) || (dept && dept.short_name) || code };
+}
+
+function option(value, label) {
+  const o = document.createElement("option");
+  o.value = value;
+  o.textContent = label;
+  return o;
+}
+
+function fillFilterSelects() {
+  const opts = (state.catalog && state.catalog.filter_options) || {};
+  const windows = opts.windows || [{ id: "13m", label: "Full 13 months" }];
+  const cuts = opts.workforce_cuts || [{ id: "", label: "All employees" }];
+  const functions = (state.catalog && state.catalog.functions) || [];
+
+  els.fWindow.replaceChildren(...windows.map((w) => option(w.id, w.label)));
+  els.fFunction.replaceChildren(option("", `All ${functions.length || ""} functions`.replace("  ", " ")), ...functions.map((f) => option(f, f)));
+  els.fCut.replaceChildren(...cuts.map((c) => option(c.id, c.label)));
+  paintDepartmentSelect();
+  paintFilters();
+}
+
+function paintDepartmentSelect() {
+  const depts = catalogDepartments();
+  const lock = lockedDepartment();
+  if (lock) {
+    els.fDepartment.replaceChildren(option(lock.code, `${lock.label} (your role)`));
+    els.fDepartment.disabled = true;
+    els.fLock.hidden = false;
+    els.fLock.textContent = `Your role only sees ${lock.label}.`;
+    state.filters.department = "";
+  } else {
+    els.fDepartment.replaceChildren(
+      option("", `All ${depts.length || 7} departments`),
+      ...depts.map((d) => option(d.code, d.short_name || d.name || d.code)),
+    );
+    els.fDepartment.disabled = false;
+    els.fLock.hidden = true;
+  }
+}
+
+function filterIsSet(key) {
+  return key === "window" ? state.filters.window !== DEFAULT_FILTERS.window : Boolean(state.filters[key]);
+}
+
+function activeFilterKeys() {
+  return Object.keys(DEFAULT_FILTERS).filter(filterIsSet);
+}
+
+function requestFilters() {
+  const f = { ...state.filters };
+  const lock = lockedDepartment();
+  if (lock) f.department = lock.code;
+  return f;
+}
+
+const FILTER_SELECTS = () => ({ window: els.fWindow, department: els.fDepartment, major_function: els.fFunction, workforce_cut: els.fCut });
+
+function filterLabel(key) {
+  const sel = FILTER_SELECTS()[key];
+  const opt = sel && Array.from(sel.options).find((o) => o.value === state.filters[key]);
+  return opt ? opt.textContent : state.filters[key];
+}
+
+function paintFilters() {
+  const selects = FILTER_SELECTS();
+  Object.entries(selects).forEach(([key, sel]) => {
+    if (!sel.disabled) sel.value = state.filters[key];
+    sel.classList.toggle("is-set", !sel.disabled && filterIsSet(key));
+  });
+  const keys = activeFilterKeys();
+  els.filterDot.hidden = keys.length === 0;
+  els.filterReset.hidden = keys.length === 0;
+  els.filterToggle.setAttribute("aria-label", keys.length ? `Filters, ${keys.length} on` : "Filters");
+
+  els.filterTags.innerHTML = "";
+  els.filterTags.hidden = keys.length === 0;
+  keys.forEach((key) => {
+    const label = filterLabel(key);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "filter-tag";
+    b.setAttribute("aria-label", `Remove filter: ${label}`);
+    b.title = "Remove filter";
+    b.innerHTML = `<span class="filter-tag-in"><span>${escapeHtml(label)}</span>${icon("i-x")}</span>`;
+    b.addEventListener("click", () => {
+      state.filters[key] = DEFAULT_FILTERS[key];
+      paintFilters();
+    });
+    els.filterTags.appendChild(b);
+  });
+  syncTrayHeight();
+}
+
+/* --- PANELS --- */
+
+const overlayPanels = () => !window.matchMedia("(min-width: 1100px)").matches;
+
+function setPanel(panel, toggle, open) {
+  panel.classList.toggle("is-open", open);
+  panel.inert = !open;
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function paintPanels() {
+  const left = els.historyPanel.classList.contains("is-open");
+  const right = els.filterPanel.classList.contains("is-open");
+  els.body.classList.toggle("has-left", left);
+  els.body.classList.toggle("has-right", right);
+  els.panelScrim.classList.toggle("is-open", overlayPanels() && (left || right));
+}
+
+function togglePanel(which, force) {
+  const isLeft = which === "left";
+  const panel = isLeft ? els.historyPanel : els.filterPanel;
+  const toggle = isLeft ? els.historyToggle : els.filterToggle;
+  const open = force === undefined ? !panel.classList.contains("is-open") : force;
+  // On a phone only one panel is out at a time.
+  if (open && overlayPanels()) {
+    if (isLeft) setPanel(els.filterPanel, els.filterToggle, false);
+    else setPanel(els.historyPanel, els.historyToggle, false);
+  }
+  setPanel(panel, toggle, open);
+  paintPanels();
+  if (open && isLeft) loadSessions();
+}
+
+function closePanels() {
+  setPanel(els.historyPanel, els.historyToggle, false);
+  setPanel(els.filterPanel, els.filterToggle, false);
+  paintPanels();
+}
+
+/* --- PROMPT LIBRARY --- */
+
+let libraryReturn = null;
+
+function libraryGroups() {
+  return (state.catalog && state.catalog.prompt_library) || [];
+}
+
+function paintLibrary() {
+  const groups = libraryGroups();
+  if (!groups.find((g) => g.id === state.libraryTab) && groups.length) state.libraryTab = groups[0].id;
+  els.libraryTabs.innerHTML = "";
+  groups.forEach((g) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "lib-tab";
+    b.id = `lib-tab-${g.id}`;
+    b.setAttribute("role", "tab");
+    const on = g.id === state.libraryTab;
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+    b.textContent = g.label;
+    b.addEventListener("click", () => {
+      state.libraryTab = g.id;
+      paintLibrary();
+      els.libraryBody.scrollTop = 0;
+    });
+    els.libraryTabs.appendChild(b);
+  });
+  const group = groups.find((g) => g.id === state.libraryTab);
+  els.libraryBody.innerHTML = "";
+  els.libraryBody.setAttribute("aria-labelledby", group ? `lib-tab-${group.id}` : "library-title");
+  if (!group) {
+    const p = document.createElement("p");
+    p.className = "panel-empty";
+    p.textContent = "The prompt library is not available right now.";
+    els.libraryBody.appendChild(p);
+    return;
+  }
+  group.prompts.forEach((pr) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "lib-prompt";
+    b.innerHTML = `<span class="lib-title">${escapeHtml(pr.title)}</span><span class="lib-text">${escapeHtml(pr.prompt)}</span>`;
+    inkPress(b);
+    b.addEventListener("click", () => {
+      libraryReturn = null;
+      closeLibrary();
+      switchTab("chat");
+      sendMessage(pr.prompt);
+    });
+    els.libraryBody.appendChild(b);
+  });
+}
+
+function openLibrary(trigger) {
+  libraryReturn = trigger || null;
+  els.composerInput.blur();
+  paintLibrary();
+  els.library.inert = false;
+  els.library.classList.add("is-open");
+  els.libraryScrim.classList.add("is-open");
+  const active = els.libraryTabs.querySelector('[aria-selected="true"]');
+  if (active) {
+    active.focus({ preventScroll: true });
+    active.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }
+}
+
+function closeLibrary() {
+  if (!els.library.classList.contains("is-open")) return;
+  els.library.classList.remove("is-open");
+  els.libraryScrim.classList.remove("is-open");
+  els.library.inert = true;
+  if (libraryReturn && document.contains(libraryReturn) && window.matchMedia("(hover: hover)").matches) libraryReturn.focus({ preventScroll: true });
+  libraryReturn = null;
+}
+
+/* --- DICTATION: the mic types into the box (R31), it never records a voice note --- */
+
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognizer = null;
+
+function stopDictation() {
+  if (recognizer) recognizer.stop();
+}
+
+function startDictation() {
+  const rec = new Speech();
+  rec.lang = navigator.language || "en-US";
+  rec.continuous = true;
+  rec.interimResults = true;
+  const base = els.composerInput.value.replace(/\s+$/, "");
+  let finalText = "";
+  rec.onresult = (ev) => {
+    let interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+      const r = ev.results[i];
+      if (r.isFinal) finalText += r[0].transcript;
+      else interim += r[0].transcript;
+    }
+    const spoken = `${finalText}${interim}`.replace(/^\s+/, "");
+    els.composerInput.value = base && spoken ? `${base} ${spoken}` : base || spoken;
+    growInput();
+  };
+  rec.onerror = (ev) => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") els.micBtn.title = "Microphone is blocked for this page";
+  };
+  rec.onend = () => {
+    recognizer = null;
+    els.micBtn.classList.remove("is-listening");
+    els.micBtn.setAttribute("aria-pressed", "false");
+    els.micBtn.setAttribute("aria-label", "Dictate");
+  };
+  try {
+    rec.start();
+  } catch {
+    return;
+  }
+  recognizer = rec;
+  els.micBtn.classList.add("is-listening");
+  els.micBtn.setAttribute("aria-pressed", "true");
+  els.micBtn.setAttribute("aria-label", "Stop dictating");
+}
+
 /* --- NAVIGATION & EVENTS --- */
+
+function growInput() {
+  const el = els.composerInput;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  syncTrayHeight();
+}
+
+function syncTrayHeight() {
+  const h = els.tray.getBoundingClientRect().height;
+  if (h) document.documentElement.style.setProperty("--tray-h", `${Math.ceil(h)}px`);
+}
 
 function setMode() {
   const compact = state.tab === "dashboard" || els.messages.childElementCount > 0;
   els.body.classList.toggle("is-compact", compact);
   els.body.classList.toggle("is-rest", !compact);
+  els.emptyState.hidden = compact;
   fitPlaceholder();
   placeSeg();
+  requestAnimationFrame(syncTrayHeight);
 }
 
 function placeSeg() {
@@ -953,42 +1382,34 @@ function switchTab(tab) {
   if (tab === "dashboard") loadAndRenderDashboard();
 }
 
-function resetChat() {
+function resetChat({ keepPanel = false } = {}) {
+  stopDictation();
   state.sessionId = null;
   state.history = [];
   els.messages.innerHTML = "";
-  els.emptyState.hidden = false;
+  if (!keepPanel && overlayPanels()) closePanels();
   switchTab("chat");
+  renderSessions();
 }
 
 function fitPlaceholder() {
   const narrow = window.innerWidth < 640;
   const talking = els.messages.childElementCount > 0;
-  els.composerInput.placeholder = narrow
-    ? talking ? "Ask a follow-up..." : "Ask about attrition, pay or AI..."
-    : talking ? "Ask a follow-up, or anything else..." : "Ask anything about headcount, attrition, pay, engagement, or AI...";
+  els.composerInput.placeholder = talking
+    ? narrow ? "Ask a follow-up..." : "Ask a follow-up, or anything else..."
+    : "Ask anything about the federal workforce...";
 }
 
-function renderStarters() {
-  const prompts = (state.catalog && state.catalog.suggested_prompts) || [];
-  els.promptList.innerHTML = "";
-  STARTERS.forEach((s) => {
-    const fromCatalog = prompts.find((p) => s.match.test(p.prompt || ""));
-    const prompt = (fromCatalog && fromCatalog.prompt) || s.prompt;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "starter";
-    btn.innerHTML = `${icon(s.mark, "starter-mark")}<span class="starter-title">${escapeHtml(s.title)}</span><span class="starter-line">${escapeHtml(s.line)}</span>`;
-    btn.title = prompt;
-    inkPress(btn);
-    btn.addEventListener("click", () => sendMessage(prompt));
-    els.promptList.appendChild(btn);
-  });
+function paintScopeNote() {
+  const role = activeRole();
+  els.scopeNote.textContent = !role || role.scope_level === "enterprise"
+    ? "1.18M federal employees across 7 departments"
+    : `Scoped to ${roleScopeName(role)} for this role`;
 }
 
 async function boot() {
-  renderStarters();
   fitPlaceholder();
+  if (Speech) els.micBtn.hidden = false;
 
   const [rolesRes, catRes] = await Promise.allSettled([fetch("api/roles"), fetch("api/catalog")]);
   if (rolesRes.status === "fulfilled" && rolesRes.value.ok) {
@@ -996,35 +1417,74 @@ async function boot() {
     state.roles = rData.roles || [];
     state.roleId = rData.default_role || "enterprise_analyst";
     els.roleSelect.innerHTML = "";
-    state.roles.forEach((r) => {
-      const opt = document.createElement("option");
-      opt.value = r.id;
-      opt.textContent = r.label || r.short_label;
-      els.roleSelect.appendChild(opt);
-    });
+    state.roles.forEach((r) => els.roleSelect.appendChild(option(r.id, r.short_label || r.label)));
     els.roleSelect.value = state.roleId;
     paintRole();
+    paintScopeNote();
   }
 
   if (catRes.status === "fulfilled" && catRes.value.ok) {
     state.catalog = await catRes.value.json();
-    renderStarters();
-    const n = (state.catalog.categories || []).length;
-    if (n) els.browseLabel.textContent = `Browse all ${n} metric categories`;
   }
+  fillFilterSelects();
 
   await refreshPinCount();
+  loadSessions();
 
   els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
   els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
-  els.newChatBtn.addEventListener("click", resetChat);
-  els.trayNewBtn.addEventListener("click", resetChat);
-  els.browseMetrics.addEventListener("click", () => openMetricsDrawer(els.browseMetrics));
+  els.newChatBtn.addEventListener("click", () => resetChat());
+  els.libraryBtn.addEventListener("click", () => openLibrary(els.libraryBtn));
+  els.metricsBtn.addEventListener("click", () => {
+    els.composerInput.blur();
+    openMetricsDrawer(els.metricsBtn);
+  });
+  els.libraryClose.addEventListener("click", closeLibrary);
+  els.libraryScrim.addEventListener("click", closeLibrary);
+  els.libraryTabs.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const groups = libraryGroups();
+    const i = groups.findIndex((g) => g.id === state.libraryTab);
+    const next = groups[(i + (e.key === "ArrowRight" ? 1 : -1) + groups.length) % groups.length];
+    if (!next) return;
+    e.preventDefault();
+    state.libraryTab = next.id;
+    paintLibrary();
+    const tabBtn = $(`lib-tab-${next.id}`);
+    tabBtn.focus();
+    tabBtn.scrollIntoView({ inline: "nearest", block: "nearest" });
+  });
+
+  els.historyToggle.addEventListener("click", () => togglePanel("left"));
+  els.historyClose.addEventListener("click", () => togglePanel("left", false));
+  els.filterToggle.addEventListener("click", () => togglePanel("right"));
+  els.filterClose.addEventListener("click", () => togglePanel("right", false));
+  els.panelScrim.addEventListener("click", closePanels);
+
+  Object.entries(FILTER_SELECTS()).forEach(([key, sel]) => {
+    sel.addEventListener("change", () => {
+      state.filters[key] = sel.value;
+      paintFilters();
+    });
+  });
+  els.filterReset.addEventListener("click", () => {
+    state.filters = { ...DEFAULT_FILTERS };
+    paintFilters();
+  });
 
   els.roleSelect.addEventListener("change", () => {
     state.roleId = els.roleSelect.value;
     paintRole();
+    paintScopeNote();
+    paintDepartmentSelect();
+    paintFilters();
+    loadSessions();
     if (state.tab === "dashboard") loadAndRenderDashboard();
+  });
+
+  els.micBtn.addEventListener("click", () => {
+    if (recognizer) stopDictation();
+    else startDictation();
   });
 
   els.composerForm.addEventListener("submit", (e) => {
@@ -1035,10 +1495,7 @@ async function boot() {
     sendMessage(val);
   });
 
-  els.composerInput.addEventListener("input", () => {
-    els.composerInput.style.height = "auto";
-    els.composerInput.style.height = `${Math.min(els.composerInput.scrollHeight, 160)}px`;
-  });
+  els.composerInput.addEventListener("input", growInput);
 
   els.composerInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -1047,19 +1504,30 @@ async function boot() {
     }
   });
 
+  // A tap anywhere outside the box puts the keyboard away so the page can be read; the text stays put.
+  document.addEventListener("pointerdown", (e) => {
+    if (document.activeElement === els.composerInput && !els.composerForm.contains(e.target)) els.composerInput.blur();
+  }, true);
+
   els.drawerClose.addEventListener("click", closeDrawer);
   els.drawerScrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDrawer();
+    if (e.key !== "Escape") return;
+    if (els.library.classList.contains("is-open")) closeLibrary();
+    else if (els.drawer.classList.contains("is-open")) closeDrawer();
+    else if (els.historyPanel.classList.contains("is-open") || els.filterPanel.classList.contains("is-open")) closePanels();
   });
 
   // the control row gets a soft shadow once the page scrolls under it
-  const onScroll = () => els.bar.classList.toggle("is-stuck", els.bar.getBoundingClientRect().top <= 0 && window.scrollY > 4);
+  const onScroll = () => els.bar.classList.toggle("is-stuck", window.scrollY > 4);
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", () => {
     fitPlaceholder();
     placeSeg();
+    paintPanels();
+    syncTrayHeight();
   });
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(syncTrayHeight).observe(els.tray);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeSeg);
 
   if (location.hash === "#dashboard") switchTab("dashboard");

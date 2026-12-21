@@ -639,6 +639,112 @@ def lookup_metric(query: str) -> list[dict[str, Any]]:
     return hits[:10]
 
 
+PROMPT_LIBRARY: list[dict[str, Any]] = [
+    {
+        "id": "basics",
+        "label": "Basics",
+        "prompts": [
+            {"title": "Workforce overview", "prompt": "How many total federal employees are in this dataset, and how did headcount shift across the 7 departments?"},
+            {"title": "Largest bureaus", "prompt": "Which 10 federal bureaus have the largest active workforce, and how did each change since August 2025?"},
+            {"title": "Major function footprint", "prompt": "Break down the active workforce across the 12 major functions in a table."},
+            {"title": "Executive briefing", "prompt": "Give me a quick 3-bullet executive summary of the biggest workforce shifts across these 7 departments."},
+        ],
+    },
+    {
+        "id": "attrition_retention",
+        "label": "Attrition",
+        "prompts": [
+            {"title": "DRP vs. regular quits", "prompt": "Compare Deferred Resignation take-up versus regular voluntary quits across all 7 departments."},
+            {"title": "Monthly attrition trend", "prompt": "Chart the 12-month monthly separation rate trend comparing Defense and Treasury."},
+            {"title": "Exit channel breakdown", "prompt": "Break down separations by reason (DRP, regular quits, retirements, and involuntary/RIF) across departments."},
+            {"title": "Why Census is an outlier", "prompt": "Diagnose why the Census Bureau is an outlier on core voluntary attrition compared to what the model expects."},
+        ],
+    },
+    {
+        "id": "hiring_mobility",
+        "label": "Hiring",
+        "prompts": [
+            {"title": "Hiring backfill ratios", "prompt": "Which departments and major functions are backfilling departures versus letting headcount shrink?"},
+            {"title": "Early-career hiring", "prompt": "Compare hiring rates and early-career Pathways hiring share across the 7 departments."},
+            {"title": "Monthly hiring vs. exits", "prompt": "Chart monthly hiring against total separations over the past 12 months."},
+            {"title": "Fastest-growing bureaus", "prompt": "Which bureaus had positive net headcount growth from August 2025 to September 2026?"},
+        ],
+    },
+    {
+        "id": "org_structure",
+        "label": "Structure",
+        "prompts": [
+            {"title": "Manager span of control", "prompt": "Show how manager span of control shifted across departments from August 2025 to September 2026."},
+            {"title": "STEM vs. non-STEM mix", "prompt": "Break down active headcount by STEM versus non-STEM across the 7 departments."},
+            {"title": "Seniority & grade bands", "prompt": "Compare senior-band (GS-14/15 and SES) share and average tenure across major functions."},
+            {"title": "Retirement risk pockets", "prompt": "Which bureaus and functions carry the highest share of retirement-eligible employees?"},
+        ],
+    },
+    {
+        "id": "compensation_progression",
+        "label": "Pay",
+        "prompts": [
+            {"title": "Pay across Commerce bureaus", "prompt": "Compare median pay, 90th percentile pay, and P90/P25 spread across Commerce bureaus like USPTO, NOAA, NIST, and Census."},
+            {"title": "Pay by major function", "prompt": "Compare median annual pay across the 12 major functions (noting departments with public pay reporting)."},
+            {"title": "Supervisor pay premium", "prompt": "Where is the pay gap between supervisors and individual contributors widest?"},
+            {"title": "Pay by education & tenure", "prompt": "Compare median reported pay across education tiers and tenure bands."},
+        ],
+    },
+    {
+        "id": "skills_ai",
+        "label": "Skills & AI",
+        "prompts": [
+            {"title": "AI exposure by function", "prompt": "Compare observed AI task exposure and automation versus augmentation share across the 12 major functions."},
+            {"title": "Automated vs. augmented IT tasks", "prompt": "Which AI-exposed tasks in Data, Math & IT are mostly automated versus mostly augmented?"},
+            {"title": "AI exposure & attrition", "prompt": "Are high-AI-exposure roles seeing different voluntary quit, DRP, or hiring rates than low-exposure roles?"},
+            {"title": "Highest complexity roles", "prompt": "Which major functions combine the highest O*NET role complexity with the highest AI task exposure?"},
+        ],
+    },
+    {
+        "id": "engagement_culture",
+        "label": "Engagement",
+        "prompts": [
+            {"title": "3-year engagement trends", "prompt": "Chart how Employee Engagement Index scores moved from 2022 to 2024 across all 7 departments."},
+            {"title": "Leadership trust vs. attrition", "prompt": "Plot 2024 leadership trust against 2025–2026 core voluntary attrition across all 86 matched bureaus."},
+            {"title": "What drives attrition", "prompt": "What are the top climate and structural drivers of voluntary attrition, and how honest is the out-of-sample model fit?"},
+            {"title": "Workload tipping points", "prompt": "Do workload sustainability scores show a tipping point for voluntary attrition across bureau quartiles?"},
+        ],
+    },
+    {
+        "id": "org_change_drivers",
+        "label": "Org Change",
+        "prompts": [
+            {"title": "Hardest-hit bureaus", "prompt": "Rank the federal bureaus with the highest overall restructuring impact, including DRP, RIF, and backfill ratios."},
+            {"title": "STEM & senior talent drain", "prompt": "Which bureaus lost a disproportionate share of STEM or senior-band employees relative to their overall exits?"},
+            {"title": "What drove DRP take-up", "prompt": "What workforce and 2024 climate factors best explain why some bureaus saw much higher Deferred Resignation take-up?"},
+            {"title": "Pre-2025 climate momentum", "prompt": "Which departments were already losing engagement or leadership trust between 2022 and 2024 before restructuring hit?"},
+        ],
+    },
+]
+
+FILTER_OPTIONS: dict[str, Any] = {
+    "windows": [
+        {"id": "13m", "label": "Full 13 months (Sep 2025 - Sep 2026)"},
+        {"id": "12m", "label": "Last 12 months (YoY)"},
+        {"id": "6m", "label": "Last 6 months"},
+        {"id": "3m", "label": "Last quarter (3M)"},
+        {"id": "1m", "label": "Last month (Sep 2026)"},
+        {"id": "2025q4", "label": "Q4 2025"},
+        {"id": "2026q1", "label": "Q1 2026"},
+        {"id": "2026q2", "label": "Q2 2026"},
+    ],
+    "workforce_cuts": [
+        {"id": "", "label": "All employees"},
+        {"id": "stem", "label": "STEM roles only"},
+        {"id": "non_stem", "label": "Non-STEM roles only"},
+        {"id": "supervisors", "label": "Supervisors & Executives"},
+        {"id": "ics", "label": "Individual Contributors"},
+        {"id": "senior_band", "label": "Senior Band (GS-14/15 & SES)"},
+        {"id": "high_ai", "label": "High AI Exposure roles"},
+    ],
+}
+
+
 def get_catalog_payload() -> dict[str, Any]:
     return {
         "categories": METRIC_CATALOG,
@@ -646,4 +752,6 @@ def get_catalog_payload() -> dict[str, Any]:
         "departments": [{"code": k, **v} for k, v in DEPARTMENTS_META.items()],
         "caveats": DATA_CAVEATS,
         "suggested_prompts": SUGGESTED_PROMPTS,
+        "prompt_library": PROMPT_LIBRARY,
+        "filter_options": FILTER_OPTIONS,
     }

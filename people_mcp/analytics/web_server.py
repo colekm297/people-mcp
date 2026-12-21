@@ -107,6 +107,7 @@ def create_app(
         role_id = body.get("role_id") or DEFAULT_ROLE_ID
         session_id = body.get("session_id")
         history = body.get("history") if isinstance(body.get("history"), list) else None
+        filters = body.get("filters") if isinstance(body.get("filters"), dict) else None
         try:
             result = await run_in_threadpool(
                 analyst.answer,
@@ -114,6 +115,7 @@ def create_app(
                 role_id=role_id,
                 session_id=session_id,
                 history=history,
+                filters=filters,
             )
             return JSONResponse(result)
         except AnalyticsAccessDenied as exc:
@@ -254,6 +256,25 @@ def create_app(
         store.reorder_pins([str(x) for x in pin_ids])
         return JSONResponse({"ok": True, "pin_ids": [p["id"] for p in store.list_pins()]})
 
+    async def list_sessions_endpoint(request: Request):
+        role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
+        return JSONResponse({"sessions": store.list_sessions(role_id=role_id, limit=30)})
+
+    async def get_session_endpoint(request: Request):
+        session_id = request.path_params["session_id"]
+        role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
+        session = store.get_session(session_id, role_id=role_id)
+        if not session:
+            return JSONResponse({"error": "Conversation not found"}, status_code=404)
+        return JSONResponse({"session": session})
+
+    async def delete_session_endpoint(request: Request):
+        session_id = request.path_params["session_id"]
+        deleted = store.delete_session(session_id)
+        if not deleted:
+            return JSONResponse({"error": "Conversation not found"}, status_code=404)
+        return JSONResponse({"deleted": True, "id": session_id})
+
     routes = [
         Route("/", index),
         Route("/api/health", health),
@@ -261,6 +282,9 @@ def create_app(
         Route("/api/catalog", catalog),
         Route("/api/budget", budget),
         Route("/api/chat", chat_endpoint, methods=["POST"]),
+        Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
+        Route("/api/sessions/{session_id}", get_session_endpoint, methods=["GET"]),
+        Route("/api/sessions/{session_id}", delete_session_endpoint, methods=["DELETE"]),
         Route("/api/pins", list_pins, methods=["GET"]),
         Route("/api/pins", create_pin, methods=["POST"]),
         Route("/api/pins/refresh", refresh_pins, methods=["POST"]),

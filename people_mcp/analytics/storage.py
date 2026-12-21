@@ -254,3 +254,85 @@ class AnalyticsStore:
                     json.dumps(assistant_payload),
                 ),
             )
+
+    def list_sessions(self, *, role_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as con:
+            params: list[Any] = []
+            where = ""
+            if role_id:
+                where = "WHERE s.role_id = ?"
+                params.append(role_id)
+            params.append(int(limit))
+            rows = con.execute(
+                f"""
+                SELECT
+                    s.id,
+                    s.created_at,
+                    s.updated_at,
+                    s.role_id,
+                    (SELECT m.content FROM chat_messages m
+                     WHERE m.session_id = s.id AND m.role = 'user'
+                     ORDER BY m.id ASC LIMIT 1) AS first_question,
+                    (SELECT COUNT(*) FROM chat_messages m
+                     WHERE m.session_id = s.id AND m.role = 'user') AS turn_count
+                FROM chat_sessions s
+                {where}
+                ORDER BY s.updated_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        out = []
+        for r in rows:
+            title = str(r["first_question"] or "Untitled conversation").strip()
+            if len(title) > 72:
+                title = title[:69].rstrip() + "..."
+            out.append({
+                "id": r["id"],
+                "title": title,
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+                "role_id": r["role_id"],
+                "turn_count": int(r["turn_count"] or 0),
+            })
+        return out
+
+    def get_session(self, session_id: str, *, role_id: str | None = None) -> dict[str, Any] | None:
+        with self._connect() as con:
+            sess = con.execute("SELECT * FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not sess:
+                return None
+            if role_id and sess["role_id"] != role_id:
+                return None
+            msgs = con.execute(
+                "SELECT id, created_at, role, content, payload_json FROM chat_messages WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+        messages = []
+        for m in msgs:
+            payload = None
+            if m["payload_json"]:
+                try:
+                    payload = json.loads(m["payload_json"])
+                except Exception:
+                    payload = None
+            messages.append({
+                "id": m["id"],
+                "created_at": m["created_at"],
+                "role": m["role"],
+                "content": m["content"],
+                "payload": payload,
+            })
+        return {
+            "id": sess["id"],
+            "created_at": sess["created_at"],
+            "updated_at": sess["updated_at"],
+            "role_id": sess["role_id"],
+            "messages": messages,
+        }
+
+    def delete_session(self, session_id: str) -> bool:
+        with self._connect() as con:
+            con.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
+            cur = con.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+            return cur.rowcount > 0
