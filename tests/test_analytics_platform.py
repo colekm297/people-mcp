@@ -1269,4 +1269,47 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert pts[0]["x"] == "Treasury" and abs(pts[0]["y"] - 1461.5) < 0.5
     assert all(p["x"] != "Defense" for p in pts)
 
+    # 6. Guard: Gemini visual titles claiming "savings" are replaced by canonical honest title
+    savings_spec = {
+        "tool": "payroll_impact",
+        "args": {"group_by": "department", "window": "13m"},
+        "visual_kind": "chart",
+        "render_config": {"chart_type": "horizontal_bar", "title": "DRP Payroll Savings by Department", "y_keys": ["drp_reported_payroll_m"], "unit": "usd_m"},
+    }
+    honest_vis = analyst._render(savings_spec, res)
+    assert "saving" not in honest_vis["title"].lower()
+    assert honest_vis["title"] == "DRP Exiting Annualized Base Payroll"
+
+    # 7. Active payroll snapshot subtitle uses exact baseline-to-ending dates (Aug 2025 to Sep 2026)
+    r_act = client.post(
+        "/api/chat",
+        json={"message": "How did total reported active payroll change across departments?", "role_id": "enterprise_analyst"},
+    )
+    assert r_act.status_code == 200
+    act_body = r_act.json()
+    assert "August 2025 to September 2026" in act_body["answer_markdown"]
+    assert "Aug 2025 to Sep 2026" in act_body["visuals"][0]["subtitle"]
+
+    # 8. Local routing regressions: "How many federal employees are there?", "What does DRP mean?", monthly headcount trend
+    r_hc = client.post("/api/chat", json={"message": "How many federal employees are there?", "role_id": "enterprise_analyst"})
+    assert r_hc.status_code == 200
+    hc_body = r_hc.json()
+    assert "1,180,033" in hc_body["answer_markdown"]
+    assert len(hc_body["visuals"]) == 1 and hc_body["visuals"][0]["kind"] == "chart"
+    assert "DRP" not in hc_body["visuals"][0]["title"]
+
+    r_def = client.post("/api/chat", json={"message": "What does DRP mean?", "role_id": "enterprise_analyst"})
+    assert r_def.status_code == 200
+    def_body = r_def.json()
+    assert def_body["visuals"] == []
+    assert "Deferred Resignation" in def_body["answer_markdown"]
+
+    r_tr = client.post("/api/chat", json={"message": "Show the monthly workforce headcount trend across departments.", "role_id": "enterprise_analyst"})
+    assert r_tr.status_code == 200
+    tr_body = r_tr.json()
+    assert len(tr_body["visuals"]) == 1 and tr_body["visuals"][0]["chart_type"] == "line"
+    assert tr_body["visuals"][0]["query_spec"]["tool"] == "monthly_trend"
+    assert len(tr_body["visuals"][0]["series"]) == 7
+
+
 
