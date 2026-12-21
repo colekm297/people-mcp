@@ -766,3 +766,168 @@ def test_visualize_persists_chart_into_saved_session(tmp_path, monkeypatch):
     asst = [m for m in msgs if m["role"] == "assistant"][-1]
     assert any(v.get("title") == vis["title"] for v in asst["payload"].get("visuals", []))
 
+
+def test_rejects_unweighted_median_of_cube_pay_median(tmp_path):
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    role = get_role("enterprise_analyst")
+    with pytest.raises(ValueError, match="unweighted median"):
+        analyst._query(
+            role,
+            "run_governed_sql",
+            {"sql": "SELECT major_function, MEDIAN(pay_median) AS median_pay FROM cube_monthly_function WHERE department_code='DL' GROUP BY 1"},
+        )
+
+
+def test_session_id_hydrates_server_history_when_client_omits_it(tmp_path, monkeypatch):
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    store.save_turn(
+        session_id="sess_hydrate_test",
+        role_id="enterprise_analyst",
+        user_message="Compare Treasury and Labor attrition.",
+        assistant_payload={"answer_markdown": "Treasury led at 23.7% DRP vs Labor at 15.5% DRP."},
+    )
+    seen_contents = []
+
+    def fake_urlopen(req, **kwargs):
+        seen_contents.append(json.loads(req.data)["contents"])
+        payload = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "Both agencies saw elevated DRP exits."}]}}],
+            "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 12},
+        }
+        return BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(chat.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test")
+    res = analyst.answer(
+        message="Which one was higher?",
+        role_id="enterprise_analyst",
+        session_id="sess_hydrate_test",
+        history=None,
+    )
+    assert res["is_followup"] is True
+    assert len(seen_contents) == 1
+    assert [c["role"] for c in seen_contents[0]] == ["user", "model", "user"]
+    assert "Treasury and Labor" in seen_contents[0][0]["parts"][0]["text"]
+
+
+def test_legacy_net_change_chart_mode_rebuilds_and_replaces_without_duplicate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    state_db = tmp_path / "state.sqlite"
+    app = create_app(db_path=DEFAULT_ANALYTICS_DB, state_db_path=state_db, audit_path=tmp_path / "audit.jsonl")
+    client = TestClient(app)
+    store = AnalyticsStore(db_path=state_db)
+    legacy_spec = {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m", "chart_mode": "net_change"}, "visual_kind": "chart"}
+    legacy_visual = {
+        "id": "vis_legacy",
+        "kind": "chart",
+        "chart_type": "grouped_bar",
+        "title": "DRP Take-Up vs. Core Voluntary Quits",
+        "query_spec": legacy_spec,
+        "series": [],
+    }
+    table_visual = {
+        "id": "vis_tbl",
+        "kind": "table",
+        "title": "Department Table",
+        "columns": [{"key": "name", "label": "Department", "format": "text"}],
+        "rows": [{"name": "Defense"}],
+        "query_spec": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m"}, "visual_kind": "table"},
+    }
+    asst_id = store.save_turn(
+        session_id="sess_legacy_net",
+        role_id="enterprise_analyst",
+        user_message="How many total federal employees are in this dataset, and how did headcount shift across the 7 departments?",
+        assistant_payload={
+            "answer_markdown": "Headcount shifted from 1,319,480 to 1,180,033.",
+            "visuals": [legacy_visual, table_visual],
+            "visual_context": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m"}},
+        },
+    )
+    # 1. Session restore normalizes legacy net_change chart into Net Headcount Change (not DRP vs quits)
+    r_open = client.get("/api/sessions/sess_legacy_net?role_id=enterprise_analyst")
+    assert r_open.status_code == 200
+    restored_asst = [m for m in r_open.json()["session"]["messages"] if m["role"] == "assistant"][-1]
+    restored_charts = [v for v in restored_asst["payload"]["visuals"] if v.get("kind") == "chart"]
+    assert len(restored_charts) == 1
+    assert "Headcount Change" in restored_charts[0]["title"]
+    assert restored_charts[0]["query_spec"]["args"]["chart_mode"] == "headcount_change"
+
+    # 2. Clicking Visualize this replaces the stale chart without duplicating it or dropping the table
+    r_viz = client.post(
+        "/api/visualize",
+        json={
+            "role_id": "enterprise_analyst",
+            "question": "How did headcount shift across the 7 departments?",
+            "visual_context": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m"}},
+            "session_id": "sess_legacy_net",
+            "message_id": asst_id,
+        },
+    )
+    assert r_viz.status_code == 200
+    r_reload = client.get("/api/sessions/sess_legacy_net?role_id=enterprise_analyst")
+    assert r_reload.status_code == 200
+    reloaded_visuals = [m for m in r_reload.json()["session"]["messages"] if m["role"] == "assistant"][-1]["payload"]["visuals"]
+    charts_after = [v for v in reloaded_visuals if v.get("kind") == "chart"]
+    tables_after = [v for v in reloaded_visuals if v.get("kind") == "table"]
+    assert len(charts_after) == 1
+    assert "Headcount Change" in charts_after[0]["title"]
+    assert len(tables_after) == 1
+
+
+def test_local_headcount_overview_is_narrative_first_with_exact_numbers(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    res = analyst.answer(
+        message="How many total federal employees are in this dataset, and how did headcount shift across the 7 departments?",
+        role_id="enterprise_analyst",
+    )
+    md = res["answer_markdown"]
+    assert "1,180,033" in md
+    assert "1,319,480" in md
+    assert "139,447" in md
+    assert "10.6%" in md
+    assert "83,886" in md
+    assert "24.3%" in md
+    assert res["visuals"] == []
+    assert res["visual_context"] is not None
+    assert res["provenance"].get("formulas_and_terms")
+
+
+def test_diverging_chart_sorts_losses_ascending(tmp_path):
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    spec = {
+        "tool": "governed_sql",
+        "args": {"sql": "SELECT 1"},
+        "visual_kind": "chart",
+        "render_config": {
+            "chart_type": "horizontal_bar",
+            "title": "Commerce Bureau Headcount Changes",
+            "x_key": "name",
+            "y_keys": ["net_change"],
+            "unit": "count",
+        },
+    }
+    result = {
+        "rows": [
+            {"name": "ITA", "net_change": -166},
+            {"name": "NOAA", "net_change": -608},
+            {"name": "BIS", "net_change": 59},
+            {"name": "NIST", "net_change": -266},
+        ],
+        "layer": "Layer 2 Controlled SQL Fallback",
+    }
+    vis = analyst._render(spec, result)
+    assert vis["chart_type"] == "diverging"
+    ys = [p["y"] for p in vis["series"][0]["points"]]
+    assert ys == [-608, -266, -166, 59]
+
+
+

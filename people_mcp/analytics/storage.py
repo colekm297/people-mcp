@@ -291,9 +291,32 @@ class AnalyticsStore:
             except Exception:
                 return False
             visuals = list(payload.get("visuals") or [])
-            if not any(v.get("query_spec") == visual.get("query_spec") for v in visuals):
-                visuals.append(visual)
-            payload["visuals"] = visuals
+            new_kind = visual.get("kind")
+            new_tool = (visual.get("query_spec") or {}).get("tool")
+            legacy_modes = {"net_change", "span", "hiring"}
+            cleaned = []
+            replaced = False
+            for v in visuals:
+                if v.get("query_spec") == visual.get("query_spec"):
+                    cleaned.append(visual)
+                    replaced = True
+                    continue
+                v_spec = v.get("query_spec") or {}
+                v_mode = (v_spec.get("args") or {}).get("chart_mode")
+                # Replace stale legacy-mode chart or duplicate same-tool chart while keeping tables & distinct visuals
+                if (
+                    new_kind == "chart"
+                    and v.get("kind") == "chart"
+                    and (v_mode in legacy_modes or (new_tool and v_spec.get("tool") == new_tool))
+                ):
+                    if not replaced:
+                        cleaned.append(visual)
+                        replaced = True
+                    continue
+                cleaned.append(v)
+            if not replaced:
+                cleaned.append(visual)
+            payload["visuals"] = cleaned
             con.execute(
                 "UPDATE chat_messages SET payload_json = ? WHERE id = ?",
                 (json.dumps(payload), int(row["id"])),

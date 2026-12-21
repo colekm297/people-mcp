@@ -5,6 +5,7 @@ const DEFAULT_FILTERS = { window: "13m", department: "", major_function: "", wor
 const state = {
   tab: "chat",
   roleId: "enterprise_analyst",
+  defaultRoleId: "enterprise_analyst",
   roles: [],
   sessionId: null,
   history: [],
@@ -13,7 +14,7 @@ const state = {
   pinnedVisualIds: new Map(), // visualId -> pinId
   catalog: null,
   filters: { ...DEFAULT_FILTERS },
-  libraryTab: "basics",
+  libraryTopic: "all",
   orderNote: "",
   busy: false,
 };
@@ -67,7 +68,9 @@ const els = {
   panelScrim: $("panel-scrim"),
   library: $("library"),
   libraryScrim: $("library-scrim"),
-  libraryTabs: $("library-tabs"),
+  libraryTopic: $("library-topic"),
+  libraryTopicName: $("library-topic-name"),
+  librarySearch: $("library-search"),
   libraryBody: $("library-body"),
   libraryClose: $("library-close"),
   drawer: $("detail-drawer"),
@@ -388,7 +391,7 @@ function setPinLook(btn, pinned) {
   btn.title = pinned ? "Unpin from Dashboard" : "Pin to Dashboard";
 }
 
-function createVisualCard(visual, { question = "", provenance = {}, mode = "chat", pinId = null, accessDenied = false, accessDeniedReason = null, reorder = null }) {
+function createVisualCard(visual, { question = "", provenance = {}, mode = "chat", pinId = null, accessDenied = false, accessDeniedReason = null, reorder = null, animate = true }) {
   // Only charts and tables become cards (and are pinnable). Anything else is prose.
   if (!visual || (visual.kind !== "chart" && visual.kind !== "table")) return null;
   const card = document.createElement("div");
@@ -486,7 +489,7 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
   const body = document.createElement("div");
   body.className = "visual-body";
   card.appendChild(body);
-  if (visual.kind === "chart") renderChart(body, visual, els.tooltip);
+  if (visual.kind === "chart") renderChart(body, visual, els.tooltip, { animate });
   else buildSortableTable(body, visual);
   return card;
 }
@@ -737,7 +740,7 @@ function renderGovernance() {
   els.dashboardPins.hidden = false;
 }
 
-function renderDashboardPins() {
+function renderDashboardPins({ animate = true } = {}) {
   const pins = state.pins;
   els.dashboardGrid.innerHTML = "";
   els.dashboardEmpty.hidden = pins.length > 0;
@@ -751,6 +754,7 @@ function renderDashboardPins() {
       accessDenied: Boolean(pin.access_denied),
       accessDeniedReason: pin.access_denied_reason,
       reorder: { index, total: pins.length, onMove: (delta) => movePin(pin.id, delta) },
+      animate,
     });
     if (!card) return;
     card.dataset.pinId = pin.id;
@@ -764,7 +768,7 @@ async function movePin(pinId, delta) {
   if (i < 0 || j < 0 || j >= state.pins.length) return;
   [state.pins[i], state.pins[j]] = [state.pins[j], state.pins[i]];
   state.orderNote = "";
-  renderDashboardPins();
+  renderDashboardPins({ animate: false });
   const moved = els.dashboardGrid.querySelector(`[data-pin-id="${CSS.escape(pinId)}"]`);
   if (moved) {
     const buttons = Array.from(moved.querySelectorAll(".reorder-btn"));
@@ -810,17 +814,23 @@ async function loadAndRenderDashboard() {
 
 /* --- CHAT FLOW --- */
 
+/* The wait: three hand-drawn bars breathe beside the real elapsed seconds count (R17: no synthetic stage guesses). */
 function thinkingNode() {
   const node = document.createElement("div");
   node.className = "turn-loading";
   node.setAttribute("role", "status");
-  node.innerHTML = `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.600c0-.9.6-1.500 1.500-1.500h11c.9 0 1.500.6 1.500 1.500v8c0 .9-.6 1.500-1.500 1.500h-6.200l-3.900 3.200v-3.200h-.9c-.9 0-1.500-.6-1.500-1.500z"/><path class="dot" d="M8.800 10.700h.01"/><path class="dot" d="M12 10.700h.01"/><path class="dot" d="M15.200 10.700h.01"/></svg><span>Analyzing workforce data</span><span class="secs"></span>`;
+  node.innerHTML = `<svg class="eq" viewBox="0 0 28 24" aria-hidden="true">
+      <path class="eq-bar" d="M4.2 21.4V9.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v11.8" fill="#cfe0d6" stroke="#1b4d3e"/>
+      <path class="eq-bar" d="M11.8 21.4V4.4c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v17" fill="#e9c27a" stroke="#bc7e2e"/>
+      <path class="eq-bar" d="M19.4 21.4v-7.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v7.6" fill="#d5dfe6" stroke="#46617a"/>
+      <path d="M2.4 21.6c7.8-.3 15.6-.3 23.4.1" fill="none" stroke="#1c1a17"/>
+    </svg><span class="stage-slot"><span class="stage">Checking federal records</span></span><span class="secs"></span>`;
   const secs = node.querySelector(".secs");
   const started = performance.now();
   const timer = setInterval(() => {
     const s = Math.floor((performance.now() - started) / 1000);
     secs.textContent = s >= 2 ? `${s}s` : "";
-  }, 500);
+  }, 250);
   node.stop = () => clearInterval(timer);
   return node;
 }
@@ -840,14 +850,9 @@ function userNode(text) {
 }
 
 /* One answer, live or restored from history: prose, chart and table cards, the calculation link, follow-ups. */
-function appendAssistantTurn(data, question, { when = new Date(), followups = true } = {}) {
+function appendAssistantTurn(data, question, { followups = true } = {}) {
   const turn = document.createElement("article");
   turn.className = "turn-assistant";
-
-  const mark = document.createElement("p");
-  mark.className = "turn-mark";
-  mark.innerHTML = `${icon("m-pa", "brand-mark")}<span class="mk">Answered ${escapeHtml(clockTime(when))}</span>`;
-  turn.appendChild(mark);
 
   if (String(data.answer_markdown || "").trim()) {
     if (data.access_denied) {
@@ -860,7 +865,8 @@ function appendAssistantTurn(data, question, { when = new Date(), followups = tr
     }
   }
 
-  const cards = (data.visuals || [])
+  const visuals = data.visuals || [];
+  const cards = visuals
     .map((vis) => createVisualCard(vis, { question, provenance: data.provenance, mode: "chat" }))
     .filter(Boolean);
   if (!cards.length) turn.classList.add("is-prose-only");
@@ -872,7 +878,8 @@ function appendAssistantTurn(data, question, { when = new Date(), followups = tr
   visualSlot.className = "visual-slot";
 
   const vctx = data.visual_context || null;
-  if (vctx && !data.access_denied && !cards.some((c) => c.querySelector(".chart-box"))) {
+  const hasChart = visuals.some((v) => v && v.kind === "chart");
+  if (vctx && !data.access_denied && !hasChart) {
     const vizBtn = document.createElement("button");
     vizBtn.type = "button";
     vizBtn.className = "viz-btn";
@@ -1024,11 +1031,12 @@ async function sendMessage(text) {
     }
 
     state.sessionId = data.session_id;
+    syncHash();
     state.history.push({ role: "user", content: msg });
     state.history.push({ role: "assistant", content: data.answer_markdown || "" });
 
     const turn = appendAssistantTurn(data, msg);
-    turn.scrollIntoView({ block: "start", behavior: "smooth" });
+    (turn.previousElementSibling || turn).scrollIntoView({ block: "start", behavior: "smooth" });
     loadSessions();
   } catch (err) {
     loading.stop();
@@ -1137,8 +1145,8 @@ async function openSession(id) {
   }
   if (!session) return;
   if (overlayPanels()) closePanels();
-  switchTab("chat");
   state.sessionId = session.id;
+  switchTab("chat");
   state.history = [];
   els.messages.innerHTML = "";
   const msgs = session.messages || [];
@@ -1159,7 +1167,7 @@ async function openSession(id) {
   setMode();
   renderSessions();
   requestAnimationFrame(() => {
-    if (lastTurn) lastTurn.scrollIntoView({ block: "start" });
+    if (lastTurn) (lastTurn.previousElementSibling || lastTurn).scrollIntoView({ block: "start" });
   });
 }
 
@@ -1191,7 +1199,12 @@ function fillFilterSelects() {
   const cuts = opts.workforce_cuts || [{ id: "", label: "All employees" }];
   const functions = (state.catalog && state.catalog.functions) || [];
 
-  els.fWindow.replaceChildren(...windows.map((w) => option(w.id, w.label)));
+  const shortWindowLabel = (w) => {
+    if (w.id !== "13m") return w.label;
+    const m = String(w.label || "").match(/\(([^)]+)\)/);
+    return m ? m[1].replace(/\s*[–—-]\s*/, " to ") : w.label;
+  };
+  els.fWindow.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
   els.fFunction.replaceChildren(option("", `All ${functions.length || ""} functions`.replace("  ", " ")), ...functions.map((f) => option(f, f)));
   els.fCut.replaceChildren(...cuts.map((c) => option(c.id, c.label)));
   paintDepartmentSelect();
@@ -1317,65 +1330,77 @@ function libraryGroups() {
   return (state.catalog && state.catalog.prompt_library) || [];
 }
 
+function libraryMatches(prompt, tokens) {
+  if (!tokens.length) return true;
+  const hay = `${prompt.title} ${prompt.prompt}`.toLowerCase();
+  return tokens.every((t) => hay.includes(t));
+}
+
+function fillLibraryTopics() {
+  const groups = libraryGroups();
+  if (state.libraryTopic !== "all" && !groups.some((g) => g.id === state.libraryTopic)) state.libraryTopic = "all";
+  els.libraryTopic.replaceChildren(option("all", "All topics"), ...groups.map((g) => option(g.id, g.label)));
+  els.libraryTopic.value = state.libraryTopic;
+  els.libraryTopicName.textContent = els.libraryTopic.selectedOptions[0]?.textContent || "All topics";
+}
+
+function promptButton(pr) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "lib-prompt";
+  b.innerHTML = `<span class="lib-prompt-copy"><span class="lib-title">${escapeHtml(pr.title)}</span><span class="lib-text">${escapeHtml(pr.prompt)}</span></span><span class="lib-prompt-go" aria-hidden="true">${icon("i-go")}</span>`;
+  inkPress(b);
+  b.addEventListener("click", () => {
+    libraryReturn = null;
+    closeLibrary();
+    switchTab("chat");
+    sendMessage(pr.prompt);
+  });
+  return b;
+}
+
 function paintLibrary() {
   const groups = libraryGroups();
-  if (!groups.find((g) => g.id === state.libraryTab) && groups.length) state.libraryTab = groups[0].id;
-  els.libraryTabs.innerHTML = "";
-  groups.forEach((g) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "lib-tab";
-    b.id = `lib-tab-${g.id}`;
-    b.setAttribute("role", "tab");
-    const on = g.id === state.libraryTab;
-    b.setAttribute("aria-selected", on ? "true" : "false");
-    b.tabIndex = on ? 0 : -1;
-    b.textContent = g.label;
-    b.addEventListener("click", () => {
-      state.libraryTab = g.id;
-      paintLibrary();
-      els.libraryBody.scrollTop = 0;
-    });
-    els.libraryTabs.appendChild(b);
-  });
-  const group = groups.find((g) => g.id === state.libraryTab);
-  els.libraryBody.innerHTML = "";
-  els.libraryBody.setAttribute("aria-labelledby", group ? `lib-tab-${group.id}` : "library-title");
-  if (!group) {
+  const tokens = els.librarySearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = (state.libraryTopic === "all" ? groups : groups.filter((g) => g.id === state.libraryTopic))
+    .map((g) => ({ ...g, prompts: (g.prompts || []).filter((pr) => libraryMatches(pr, tokens)) }))
+    .filter((g) => g.prompts.length);
+  const headed = state.libraryTopic === "all";
+  els.libraryBody.replaceChildren();
+  if (!shown.length) {
     const p = document.createElement("p");
     p.className = "panel-empty";
-    p.textContent = "The prompt library is not available right now.";
+    p.textContent = groups.length ? "No prompts match." : "The prompt library is not available right now.";
     els.libraryBody.appendChild(p);
     return;
   }
-  group.prompts.forEach((pr) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "lib-prompt";
-    b.innerHTML = `<span class="lib-prompt-copy"><span class="lib-title">${escapeHtml(pr.title)}</span><span class="lib-text">${escapeHtml(pr.prompt)}</span></span><span class="lib-prompt-go" aria-hidden="true">${icon("i-go")}</span>`;
-    inkPress(b);
-    b.addEventListener("click", () => {
-      libraryReturn = null;
-      closeLibrary();
-      switchTab("chat");
-      sendMessage(pr.prompt);
-    });
-    els.libraryBody.appendChild(b);
+  shown.forEach((g) => {
+    const sec = document.createElement("section");
+    sec.className = "lib-group";
+    if (headed) {
+      const h = document.createElement("h3");
+      h.className = "lib-group-name";
+      h.textContent = g.label;
+      sec.appendChild(h);
+    }
+    g.prompts.forEach((pr) => sec.appendChild(promptButton(pr)));
+    els.libraryBody.appendChild(sec);
   });
 }
 
 function openLibrary(trigger) {
   libraryReturn = trigger || null;
   els.composerInput.blur();
+  els.librarySearch.value = "";
+  fillLibraryTopics();
   paintLibrary();
+  els.libraryBody.scrollTop = 0;
   els.library.inert = false;
   els.library.classList.add("is-open");
   els.libraryScrim.classList.add("is-open");
-  const active = els.libraryTabs.querySelector('[aria-selected="true"]');
-  if (active) {
-    active.focus({ preventScroll: true });
-    active.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }
+  // Typing starts at once with a keyboard; a phone keeps its keyboard down until the box is tapped.
+  if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) els.librarySearch.focus({ preventScroll: true });
+  else els.libraryClose.focus({ preventScroll: true });
 }
 
 function closeLibrary() {
@@ -1502,10 +1527,46 @@ function switchTab(tab) {
   });
   els.viewChat.hidden = tab !== "chat";
   els.viewDashboard.hidden = tab !== "dashboard";
-  if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
+  syncHash();
   setMode();
   window.scrollTo({ top: 0 });
   if (tab === "dashboard") loadAndRenderDashboard();
+}
+
+/* Every view has its own address (R30): #chat, #chat/<id>, #dashboard. A chat asked under a
+   scoped role carries that role too, since the server only opens a chat for the role that owns it. */
+function hashFor() {
+  if (state.tab === "dashboard") return "#dashboard";
+  if (!state.sessionId) return "#chat";
+  const role = state.roleId !== state.defaultRoleId ? `?as=${encodeURIComponent(state.roleId)}` : "";
+  return `#chat/${encodeURIComponent(state.sessionId)}${role}`;
+}
+
+function syncHash() {
+  const want = hashFor();
+  if (location.hash !== want) history.replaceState(null, "", want);
+}
+
+function readHash() {
+  const m = /^#chat\/([^?]+)(?:\?as=([\w-]+))?$/.exec(location.hash);
+  if (m) return { tab: "chat", sessionId: decodeURIComponent(m[1]), roleId: m[2] || null };
+  return { tab: location.hash === "#dashboard" ? "dashboard" : "chat", sessionId: null, roleId: null };
+}
+
+async function followHash() {
+  const want = readHash();
+  if (want.roleId && want.roleId !== state.roleId && state.roles.some((r) => r.id === want.roleId)) {
+    els.roleSelect.value = want.roleId;
+    els.roleSelect.dispatchEvent(new Event("change"));
+  }
+  if (want.sessionId) {
+    if (want.sessionId === state.sessionId) return;
+    await openSession(want.sessionId);
+    // a chat this role cannot open leaves the box empty and the address plain
+    if (state.sessionId !== want.sessionId) syncHash();
+  } else if (want.tab !== state.tab) {
+    switchTab(want.tab);
+  }
 }
 
 function resetChat({ keepPanel = false } = {}) {
@@ -1540,6 +1601,7 @@ async function boot() {
     const rData = await rolesRes.value.json();
     state.roles = rData.roles || [];
     state.roleId = rData.default_role || "enterprise_analyst";
+    state.defaultRoleId = state.roleId;
     els.roleSelect.innerHTML = "";
     state.roles.forEach((r) => els.roleSelect.appendChild(option(r.id, r.short_label || r.label)));
     els.roleSelect.value = state.roleId;
@@ -1565,18 +1627,24 @@ async function boot() {
   });
   els.libraryClose.addEventListener("click", closeLibrary);
   els.libraryScrim.addEventListener("click", closeLibrary);
-  els.libraryTabs.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-    const groups = libraryGroups();
-    const i = groups.findIndex((g) => g.id === state.libraryTab);
-    const next = groups[(i + (e.key === "ArrowRight" ? 1 : -1) + groups.length) % groups.length];
-    if (!next) return;
-    e.preventDefault();
-    state.libraryTab = next.id;
+  els.libraryTopic.addEventListener("change", () => {
+    state.libraryTopic = els.libraryTopic.value;
+    els.libraryTopicName.textContent = els.libraryTopic.selectedOptions[0]?.textContent || "All topics";
     paintLibrary();
-    const tabBtn = $(`lib-tab-${next.id}`);
-    tabBtn.focus();
-    tabBtn.scrollIntoView({ inline: "nearest", block: "nearest" });
+    els.libraryBody.scrollTop = 0;
+  });
+  els.librarySearch.addEventListener("input", () => {
+    paintLibrary();
+    els.libraryBody.scrollTop = 0;
+  });
+  els.librarySearch.addEventListener("keydown", (e) => {
+    // Enter sends the one prompt left standing
+    if (e.key !== "Enter") return;
+    const only = els.libraryBody.querySelectorAll(".lib-prompt");
+    if (only.length === 1) {
+      e.preventDefault();
+      only[0].click();
+    }
   });
 
   els.historyToggle.addEventListener("click", () => togglePanel("left"));
@@ -1637,7 +1705,12 @@ async function boot() {
   els.drawerScrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (els.library.classList.contains("is-open")) closeLibrary();
+    if (els.library.classList.contains("is-open")) {
+      if (document.activeElement === els.librarySearch && els.librarySearch.value) {
+        els.librarySearch.value = "";
+        paintLibrary();
+      } else closeLibrary();
+    }
     else if (els.drawer.classList.contains("is-open")) closeDrawer();
     else if (els.historyPanel.classList.contains("is-open") || els.filterPanel.classList.contains("is-open")) closePanels();
   });
@@ -1654,8 +1727,10 @@ async function boot() {
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(syncTrayHeight).observe(els.tray);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeSeg);
 
-  if (location.hash === "#dashboard") switchTab("dashboard");
-  else setMode();
+  window.addEventListener("hashchange", followHash);
+  setMode();
+  await followHash();
+  syncHash();
 }
 
 boot();

@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M9 16c6-8 21-9 28-3s7 20-1 25-22 4-27-3-5-13 0-19z' fill='%23cfe0d6'/%3E%3Cpath d='M12.4 38v-9c0-.6.4-1 1-1h5.6c.6 0 1 .4 1 1v9M21.8 38V22c0-.6.4-1 1-1h5.6c.6 0 1 .4 1 1v16M31.2 38V14c0-.6.4-1 1-1h5.6c.6 0 1 .4 1 1v24' fill='%23fffefb' stroke='%231c1a17' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M7 38.4c11.4-.3 22.8-.3 34 0' fill='none' stroke='%231c1a17' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;600&family=Newsreader:opsz,wght@6..72,400;6..72,600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="static/styles.css" />
 </head>
 <body class="is-rest">
@@ -87,12 +87,14 @@
   <button type="button" class="edge-grabber edge-grabber-left" id="history-toggle" aria-label="Chat history" aria-controls="history-panel" aria-expanded="false" title="Chat history">
     <span class="grabber-tab" aria-hidden="true">
       <span class="grabber-pill"></span>
+      <span class="grabber-label">History</span>
       <svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>
     </span>
   </button>
   <button type="button" class="edge-grabber edge-grabber-right" id="filter-toggle" aria-label="Filters" aria-controls="filter-panel" aria-expanded="false" title="Filters">
     <span class="grabber-tab" aria-hidden="true">
       <svg class="ic" aria-hidden="true"><use href="#i-left"/></svg>
+      <span class="grabber-label">Filters</span>
       <span class="grabber-pill"></span>
       <span class="edge-dot" id="filter-dot" hidden></span>
     </span>
@@ -125,9 +127,9 @@
       <div class="tray" id="tray">
         <form class="composer" id="composer-form">
           <div class="filter-tags" id="filter-tags" hidden></div>
-          <textarea id="composer-input" rows="4" placeholder="Ask a question..." aria-label="Ask a workforce question" autocomplete="off"></textarea>
+          <textarea id="composer-input" rows="1" placeholder="Ask a question..." aria-label="Ask a workforce question" autocomplete="off"></textarea>
           <div class="composer-row">
-            <button type="button" class="box-btn library-box-btn" id="library-btn" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><span class="btn-two-line">Prompt<br>library</span></button>
+            <button type="button" class="box-btn library-box-btn" id="library-btn" aria-label="Prompt library" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg><span class="btn-two-line">Prompts</span></button>
             <button type="button" class="box-btn metrics-btn" id="metrics-btn" aria-label="Metrics" title="Metric definitions"><svg class="ic" aria-hidden="true"><use href="#i-ledger"/></svg><span class="metrics-word">Metrics</span></button>
             <span class="row-gap"></span>
             <button type="button" class="mic-btn" id="mic-btn" aria-label="Dictate" aria-pressed="false" title="Dictate" hidden><svg class="ic" aria-hidden="true"><use href="#i-mic"/></svg><span class="mic-dot" aria-hidden="true"></span></button>
@@ -205,8 +207,15 @@
       <h2 class="drawer-title" id="library-title">Prompt library</h2>
       <button type="button" class="round-btn" id="library-close" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <div class="library-tabs" id="library-tabs" role="tablist" aria-label="Outcomes"></div>
-    <div class="library-body" id="library-body" role="tabpanel"></div>
+    <div class="library-tools">
+      <label class="pick lib-pick" title="Topic">
+        <span class="pick-name" id="library-topic-name">All topics</span>
+        <svg class="ic" aria-hidden="true"><use href="#i-chev"/></svg>
+        <select id="library-topic" aria-label="Topic"></select>
+      </label>
+      <input type="search" class="lib-search" id="library-search" placeholder="Search prompts..." aria-label="Search prompts" autocomplete="off" enterkeyhint="search" />
+    </div>
+    <div class="library-body" id="library-body"></div>
   </div>
 
   <!-- Detail: right panel on desktop, a sheet rising over the page on a phone -->

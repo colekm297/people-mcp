@@ -266,6 +266,25 @@ def create_app(
         session = store.get_session(session_id, role_id=role_id)
         if not session:
             return JSONResponse({"error": "Conversation not found"}, status_code=404)
+        # Re-render any legacy chart_mode ('net_change', 'span', 'hiring') saved before normalization
+        role = get_role(role_id)
+        legacy_modes = {"net_change", "span", "hiring"}
+        for msg in session.get("messages") or []:
+            payload = msg.get("payload")
+            if not isinstance(payload, dict) or not payload.get("visuals"):
+                continue
+            rebuilt = []
+            for vis in payload["visuals"]:
+                qspec = (vis or {}).get("query_spec") or {}
+                cmode = (qspec.get("args") or {}).get("chart_mode")
+                if cmode in legacy_modes:
+                    try:
+                        rebuilt.append(analyst.execute_visual_spec(role, qspec))
+                    except Exception:
+                        pass  # omit stale mis-rendered card so Visualize this can regenerate cleanly
+                else:
+                    rebuilt.append(vis)
+            payload["visuals"] = rebuilt
         return JSONResponse({"session": session})
 
     async def delete_session_endpoint(request: Request):

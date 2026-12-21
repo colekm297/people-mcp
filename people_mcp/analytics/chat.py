@@ -290,7 +290,7 @@ def _declarations():
         dict(**org, dimension=_enum(*CUT_FIELDS), window=window, include_attrition={"type": "BOOLEAN"}, limit=limit), "dimension")
     add("get_metric_definitions_and_playbooks", "Metric definitions, caveats, agency context and recommended actions.",
         dict(query=_TEXT, department_code=_TEXT, driver_key=_TEXT), "query")
-    add("run_governed_sql", "Custom aggregate DuckDB cuts including binary STEM. Return a numeric population per group.",
+    add("run_governed_sql", "Custom aggregate DuckDB cuts including binary STEM. Return a numeric population per group. NEVER run MEDIAN(pay_median) or AVG(pay_median) over cube tables; use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for true employee-level median pay.",
         dict(sql=_TEXT), "sql")
     config = dict(chart_type=_enum(*_CHARTS), title=_TEXT, subtitle=_TEXT, unit=_enum(*_UNITS),
                   x_key=_TEXT, y_keys=_array(_TEXT), series_by=_TEXT, x_label=_TEXT, y_label=_TEXT,
@@ -347,6 +347,7 @@ FEVS 2022–24, O*NET 31.1, Anthropic Economic Index Dec 2026. Prefer specialize
 DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Include SUM(cnt)::BIGINT AS headcount
 for grouped facts or SUM(headcount) for one cube month. v_emp_active is only Sep 2026; v_emp_start only Aug 2025.
 For rates aggregate events and denominators separately before joining. Core voluntary quits: separation_bucket='Core Voluntary Quit'.
+NEVER compute MEDIAN(pay_median) or AVG(pay_median) over cube_monthly_* tables (unweighted median of sub-agency medians is wrong). Always use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for employee-level median pay, or SUM(pay_sum)/NULLIF(SUM(pay_reported_hc),0) for weighted average pay.
 period is 'YYYYMM'. duty_state uses TX etc, REDACTED is common, especially DOD; absent data does not mean zero.
 supervisory_tier IN ('Manager / Supervisor','Senior Executive') for managers; grade '14','15' and pay_plan_code 'GS'.
 For STEM vs non-STEM use run_governed_sql with CASE WHEN stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED')
@@ -385,7 +386,7 @@ def _result_rows(result):
 def _render_config(config, result):
     """Persist only source-column bindings and presentation, never model-supplied data."""
     out = {k: config[k] for k in ("title", "subtitle", "chart_type", "x_key", "x_label", "y_label",
-                                   "series_by", "unit") if isinstance(config.get(k), str)}
+                                   "series_by", "unit", "sort_order") if isinstance(config.get(k), str)}
     out["columns"] = [
         {k: v for k, v in col.items() if k in ("key", "label", "format") and isinstance(v, str)}
         for col in config.get("columns", []) if isinstance(col, dict)
@@ -794,6 +795,13 @@ class ConversationalAnalyst:
             kwargs.setdefault("group_by", "sub_agency")
         if name == "query_monthly_trend":
             kwargs.setdefault("window", "13m")
+        if name == "run_governed_sql":
+            sql_txt = str(kwargs.get("sql") or "")
+            if re.search(r"\b(?:MEDIAN|AVG|QUANTILE(?:_CONT|_DISC)?|PERCENTILE_(?:CONT|DISC))\s*\(\s*(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?pay_median\b", sql_txt, flags=re.IGNORECASE):
+                raise ValueError(
+                    "Do not run MEDIAN(pay_median) or AVG(pay_median) over cube rows (that computes an unweighted median of sub-agency medians). "
+                    "Use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for true employee-level median pay, or SUM(pay_sum)/NULLIF(SUM(pay_reported_hc),0) for weighted average pay."
+                )
         return getattr(self.engine, name)(role, **kwargs)
 
     def _attach(self, turn, args):
@@ -922,6 +930,24 @@ class ConversationalAnalyst:
         if keys in (["standardized_beta"], ["correlation_r"]):
             unit = "score"
         series = _chart_series(rows, config, x, keys)
+        if chart == "horizontal_bar" and len(series) == 1 and any(p["y"] < 0 for p in series[0]["points"]):
+            chart = "diverging"
+        # Sort categorical single-series bar/diverging charts cleanly by value (never reorder chronological/binned axes)
+        is_ordered_axis = x in ("month_label", "period", "survey_year", "bin_label", "quartile", "tier") or "tier" in x.lower() or "quartile" in x.lower()
+        if chart in ("horizontal_bar", "diverging") and len(series) == 1 and not is_ordered_axis:
+            pts = series[0]["points"]
+            sort_order = str(config.get("sort_order") or "").lower()
+            if sort_order not in ("asc", "desc", "none") and chart == "diverging":
+                title_low = str(visual.get("title") or "").lower()
+                neg_count = sum(1 for p in pts if p["y"] < 0)
+                if neg_count > len(pts) / 2 or any(k in title_low for k in ("decrease", "loss", "drop", "decline", "shrink", "lowest", "bottom", "net headcount change")):
+                    sort_order = "asc"
+                else:
+                    sort_order = "desc"
+            if sort_order == "asc":
+                series[0]["points"] = sorted(pts, key=lambda p: (p["y"], str(p["x"])))
+            elif sort_order == "desc":
+                series[0]["points"] = sorted(pts, key=lambda p: (-p["y"], str(p["x"])))
         if unit == "pct" and any(abs(p["y"]) > 100 for s in series for p in s["points"]) and not any("change" in k.lower() or "pct" in k.lower() for k in keys):
             unit = "count"
         visual.update(chart_type=chart, x_label=config.get("x_label", ""), y_label=config.get("y_label", ""),
@@ -936,6 +962,84 @@ class ConversationalAnalyst:
                 visual["trendline"] = {"slope": fit.slope, "intercept": fit.intercept}
         return visual
 
+    def _design_visual_with_gemini(
+        self,
+        *,
+        question: str,
+        tool_name: str,
+        rows: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Ask Gemini 2.5 Flash live in the moment for the best chart spec tailored to this exact question."""
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key or not rows or not self.store.can_spend(0.01):
+            return None
+        fields = [k for k in rows[0] if k != "suppressed"]
+        sample_rows = [
+            {k: r.get(k) for k in fields}
+            for r in rows[:12]
+            if not r.get("suppressed")
+        ]
+        if not sample_rows:
+            return None
+        prompt = (
+            "Choose the single clearest chart specification to visualize these federal workforce rows for the user's question.\n"
+            f"User question: {question}\n"
+            f"Source tool: {tool_name}\n"
+            f"Available columns: {fields}\n"
+            f"Sample rows: {json.dumps(sample_rows, default=str)[:3200]}\n\n"
+            "Return ONLY a JSON object with keys:\n"
+            '- "chart_type": one of "horizontal_bar", "grouped_bar", "stacked_bar", "line", "diverging", "scatter"\n'
+            '- "title": short plain-English chart title accurately matching ALL plotted rows (never say "Largest Decreases" if positive gains are also plotted; say "Headcount Change by Bureau" instead)\n'
+            '- "subtitle": short plain-English subtitle (e.g. time window or unit)\n'
+            '- "x_key": exact column key for categories or time axis\n'
+            '- "y_keys": array of 1 to 2 exact numeric column keys that DIRECTLY answer the user question (e.g. net_change_pct for headcount shifts, headcount for size, ai_exposure_pct for AI exposure, drp_takeup_pct + core_vol_attrition_pct ONLY if they asked about DRP/quits)\n'
+            '- "series_by": optional exact column key to split a line chart across multiple departments/groups, or null\n'
+            '- "unit": one of "pct", "count", "usd", "score", "ratio"\n'
+            '- "sort_order": "asc" (most negative or lowest first, e.g. losses/decreases), "desc" (highest first), or "none" (keep time/tier order)\n'
+            "Use ONLY column names from Available columns."
+        )
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 512,
+                "responseMimeType": "application/json",
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
+        }
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            data=body,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        )
+        try:
+            with self.store.budget_round():
+                if not self.store.can_spend(0.01):
+                    return None
+                with urllib.request.urlopen(req, timeout=18) as resp:
+                    data = json.loads(resp.read())
+                usage = data.get("usageMetadata", {})
+                in_tok = int(usage.get("promptTokenCount", 0))
+                out_tok = int(usage.get("candidatesTokenCount", 0)) + int(usage.get("thoughtsTokenCount", 0))
+                cost = (in_tok * GEMINI_INPUT_USD_PER_M + out_tok * GEMINI_OUTPUT_USD_PER_M) / 1e6
+                self.store.record_usage(provider="gemini", model=GEMINI_MODEL, input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
+            raw_text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought")).strip()
+            spec_cfg = json.loads(raw_text)
+            if not isinstance(spec_cfg, dict):
+                return None
+            if spec_cfg.get("chart_type") not in _CHARTS:
+                return None
+            x_key = spec_cfg.get("x_key")
+            y_keys = spec_cfg.get("y_keys")
+            if x_key not in fields or not isinstance(y_keys, list) or not y_keys or any(k not in fields for k in y_keys):
+                return None
+            if spec_cfg.get("series_by") and spec_cfg["series_by"] not in fields:
+                spec_cfg["series_by"] = None
+            return spec_cfg
+        except Exception:
+            return None
+
     def visualize_context(
         self,
         role: AnalyticsRole,
@@ -943,7 +1047,7 @@ class ConversationalAnalyst:
         *,
         question: str = "",
     ) -> dict[str, Any]:
-        """On-demand 'Visualize this': re-runs the turn's governed query and builds the cleanest chart."""
+        """On-demand 'Visualize this': re-runs the turn's governed query and generates the best chart live."""
         tool_name = str(visual_context.get("tool") or "").strip()
         tool_name = _TOOL_NAMES.get(tool_name, tool_name)
         args = dict(visual_context.get("args") or {})
@@ -954,9 +1058,36 @@ class ConversationalAnalyst:
         if not rows:
             raise ValueError("No visible rows to visualize under the active role.")
         short_tool = tool_name.removeprefix("query_").removeprefix("run_")
-        q_low = question.lower()
 
-        # Tailored Layer 1 & Layer 3 charts
+        # Specialized statistical visuals keep their exact tailored renderings (CI whiskers, OLS trendline, quartiles)
+        if short_tool == "driver_attribution":
+            return self._build_driver_chart(result, {"tool": "driver_attribution", "args": args, "visual_kind": "chart"})
+        if short_tool == "bureau_diagnostic":
+            return self._build_diagnostic_chart(result, {"tool": "bureau_diagnostic", "args": args, "visual_kind": "chart"})
+        if short_tool == "threshold_analysis":
+            return self._build_threshold_chart(result, {"tool": "threshold_analysis", "args": args, "visual_kind": "chart"})
+        if short_tool == "bureau_scatter":
+            return self._build_scatter_chart(result, {"tool": "bureau_scatter", "args": args, "visual_kind": "chart"})
+        if short_tool == "fevs_history":
+            return self._build_fevs_history_chart(result, {"tool": "fevs_history", "args": args, "visual_kind": "chart"})
+
+        # Live in-the-moment Gemini chart design for ANY question (suggested or custom!)
+        if question and self.llm_mode() == "gemini":
+            live_cfg = self._design_visual_with_gemini(question=question, tool_name=short_tool, rows=rows)
+            if live_cfg:
+                try:
+                    spec = {
+                        "tool": short_tool,
+                        "args": args,
+                        "visual_kind": "chart",
+                        "render_config": _render_config(live_cfg, result),
+                    }
+                    return self._render(spec, result)
+                except Exception:
+                    pass
+
+        q_low = question.lower()
+        # Deterministic fallback if offline or budget-capped
         if short_tool == "workforce_summary":
             if any(k in q_low for k in ("drp", "deferred", "quit", "attrition", "separation")):
                 mode = "stacked_seps" if "reason" in q_low or "channel" in q_low else "drp_vs_quit"
@@ -1109,7 +1240,8 @@ class ConversationalAnalyst:
             return self._render({**query_spec, "render_config": config, "visual_kind": visual_kind}, result)
 
         if tool == "workforce_summary":
-            chart_mode = args.pop("chart_mode", "drp_vs_quit")
+            raw_mode = args.pop("chart_mode", "drp_vs_quit")
+            chart_mode = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}.get(raw_mode, raw_mode)
             res = self.engine.query_workforce_summary(role, **args)
             if visual_kind == "chart":
                 return self._build_summary_chart(res, chart_mode, {**query_spec, "args": {**args, "chart_mode": chart_mode}})
@@ -1172,6 +1304,14 @@ class ConversationalAnalyst:
         started = time.monotonic()
         role = get_role(role_id)
         sid = session_id or f"sess_{uuid.uuid4().hex[:10]}"
+        if (not history) and session_id:
+            saved_sess = self.store.get_session(sid, role_id=role.id)
+            if saved_sess and saved_sess.get("messages"):
+                history = [
+                    {"role": m["role"], "content": m["content"]}
+                    for m in saved_sess["messages"][-12:]
+                    if m.get("role") in ("user", "assistant") and m.get("content")
+                ]
         raw_q = message.strip()
         scoped_q = raw_q
         if filters and isinstance(filters, dict):
@@ -2038,14 +2178,45 @@ class ConversationalAnalyst:
             "visual_kind": "table",
             "args": {"group_by": gb, "window": window, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "sort_by": sort_by, "limit": 15},
         }
-        visuals = [self._build_summary_chart(res, chart_mode, qspec_c), self._build_summary_table(res, qspec_t)]
+        explicit_table = bool(re.search(r"\b(table|tabular)\b", low))
+        explicit_chart = bool(re.search(r"\b(chart|plot|graph|visual|visualize|scatter|bar|line)\b", low))
+        visuals = []
+        if explicit_chart:
+            visuals.append(self._build_summary_chart(res, chart_mode, qspec_c))
+        if explicit_table:
+            visuals.append(self._build_summary_table(res, qspec_t))
+        # Preserve existing chart+table behavior on explicit DRP/breakdown/span/hiring comparison queries
+        if not visuals and chart_mode != "headcount_change":
+            visuals = [self._build_summary_chart(res, chart_mode, qspec_c), self._build_summary_table(res, qspec_t)]
         rows = res["rows"]
         if rows:
-            tot_hc = sum(r["headcount"] for r in rows if r.get("headcount"))
-            tot_drp = sum(r["drp_exits"] for r in rows if r.get("drp_exits"))
-            tot_quits = sum(r["core_vol_quits"] for r in rows if r.get("core_vol_quits"))
+            tot_hc = sum(r["headcount"] for r in rows if r.get("headcount") is not None)
+            tot_start = sum(r["hc_start"] for r in rows if r.get("hc_start") is not None)
+            tot_net = tot_hc - tot_start
+            tot_net_pct = round(100.0 * tot_net / tot_start, 1) if tot_start else 0.0
+            tot_drp = sum(r["drp_exits"] for r in rows if r.get("drp_exits") is not None)
+            tot_quits = sum(r["core_vol_quits"] for r in rows if r.get("core_vol_quits") is not None)
             lead = rows[0]
-            if chart_mode == "span_of_control":
+            if chart_mode == "headcount_change":
+                valid_changes = [r for r in rows if r.get("net_change") is not None and r.get("net_change_pct") is not None]
+                biggest_abs = min(valid_changes, key=lambda r: r["net_change"]) if valid_changes else lead
+                biggest_pct = min(valid_changes, key=lambda r: r["net_change_pct"]) if valid_changes else lead
+                second_pct = sorted(valid_changes, key=lambda r: r["net_change_pct"])[1] if len(valid_changes) > 1 else None
+                second_bit = (
+                    f", followed by **{_short_name(second_pct['name'])}** (**{second_pct['net_change_pct']:+.1f}%**, {second_pct['net_change']:+,})"
+                    if second_pct and second_pct["code"] != biggest_pct["code"]
+                    else ""
+                )
+                draft = (
+                    f"Across this scope, active headcount moved from **{_fmt_int(tot_start)}** in the August 2025 baseline "
+                    f"to **{_fmt_int(tot_hc)}** in September 2026 — a net change of **{tot_net:+,} employees ({tot_net_pct:+.1f}%)**. "
+                    f"**{_short_name(biggest_abs['name'])}** had the largest absolute headcount drop (**{biggest_abs['net_change']:+,}**, "
+                    f"{biggest_abs['net_change_pct']:+.1f}%), while **{_short_name(biggest_pct['name'])}** saw the steepest percentage contraction "
+                    f"(**{biggest_pct['net_change_pct']:+.1f}%**, {biggest_pct['net_change']:+,}){second_bit}.\n\n"
+                    f"Over the {res['window_label']} activity window, these shifts occurred alongside **{_fmt_int(tot_drp)}** Deferred Resignation Program (DRP) buyout exits "
+                    f"and **{_fmt_int(tot_quits)}** regular core voluntary quits."
+                )
+            elif chart_mode == "span_of_control":
                 draft = (
                     f"Across this scope ({_fmt_int(tot_hc)} active employees), **{_short_name(lead['name'])}** has the widest manager span of control "
                     f"at **{lead['span_of_control']:.1f} individual contributors per manager** ({lead['span_shift']:+.2f} shift since August 2025), "
@@ -2080,15 +2251,29 @@ class ConversationalAnalyst:
         else:
             draft = "No workforce rows matched your current filters and role scope."
 
+        visual_ctx = {
+            "tool": "query_workforce_summary",
+            "args": {
+                k: v for k, v in {
+                    "group_by": gb, "window": window, "departments": depts, "sub_agencies": subs,
+                    "major_functions": funcs, "sort_by": sort_by, "limit": 15,
+                }.items() if v is not None
+            },
+            "row_count": len(rows),
+        } if rows else None
+
         return {
             "answer_markdown": draft,
             "access_denied": False,
             "visuals": visuals,
+            "visual_context": visual_ctx,
             "provenance": {
                 "engine_layer": res["layer"],
                 "tools_called": ["query_workforce_summary"],
                 "datasets": res["datasets"],
                 "role_scope": role.scope_summary,
+                "window_label": res["window_label"],
+                "formulas_and_terms": get_formulas_for_turn(["query_workforce_summary"], draft, res["cells_suppressed"]),
                 "pay_redacted": res["pay_redacted"],
                 "cells_suppressed": res["cells_suppressed"],
                 "fallback_note": None,
@@ -2105,6 +2290,7 @@ class ConversationalAnalyst:
 
     @staticmethod
     def _build_summary_chart(res: dict[str, Any], chart_mode: str, qspec: dict[str, Any]) -> dict[str, Any]:
+        chart_mode = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}.get(chart_mode, chart_mode)
         rows = [r for r in res["rows"][:12] if r.get("headcount") is not None]
         if chart_mode == "stacked_seps":
             return {
