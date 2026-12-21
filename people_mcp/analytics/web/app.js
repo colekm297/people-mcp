@@ -1025,7 +1025,7 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
 
   const vctx = data.visual_context || null;
   const hasChart = visuals.some((v) => v && v.kind === "chart");
-  if (vctx && !data.access_denied && !hasChart) {
+  if (vctx && vctx.can_visualize !== false && !data.access_denied && !hasChart) {
     const vizBtn = document.createElement("button");
     vizBtn.type = "button";
     vizBtn.className = "viz-btn";

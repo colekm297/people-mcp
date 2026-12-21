@@ -611,6 +611,12 @@ def _chart_series(rows, config, x_key, y_keys):
     return series
 
 
+def _has_payroll_values(rows, question):
+    active = any(k in (question or "").lower() for k in ("active payroll", "total payroll", "payroll change", "payroll shift"))
+    key = "active_payroll_delta_m" if active else "drp_reported_payroll_m"
+    return any(row.get(key) is not None for row in rows[:12])
+
+
 class _Turn:
     def __init__(self, role, question: str = ""):
         self.role = role
@@ -647,6 +653,8 @@ class _Turn:
                 t_rows = _result_rows(t_res)
                 if t_rows:
                     visual_context = {"tool": t_name, "args": t_args, "row_count": len(t_rows)}
+                    if t_name.removeprefix("query_") == "payroll_impact":
+                        visual_context["can_visualize"] = _has_payroll_values(t_rows, self.question)
                     break
         win_arg = next((t_args.get("window") for _, t_args, _ in reversed(self.sources) if isinstance(t_args, dict) and t_args.get("window")), None)
         base_lbl = end_lbl = None
@@ -1147,6 +1155,9 @@ class ConversationalAnalyst:
         if not rows:
             raise ValueError("No visible rows to visualize under the active role.")
         short_tool = tool_name.removeprefix("query_").removeprefix("run_")
+
+        if short_tool == "payroll_impact" and not _has_payroll_values(rows, question):
+            raise ValueError("No reported payroll values to compare in this selection.")
 
         # Specialized statistical visuals keep their exact tailored renderings (CI whiskers, OLS trendline, quartiles)
         if short_tool == "driver_attribution":
@@ -2216,6 +2227,7 @@ class ConversationalAnalyst:
                 "visuals": [chart] if chart["series"] and any(p.get("y") is not None for p in chart["series"][0]["points"]) else [],
                 "visual_context": {
                     "tool": "query_payroll_impact",
+                    "can_visualize": bool(chart["series"][0]["points"]),
                     "args": {"group_by": gb, "window": window, "departments": depts, "sub_agencies": subs, "major_functions": funcs, "limit": 15},
                     "row_count": len(res["rows"]),
                 },
