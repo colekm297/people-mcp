@@ -18,6 +18,18 @@ import duckdb
 from ..config import PROJECT_ROOT
 from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
+from .registry import (
+    DIMENSIONS,
+    MONTHLY_CUT_DIMENSIONS,
+    PAY_CUT_COLUMNS,
+    SNAPSHOT_CUT_DIMENSIONS,
+    TIME_PERIODS,
+    WINDOW_TOOL_IDS,
+    WORKFORCE_CUT_HINTS,
+    WORKFORCE_CUT_LABELS,
+    period_month_name,
+    window_period_hints,
+)
 from .semantic import DEPARTMENTS_META, DRIVER_PLAYBOOKS, get_formulas_for_turn
 from .taxonomy import MAJOR_FUNCTIONS
 from .governance import AnalyticsAccessDenied, AnalyticsRole, get_role
@@ -133,27 +145,8 @@ def _fmt_usd(v: Any) -> str:
     return f"${int(round(float(v))):,}"
 
 
-_MONTH_NAMES = {
-    "01": "January", "02": "February", "03": "March", "04": "April",
-    "05": "May", "06": "June", "07": "July", "08": "August",
-    "09": "September", "10": "October", "11": "November", "12": "December",
-}
-
-_WORKFORCE_CUT_LABELS = {
-    "stem": "STEM roles only",
-    "non_stem": "Non-STEM roles only",
-    "supervisors": "Supervisors & Executives",
-    "ics": "Individual Contributors",
-    "senior_band": "Senior Band (GS-14/15 & SES)",
-    "high_ai": "High AI Exposure roles",
-}
-
-
-def _period_month_name(period: str) -> str:
-    p = str(period or "").replace("-", "")[:6]
-    if len(p) == 6 and p[4:] in _MONTH_NAMES:
-        return f"{_MONTH_NAMES[p[4:]]} {p[:4]}"
-    return str(period or "")
+_period_month_name = period_month_name
+_WORKFORCE_CUT_LABELS = WORKFORCE_CUT_LABELS
 
 
 def _extract_entities(text: str) -> dict[str, Any]:
@@ -174,32 +167,18 @@ def _extract_entities(text: str) -> dict[str, Any]:
     window = "13m"
     window_explicit = False
     is_full_span_phrase = ("august 2025" in low or "aug 2025" in low) and ("september 2026" in low or "sep 2026" in low)
-    if is_full_span_phrase or any(p in low for p in ("13 month", "13-month", "13m", "full window", "full 13")):
+    if is_full_span_phrase:
         window = "13m"
         window_explicit = True
-    elif any(p in low for p in ("month over month", "mom", "last month")) or (
-        any(p in low for p in ("sep 2026", "september 2026")) and not any(p in low for p in ("since ", "from ", "through "))
-    ):
-        window = "1m"
-        window_explicit = True
-    elif any(p in low for p in ("3 month", "3-month", "3m", "last quarter", "q3 2026", "past quarter")):
-        window = "3m"
-        window_explicit = True
-    elif any(p in low for p in ("6 month", "6-month", "6m", "half year", "past six")):
-        window = "6m"
-        window_explicit = True
-    elif any(p in low for p in ("12 month", "12-month", "12m", "year over year", "yoy", "past year")):
-        window = "12m"
-        window_explicit = True
-    elif "q4 2025" in low:
-        window = "2025q4"
-        window_explicit = True
-    elif "q1 2026" in low:
-        window = "2026q1"
-        window_explicit = True
-    elif "q2 2026" in low:
-        window = "2026q2"
-        window_explicit = True
+    else:
+        for tp in TIME_PERIODS:
+            if tp.phrases and any(p in low for p in tp.phrases):
+                window = tp.id
+                window_explicit = True
+                break
+        if not window_explicit and any(p in low for p in ("sep 2026", "september 2026")) and not any(p in low for p in ("since ", "from ", "through ")):
+            window = "1m"
+            window_explicit = True
 
     return {
         "departments": depts,
@@ -268,7 +247,7 @@ _OUTCOMES = {
     "total_sep_pct": "total_separation_rate",
     "net_change_pct": "net_headcount_change_pct",
 }
-_WINDOWS = ("1m", "3m", "6m", "12m", "13m", "2025q4", "2026q1", "2026q2", "2026q3")
+_WINDOWS = WINDOW_TOOL_IDS
 _CHARTS = ("horizontal_bar", "grouped_bar", "stacked_bar", "line", "diverging", "scatter")
 _UNITS = ("pct", "count", "usd", "score", "ratio")
 _TEXT = {"type": "STRING"}
@@ -310,8 +289,7 @@ def _declarations():
     add("query_monthly_trend", "Monthly headcount, span, hires, quits, DRP, and monthly percentage rates (monthly_sep_rate_pct, core_vol_rate_pct, drp_rate_pct). Passing 2+ departments or sub_agencies returns separate labeled monthly rows per organization.",
         dict(**filters, window=window))
     add("query_pay_analysis", "Pay authorization, reported P25, median, P75, P90 and coverage in Sep 2026.",
-        dict(**org, cut_by=_enum("department", "sub_agency", "major_function", "tenure_band", "seniority_tier",
-                                 "education_level_bracket", "locality_pay_area", "duty_state"), limit=limit))
+        dict(**org, cut_by=_enum(*PAY_CUT_COLUMNS), limit=limit))
     add("query_skills_ai", "O*NET skills, observed AI exposure and automation vs augmentation.",
         dict(**filters, group_by=_enum("department", "major_function", "series"), limit=limit))
     add("query_ai_tasks", "Task statements, AI penetration, automation and augmentation. Series is a four-digit OPM code.",
@@ -329,11 +307,12 @@ def _declarations():
         dict(departments=org["departments"], x_metric=_TEXT, y_metric=_enum(*_OUTCOMES)))
     add("query_restructuring_impact", "13m impact by bureau, DRP, involuntary/RIF, STEM and senior drain, backfill.",
         dict(**org, limit=limit))
-    add("query_workforce_cut", "Single dimension distribution. Attrition uses monthly cubes for tenure, grade, detailed STEM and AI. Others require 13m, bargaining unit snapshot only. For binary STEM use SQL.",
+    monthly_cut_labels = ", ".join(d.id for d in MONTHLY_CUT_DIMENSIONS)
+    add("query_workforce_cut", f"Single dimension distribution. Attrition uses monthly cubes for {monthly_cut_labels}. Bargaining unit is snapshot only; state and series require 13m. For binary STEM use atomic SQL.",
         dict(**org, dimension=_enum(*CUT_FIELDS), window=window, include_attrition={"type": "BOOLEAN"}, limit=limit), "dimension")
     add("get_metric_definitions_and_playbooks", "Metric definitions, caveats, agency context and recommended actions.",
         dict(query=_TEXT, department_code=_TEXT, driver_key=_TEXT), "query")
-    add("run_governed_sql", "Custom aggregate DuckDB cuts including binary STEM. Return a numeric population per group. NEVER run MEDIAN(pay_median) or AVG(pay_median) over cube tables; use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for true employee-level median pay.",
+    add("run_governed_sql", "Custom aggregate DuckDB queries over ATOMIC employee/event views only (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment). Pre-aggregated cube_* tables are blocked to prevent double-aggregation; use pre-built tools for cubes. Always return SUM(cnt)::BIGINT AS headcount (or event count) per group.",
         dict(sql=_TEXT), "sql")
     config = dict(chart_type=_enum(*_CHARTS), title=_TEXT, subtitle=_TEXT, unit=_enum(*_UNITS),
                   x_key=_TEXT, y_keys=_array(_TEXT), series_by=_TEXT, x_label=_TEXT, y_label=_TEXT,
@@ -388,14 +367,13 @@ Functions: {" | ".join(MAJOR_FUNCTIONS)}.
 OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m. 12m starts Oct 2025.
 FEVS 2022–24, O*NET 31.1, Anthropic Economic Index Dec 2026. Prefer specialized tools, use SQL for intersections.
 DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Include SUM(cnt)::BIGINT AS headcount
-for grouped facts or SUM(headcount) for one cube month. v_emp_active is only Sep 2026; v_emp_start only Aug 2025.
+for grouped atomic facts. run_governed_sql ONLY allows atomic views (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment) — pre-aggregated cube_* tables are blocked so median-of-medians and rate-of-rates cannot happen. Use pre-built tools for cube rollups.
+v_emp_active is only Sep 2026; v_emp_start only Aug 2025. For employee-level median pay use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active.
 For rates aggregate events and denominators separately before joining. Core voluntary quits: separation_bucket='Core Voluntary Quit'.
-NEVER compute MEDIAN(pay_median) or AVG(pay_median) over cube_monthly_* tables (unweighted median of sub-agency medians is wrong). Always use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for employee-level median pay, or SUM(pay_sum)/NULLIF(SUM(pay_reported_hc),0) for weighted average pay.
 period is 'YYYYMM'. duty_state uses TX etc, REDACTED is common, especially DOD; absent data does not mean zero.
 supervisory_tier IN ('Manager / Supervisor','Senior Executive') for managers; grade '14','15' and pay_plan_code 'GS'.
-For STEM vs non-STEM use run_governed_sql with CASE WHEN stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED')
-THEN 'STEM' ELSE 'Non-STEM' END. Detailed cube_monthly_cuts cut_type is tenure_band, seniority_tier, stem_occupation_type or ai_exposure_tier.
-Exact governed schema:
+For STEM vs non-STEM use run_governed_sql on atomic views with CASE WHEN stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED') THEN 'STEM' ELSE 'Non-STEM' END.
+Exact governed atomic schema:
 {schema}"""
 
 
@@ -1385,16 +1363,7 @@ class ConversationalAnalyst:
         if filters and isinstance(filters, dict):
             active_bits = []
             win = str(filters.get("window") or "").strip()
-            win_periods = {
-                "1m": "period = '202609'",
-                "3m": "period BETWEEN '202607' AND '202609'",
-                "6m": "period BETWEEN '202604' AND '202609'",
-                "12m": "period BETWEEN '202510' AND '202609'",
-                "13m": "period BETWEEN '202509' AND '202609'",
-                "2025q4": "period BETWEEN '202510' AND '202512'",
-                "2026q1": "period BETWEEN '202601' AND '202603'",
-                "2026q2": "period BETWEEN '202604' AND '202606'",
-            }
+            win_periods = window_period_hints()
             if win and win != "13m":
                 active_bits.append(f"time window={win} ({win_periods.get(win, win)})")
             dept = str(filters.get("department") or "").strip()
@@ -1405,15 +1374,7 @@ class ConversationalAnalyst:
                 active_bits.append(f"major_function='{fn}'")
             cut = str(filters.get("workforce_cut") or "").strip()
             if cut:
-                cut_hints = {
-                    "stem": "STEM roles only (for multi-month attrition/DRP use cube_monthly_cuts WHERE cut_type='stem_occupation_type' AND cut_value NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'); note cube_monthly_cuts has department_code, not department, and compute avg monthly headcount as SUM(headcount)/NULLIF(COUNT(DISTINCT period),0))",
-                    "non_stem": "Non-STEM roles only (for multi-month attrition/DRP use cube_monthly_cuts WHERE cut_type='stem_occupation_type' AND cut_value IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'); note cube_monthly_cuts has department_code, not department)",
-                    "supervisors": "Supervisors & Executives only (supervisory_tier IN ('Manager / Supervisor','Senior Executive'))",
-                    "ics": "Individual Contributors only (supervisory_tier = 'Individual Contributor')",
-                    "senior_band": "Senior Band GS-14/15 & SES only (use cube_monthly_cuts WHERE cut_type='seniority_tier' AND cut_value IN ('GS-14 / GS-15','Senior Executive (SES)'))",
-                    "high_ai": "High AI Exposure roles only (use cube_monthly_cuts WHERE cut_type='ai_exposure_tier' AND cut_value = 'High (>=40%)')",
-                }
-                active_bits.append(f"sub-population={cut_hints.get(cut, cut)}")
+                active_bits.append(f"sub-population={WORKFORCE_CUT_HINTS.get(cut, cut)}")
             if active_bits:
                 scoped_q = f"{raw_q}\n\n[Active sidebar filters — apply these unless the user's question overrides them: {'; '.join(active_bits)}]"
         turn = _Turn(role, raw_q)
@@ -2181,11 +2142,8 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
-        # 14. Multi-Cut Attrition across arbitrary time windows (seniority / tenure / STEM / AI tier)
-        monthly_cut_map = {
-            "tenure": "tenure_band", "seniority": "seniority_tier", "grade": "seniority_tier",
-            "stem": "stem_occupation_type", "ai tier": "ai_exposure_tier", "exposure tier": "ai_exposure_tier",
-        }
+        # 14. Multi-Cut Attrition across arbitrary time windows (driven from registry.MONTHLY_CUT_DIMENSIONS)
+        monthly_cut_map = {kw: d.column for d in MONTHLY_CUT_DIMENSIONS for kw in d.keywords}
         matched_mc = next((ct for kw, ct in monthly_cut_map.items() if kw in low), None)
         if matched_mc and any(k in low for k in ("attrition", "quit", "drp", "deferred", "hiring", "backfill", "separation", "retention")):
             res = self.engine.query_monthly_cut_attrition(role, cut_type=matched_mc, window=window, department_codes=depts, sub_agency_codes=subs)
@@ -2221,15 +2179,8 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
-        # 15. Non-sensitive snapshot cuts (age, education, union, permanent/term, work schedule, PATCO)
-        cut_keywords = {
-            "age": "age_bracket", "education": "education_level_bracket", "degree": "education_level_bracket",
-            "tenure": "tenure_band", "stem": "stem_occupation_type", "seniority": "seniority_tier",
-            "grade": "seniority_tier", "union": "bargaining_unit_status", "bargaining": "bargaining_unit_status",
-            "permanent": "appointment_stability", "term": "appointment_stability", "contingent": "appointment_stability",
-            "seasonal": "work_schedule_group", "part-time": "work_schedule_group", "schedule": "work_schedule_group",
-            "patco": "occupational_category",
-        }
+        # 15. Non-sensitive snapshot cuts (driven from registry.SNAPSHOT_CUT_DIMENSIONS)
+        cut_keywords = {kw: d.column for d in SNAPSHOT_CUT_DIMENSIONS for kw in d.keywords}
         matched_dim = next((dim for kw, dim in cut_keywords.items() if kw in low), None)
         if matched_dim and not any(k in low for k in ("attrition", "drp", "quit", "span", "hiring", "backfill", "separation")):
             res = self.engine.query_snapshot_cut(role, dimension=matched_dim, department_codes=depts, sub_agency_codes=subs)

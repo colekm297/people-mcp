@@ -349,6 +349,15 @@ svg {
   cursor: pointer;
 }
 
+.pick-window {
+  flex: none;
+  padding: 0 7px 0 11px;
+}
+
+.pick-window.is-set {
+  color: var(--color-green);
+}
+
 .role-short {
   display: none;
 }
@@ -2299,8 +2308,20 @@ em {
   }
 
   .seg button {
-    padding: 0 11px;
-    font-size: 15.5px;
+    padding: 0 10px;
+    font-size: 16px;
+  }
+
+  .pick {
+    padding: 0 7px 0 10px;
+  }
+
+  .pick-window {
+    padding: 0 6px 0 9px;
+  }
+
+  .bar-mid {
+    gap: 6px;
   }
 
   .ask-word {
@@ -2526,8 +2547,12 @@ em {
   }
 
   .pick {
-    padding: 0 6px 0 10px;
+    padding: 0 5px 0 8px;
     font-size: 15px;
+  }
+
+  .pick-window {
+    padding: 0 4px 0 7px;
   }
 
   .bar {

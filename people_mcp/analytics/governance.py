@@ -93,35 +93,23 @@ ANALYTICS_ROLES: dict[str, AnalyticsRole] = {
 
 DEFAULT_ROLE_ID = "enterprise_analyst"
 
-# Whitelisted views for Layer 2 controlled read-only SQL fallback
+# Whitelisted ATOMIC views for Layer 2 controlled read-only SQL fallback.
+# Pre-aggregated cube_* / v_cube_* summary tables are intentionally excluded so
+# double-aggregation (median-of-medians, average-of-averages, rate-of-rates) is
+# structurally impossible in on-the-fly SQL; pre-built analytical tools query cubes.
 ALLOWED_SQL_VIEWS: dict[str, tuple[str, tuple[str, ...]]] = {
     # view_name: (underlying_table, pay_columns_to_null_if_no_pay)
     "v_emp_latest": ("employment_latest", ("annual_pay",)),
+    "v_emp_active": ("employment_latest", ("annual_pay",)),
     "v_emp_start": ("employment_start", ("annual_pay",)),
     "v_separations": ("separations", ("annual_pay",)),
     "v_accessions": ("accessions", ("annual_pay",)),
-    "v_cube_monthly_org": (
-        "cube_monthly_org",
-        ("pay_sum", "pay_median", "pay_p25", "pay_p75", "pay_p90", "sup_pay_median", "ic_pay_median"),
-    ),
-    "v_cube_monthly_org_function": ("cube_monthly_org_function", ("pay_sum", "pay_median")),
-    "v_cube_monthly_cuts": ("cube_monthly_cuts", ("pay_sum",)),
-    "v_cube_snapshot_cuts": ("cube_snapshot_cuts", ("pay_sum", "pay_median")),
     "v_fevs_subagency": ("fevs_subagency", ()),
     "v_fevs_history": ("fevs_history_department", ()),
-    "v_skills_ai": ("cube_subfunction_skills", ("pay_sum", "pay_median")),
     "v_ai_tasks": ("occupation_ai_tasks", ()),
-}
-
-# Public tool vocabulary. Preserve all previously supported v_* spellings.
-ALLOWED_SQL_VIEWS.update({
-    "v_emp_active": ALLOWED_SQL_VIEWS["v_emp_latest"],
-    "cube_monthly_org": ALLOWED_SQL_VIEWS["v_cube_monthly_org"],
-    "cube_monthly_function": ALLOWED_SQL_VIEWS["v_cube_monthly_org_function"],
-    "cube_monthly_cuts": ALLOWED_SQL_VIEWS["v_cube_monthly_cuts"],
-    "cube_fevs_org": ALLOWED_SQL_VIEWS["v_fevs_subagency"],
+    "occupation_enrichment": ("occupation_enrichment", ()),
     "dim_occupation": ("occupation_enrichment", ()),
-})
+}
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b("
@@ -279,9 +267,16 @@ def validate_readonly_sql(sql: str) -> str:
         raise AnalyticsAccessDenied("Comma-separated FROM joins are not permitted; use explicit JOIN syntax.")
     illegal = [t for t in referenced if t not in ALLOWED_SQL_VIEWS and t not in cte_names]
     if illegal:
+        cube_refs = [t for t in illegal if "cube" in t or t == "v_skills_ai"]
+        if cube_refs:
+            raise AnalyticsAccessDenied(
+                f"Pre-aggregated summary tables ({', '.join(sorted(cube_refs))}) are not permitted in run_governed_sql "
+                "to prevent double-aggregation (median-of-medians / rate-of-rates). Use pre-built analytical tools for cubes "
+                f"or query atomic views directly: {', '.join(sorted(ALLOWED_SQL_VIEWS))}."
+            )
         raise AnalyticsAccessDenied(
             f"Query referenced non-whitelisted table(s): {', '.join(sorted(illegal))}. "
-            f"Allowed views: {', '.join(sorted(ALLOWED_SQL_VIEWS))}."
+            f"Allowed atomic views: {', '.join(sorted(ALLOWED_SQL_VIEWS))}."
         )
     return cleaned
 

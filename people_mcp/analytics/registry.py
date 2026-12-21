@@ -1,0 +1,493 @@
+"""Single source of truth for analytics dimensions, workforce cuts, and time periods.
+
+Every downstream layer — DuckDB cube builder (`build_db.py`), query engine (`engine.py`),
+driver models (`drivers.py`), semantic catalog (`semantic.py`), and conversational analyst
+(`chat.py`) — reads dimensions and time periods from this registry so adding a new cut or
+window happens in exactly one place.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# 1. TIME PERIODS REGISTRY
+# ---------------------------------------------------------------------------
+
+ALL_PERIODS: tuple[str, ...] = (
+    "202508", "202509", "202510", "202511", "202512", "202601", "202602",
+    "202603", "202604", "202605", "202606", "202607", "202608", "202609",
+)
+
+DYNAMICS_START_PERIOD = "202509"
+DYNAMICS_END_PERIOD = "202609"
+
+MONTH_NAMES: dict[str, str] = {
+    "01": "January", "02": "February", "03": "March", "04": "April",
+    "05": "May", "06": "June", "07": "July", "08": "August",
+    "09": "September", "10": "October", "11": "November", "12": "December",
+}
+
+
+def period_month_name(period: str) -> str:
+    """Format YYYYMM (e.g. '202512') as 'December 2025'."""
+    p = str(period or "").replace("-", "")[:6]
+    if len(p) == 6 and p[4:] in MONTH_NAMES:
+        return f"{MONTH_NAMES[p[4:]]} {p[:4]}"
+    return str(period or "")
+
+
+@dataclass(frozen=True)
+class TimePeriodSpec:
+    id: str
+    base_period: str
+    start_period: str
+    end_period: str
+    label: str
+    short_label: str
+    ui_label: str
+    aliases: tuple[str, ...] = ()
+    driver_key: str | None = None
+    in_topbar_picker: bool = True
+    in_filter_panel: bool = True
+    phrases: tuple[str, ...] = ()
+
+
+TIME_PERIODS: tuple[TimePeriodSpec, ...] = (
+    TimePeriodSpec(
+        id="13m",
+        base_period="202508",
+        start_period="202509",
+        end_period="202609",
+        label="Full 13M Window (Sep 2025 – Sep 2026)",
+        short_label="13M",
+        ui_label="Sep 2025 to Sep 2026",
+        aliases=("13m", "full", "full_window"),
+        driver_key="full_window",
+        phrases=("13 month", "13-month", "13m", "full window", "full 13"),
+    ),
+    TimePeriodSpec(
+        id="12m",
+        base_period="202509",
+        start_period="202510",
+        end_period="202609",
+        label="Rolling 12M / YoY (Oct 2025 – Sep 2026)",
+        short_label="12M",
+        ui_label="Last 12 months (YoY)",
+        aliases=("12m", "rolling_12m", "yoy"),
+        driver_key="12m",
+        phrases=("12 month", "12-month", "12m", "year over year", "yoy", "past year"),
+    ),
+    TimePeriodSpec(
+        id="6m",
+        base_period="202603",
+        start_period="202604",
+        end_period="202609",
+        label="Rolling 6M (Apr – Sep 2026)",
+        short_label="6M",
+        ui_label="Last 6 months",
+        aliases=("6m", "rolling_6m"),
+        driver_key="6m",
+        phrases=("6 month", "6-month", "6m", "half year", "past six"),
+    ),
+    TimePeriodSpec(
+        id="3m",
+        base_period="202606",
+        start_period="202607",
+        end_period="202609",
+        label="Rolling 3M (Jul – Sep 2026)",
+        short_label="3M",
+        ui_label="Last quarter (3M)",
+        aliases=("3m", "rolling_3m", "q3", "2026q3"),
+        driver_key="2026Q3",
+        phrases=("3 month", "3-month", "3m", "last quarter", "q3 2026", "past quarter"),
+    ),
+    TimePeriodSpec(
+        id="1m",
+        base_period="202608",
+        start_period="202609",
+        end_period="202609",
+        label="Sep 2026 (MoM)",
+        short_label="1M",
+        ui_label="Last month (Sep 2026)",
+        aliases=("1m", "mom", "latest", "latest_month"),
+        driver_key="1m",
+        phrases=("month over month", "mom", "last month"),
+    ),
+    TimePeriodSpec(
+        id="2025q4",
+        base_period="202509",
+        start_period="202510",
+        end_period="202512",
+        label="Q4 2025 (Oct – Dec 2025)",
+        short_label="Q4 '25",
+        ui_label="Q4 2025",
+        aliases=("2025q4", "q4"),
+        driver_key="2025Q4",
+        phrases=("q4 2025",),
+    ),
+    TimePeriodSpec(
+        id="2026q1",
+        base_period="202512",
+        start_period="202601",
+        end_period="202603",
+        label="Q1 2026 (Jan – Mar 2026)",
+        short_label="Q1 '26",
+        ui_label="Q1 2026",
+        aliases=("2026q1", "q1"),
+        driver_key="2026Q1",
+        phrases=("q1 2026",),
+    ),
+    TimePeriodSpec(
+        id="2026q2",
+        base_period="202603",
+        start_period="202604",
+        end_period="202606",
+        label="Q2 2026 (Apr – Jun 2026)",
+        short_label="Q2 '26",
+        ui_label="Q2 2026",
+        aliases=("2026q2", "q2"),
+        driver_key="2026Q2",
+        phrases=("q2 2026",),
+    ),
+)
+
+DEFAULT_WINDOW_ID = "13m"
+
+_PERIOD_BY_ALIAS: dict[str, TimePeriodSpec] = {}
+for _tp in TIME_PERIODS:
+    _PERIOD_BY_ALIAS[_tp.id.lower()] = _tp
+    for _alias in _tp.aliases:
+        _PERIOD_BY_ALIAS[_alias.lower()] = _tp
+
+# Canonical tool enum values (includes 2026q3 alias for backward compatibility)
+WINDOW_TOOL_IDS: tuple[str, ...] = (
+    "1m", "3m", "6m", "12m", "13m", "2025q4", "2026q1", "2026q2", "2026q3",
+)
+
+
+def resolve_window(
+    window: str = DEFAULT_WINDOW_ID,
+    start_period: str | None = None,
+    end_period: str | None = None,
+) -> tuple[str, str, str, str]:
+    """Return (base_emp_period, dyn_start, dyn_end, human_label) for named or custom windows."""
+    if start_period and end_period:
+        sp = start_period.replace("-", "")[:6]
+        ep = end_period.replace("-", "")[:6]
+        if sp < DYNAMICS_START_PERIOD:
+            sp = DYNAMICS_START_PERIOD
+        if ep > DYNAMICS_END_PERIOD:
+            ep = DYNAMICS_END_PERIOD
+        if sp > ep:
+            sp, ep = ep, sp
+        idx = ALL_PERIODS.index(sp) if sp in ALL_PERIODS else 1
+        base = ALL_PERIODS[max(0, idx - 1)]
+        return (base, sp, ep, f"{sp[:4]}-{sp[4:]} to {ep[:4]}-{ep[4:]}")
+
+    w = (window or DEFAULT_WINDOW_ID).lower().strip()
+    spec = _PERIOD_BY_ALIAS.get(w, _PERIOD_BY_ALIAS[DEFAULT_WINDOW_ID])
+    return (spec.base_period, spec.start_period, spec.end_period, spec.label)
+
+
+def driver_quarter_windows() -> dict[str, tuple[str, str, str]]:
+    """Build QUARTER_WINDOWS mapping for Layer 3 driver models directly from TIME_PERIODS."""
+    out: dict[str, tuple[str, str, str]] = {}
+    for tp in TIME_PERIODS:
+        if tp.driver_key:
+            out[tp.driver_key] = (tp.start_period, tp.end_period, tp.label)
+        out.setdefault(tp.id, (tp.start_period, tp.end_period, tp.label))
+    return out
+
+
+def window_period_hints() -> dict[str, str]:
+    """Human-readable period range hints for prompt context."""
+    return {tp.id: f"{tp.start_period}–{tp.end_period} (baseline {tp.base_period})" for tp in TIME_PERIODS}
+
+
+def filter_window_options() -> list[dict[str, Any]]:
+    """UI filter & top-bar time period picker options derived from TIME_PERIODS."""
+    return [
+        {
+            "id": tp.id,
+            "label": tp.ui_label,
+            "short_label": tp.short_label,
+            "full_label": tp.label,
+            "base_period": tp.base_period,
+            "start_period": tp.start_period,
+            "end_period": tp.end_period,
+            "in_topbar": tp.in_topbar_picker,
+        }
+        for tp in TIME_PERIODS
+        if tp.in_filter_panel
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 2. DIMENSIONS / DEMOGRAPHIC CUTS REGISTRY
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DimensionSpec:
+    id: str
+    column: str
+    label: str
+    grain: str  # "monthly" | "snapshot" | "endpoint"
+    in_monthly_cuts_cube: bool = False
+    in_snapshot_cuts_cube: bool = False
+    in_workforce_cut_tool: bool = True
+    events_supported: bool = True
+    pay_analysis_cut: bool = False
+    null_fill: str = "Unspecified"
+    keywords: tuple[str, ...] = ()
+    description: str = ""
+
+
+DIMENSIONS: tuple[DimensionSpec, ...] = (
+    DimensionSpec(
+        id="major_function",
+        column="major_function",
+        label="Major Function",
+        grain="monthly",
+        in_monthly_cuts_cube=False,  # dedicated cube_monthly_org_function
+        in_snapshot_cuts_cube=True,
+        in_workforce_cut_tool=False,
+        pay_analysis_cut=True,
+        description="12 standardized job families mapped from OPM occupational groups and series.",
+    ),
+    DimensionSpec(
+        id="grade_band",
+        column="seniority_tier",
+        label="Seniority / Grade Band",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        pay_analysis_cut=True,
+        keywords=("seniority", "grade"),
+        description="GS/SES seniority tiers from Entry (GS-1–7) through Senior (GS-14/15) and SES.",
+    ),
+    DimensionSpec(
+        id="tenure_band",
+        column="tenure_band",
+        label="Tenure Band",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        pay_analysis_cut=True,
+        keywords=("tenure",),
+        description="Length of federal service grouped into standard tenure brackets.",
+    ),
+    DimensionSpec(
+        id="stem_category",
+        column="stem_occupation_type",
+        label="STEM Occupation Type",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("stem",),
+        description="OPM STEM occupation classification (Science, Technology, Engineering, Math, Health, Other).",
+    ),
+    DimensionSpec(
+        id="ai_exposure_tier",
+        column="ai_exposure_tier",
+        label="AI Exposure Tier",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=False,
+        null_fill="Unmapped",
+        keywords=("ai tier", "exposure tier"),
+        description="Anthropic Economic Index observed AI task exposure grouped into Low, Moderate, and High (>=40%).",
+    ),
+    DimensionSpec(
+        id="supervisor_tier",
+        column="supervisory_tier",
+        label="Supervisory Tier",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("supervisory", "supervisor tier", "manager tier"),
+        description="Individual Contributors, Team Leaders, Managers/Supervisors, and Senior Executives.",
+    ),
+    DimensionSpec(
+        id="education_tier",
+        column="education_level_bracket",
+        label="Education Level",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        pay_analysis_cut=True,
+        keywords=("education", "degree"),
+        description="Highest completed education level bracket.",
+    ),
+    DimensionSpec(
+        id="age_band",
+        column="age_bracket",
+        label="Age Bracket",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("age",),
+        description="OPM 5-year age brackets.",
+    ),
+    DimensionSpec(
+        id="work_schedule",
+        column="work_schedule_group",
+        label="Work Schedule",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("seasonal", "part-time", "schedule"),
+        description="Full-time, part-time, intermittent, and seasonal work schedules.",
+    ),
+    DimensionSpec(
+        id="appointment_type",
+        column="appointment_stability",
+        label="Appointment Stability",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("permanent", "term", "contingent"),
+        description="Permanent vs. Term / Non-Permanent federal appointments.",
+    ),
+    DimensionSpec(
+        id="patco",
+        column="occupational_category",
+        label="Occupational Category (PATCO)",
+        grain="monthly",
+        in_monthly_cuts_cube=True,
+        in_snapshot_cuts_cube=True,
+        keywords=("patco",),
+        description="OPM PATCO classification (Professional, Administrative, Technical, Clerical, Other, Blue Collar).",
+    ),
+    DimensionSpec(
+        id="bargaining_unit",
+        column="bargaining_unit_status",
+        label="Bargaining Unit / Union Status",
+        grain="snapshot",
+        in_monthly_cuts_cube=False,
+        in_snapshot_cuts_cube=True,
+        events_supported=False,
+        keywords=("union", "bargaining"),
+        description="Bargaining unit eligibility and coverage status (employment snapshots only; absent in OPM event feeds).",
+    ),
+    DimensionSpec(
+        id="state",
+        column="duty_state",
+        label="Duty Station State",
+        grain="endpoint",
+        in_monthly_cuts_cube=False,
+        in_snapshot_cuts_cube=False,
+        pay_analysis_cut=True,
+        description="Duty station state abbreviation (OPM withholds many Defense/DHS states as REDACTED).",
+    ),
+    DimensionSpec(
+        id="series",
+        column="occupational_series_code",
+        label="Occupational Series",
+        grain="endpoint",
+        in_monthly_cuts_cube=False,
+        in_snapshot_cuts_cube=False,
+        description="4-digit OPM occupational series code.",
+    ),
+)
+
+CUT_FIELDS: dict[str, str] = {d.id: d.column for d in DIMENSIONS if d.in_workforce_cut_tool}
+DIMENSION_BY_ID: dict[str, DimensionSpec] = {d.id: d for d in DIMENSIONS}
+DIMENSION_BY_COLUMN: dict[str, DimensionSpec] = {d.column: d for d in DIMENSIONS}
+MONTHLY_CUT_DIMENSIONS: tuple[DimensionSpec, ...] = tuple(d for d in DIMENSIONS if d.in_monthly_cuts_cube)
+MONTHLY_CUT_COLUMNS: tuple[str, ...] = tuple(d.column for d in MONTHLY_CUT_DIMENSIONS)
+SNAPSHOT_CUT_DIMENSIONS: tuple[DimensionSpec, ...] = tuple(d for d in DIMENSIONS if d.in_snapshot_cuts_cube)
+SNAPSHOT_CUT_COLUMNS: tuple[str, ...] = tuple(d.column for d in SNAPSHOT_CUT_DIMENSIONS)
+PAY_CUT_COLUMNS: tuple[str, ...] = (
+    "department",
+    "sub_agency",
+    *tuple(d.column for d in DIMENSIONS if d.pay_analysis_cut),
+    "locality_pay_area",
+)
+
+
+# ---------------------------------------------------------------------------
+# 3. WORKFORCE SUB-POPULATION FILTERS (Sidebar & Prompt Guidance)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class WorkforceCutFilter:
+    id: str
+    label: str
+    cut_type: str | None = None
+    atomic_where: str = ""
+    prompt_hint: str = ""
+
+
+WORKFORCE_CUT_FILTERS: tuple[WorkforceCutFilter, ...] = (
+    WorkforceCutFilter(id="", label="All employees"),
+    WorkforceCutFilter(
+        id="stem",
+        label="STEM roles only",
+        cut_type="stem_occupation_type",
+        atomic_where="stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS', 'UNSPECIFIED')",
+        prompt_hint="STEM roles only (on atomic views filter stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'), or use query_workforce_cut dimension='stem_category')",
+    ),
+    WorkforceCutFilter(
+        id="non_stem",
+        label="Non-STEM roles only",
+        cut_type="stem_occupation_type",
+        atomic_where="stem_occupation_type IN ('ALL OTHER OCCUPATIONS', 'UNSPECIFIED')",
+        prompt_hint="Non-STEM roles only (on atomic views filter stem_occupation_type IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED'), or use query_workforce_cut dimension='stem_category')",
+    ),
+    WorkforceCutFilter(
+        id="supervisors",
+        label="Supervisors & Executives",
+        cut_type="supervisory_tier",
+        atomic_where="supervisory_tier IN ('Manager / Supervisor', 'Senior Executive')",
+        prompt_hint="Supervisors & Executives only (on atomic views filter supervisory_tier IN ('Manager / Supervisor','Senior Executive'), or use query_workforce_cut dimension='supervisor_tier')",
+    ),
+    WorkforceCutFilter(
+        id="ics",
+        label="Individual Contributors",
+        cut_type="supervisory_tier",
+        atomic_where="supervisory_tier = 'Individual Contributor'",
+        prompt_hint="Individual Contributors only (on atomic views filter supervisory_tier = 'Individual Contributor', or use query_workforce_cut dimension='supervisor_tier')",
+    ),
+    WorkforceCutFilter(
+        id="senior_band",
+        label="Senior Band (GS-14/15 & SES)",
+        cut_type="seniority_tier",
+        atomic_where="seniority_tier IN ('Senior (GS-14 / GS-15)', 'Executive (SES / Senior Level)')",
+        prompt_hint="Senior Band GS-14/15 & SES only (on atomic views filter seniority_tier IN ('Senior (GS-14 / GS-15)','Executive (SES / Senior Level)'), or use query_workforce_cut dimension='grade_band')",
+    ),
+    WorkforceCutFilter(
+        id="high_ai",
+        label="High AI Exposure roles",
+        cut_type="ai_exposure_tier",
+        atomic_where="ai_exposure_tier = 'High (>=40%)'",
+        prompt_hint="High AI Exposure roles only (on atomic views filter ai_exposure_tier = 'High (>=40%)', or use query_workforce_cut dimension='ai_exposure_tier')",
+    ),
+)
+
+WORKFORCE_CUT_LABELS: dict[str, str] = {f.id: f.label for f in WORKFORCE_CUT_FILTERS if f.id}
+WORKFORCE_CUT_HINTS: dict[str, str] = {f.id: f.prompt_hint for f in WORKFORCE_CUT_FILTERS if f.id}
+
+
+def filter_workforce_cut_options() -> list[dict[str, str]]:
+    return [{"id": f.id, "label": f.label} for f in WORKFORCE_CUT_FILTERS]
+
+
+def registry_catalog_metadata() -> dict[str, Any]:
+    """Expose declarative dimension and time-period metadata for /api/catalog."""
+    return {
+        "dimensions": [
+            {
+                "id": d.id,
+                "column": d.column,
+                "label": d.label,
+                "grain": d.grain,
+                "monthly_attrition_supported": d.in_monthly_cuts_cube,
+                "events_supported": d.events_supported,
+                "description": d.description,
+            }
+            for d in DIMENSIONS
+        ],
+        "time_periods": filter_window_options(),
+    }

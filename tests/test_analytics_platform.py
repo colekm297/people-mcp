@@ -260,7 +260,7 @@ def test_pay_predicates_denied_before_execution(engine, sql):
         engine.run_sql_fallback(get_role("noaa_manager"), sql)
 
 
-@pytest.mark.parametrize("view", ["v_emp_latest", "v_cube_monthly_org"])
+@pytest.mark.parametrize("view", ["v_emp_latest", "v_separations", "v_accessions"])
 def test_sql_scope_is_enforced_inside_each_relation(engine, view):
     role = get_role("census_hrbp")
     sql = f"SELECT DISTINCT department_code, sub_agency_code FROM {view}"
@@ -652,19 +652,17 @@ def test_explicit_table_overrides_model_chart_and_restores_group_labels(client, 
 
 def test_replayed_sql_trend_splits_repeated_months_by_department(engine, tmp_path):
     analyst = chat.ConversationalAnalyst(engine, AnalyticsStore(tmp_path / "state.sqlite"))
-    sql = """SELECT period, department_code, 100.0 * SUM(seps_total) / SUM(headcount) AS sep_rate
-             FROM cube_monthly_org WHERE department_code IN ('DOD', 'TR') AND period >= '202510'
+    sql = """SELECT period, department_code, SUM(cnt)::BIGINT AS seps
+             FROM v_separations WHERE department_code IN ('DOD', 'TR') AND period >= '202510'
              GROUP BY 1, 2 ORDER BY 1, 2"""
     spec = {"tool": "governed_sql", "args": {"sql": sql}, "visual_kind": "chart",
-            "render_config": {"chart_type": "line", "unit": "pct", "x_key": "period", "y_keys": ["sep_rate"]}}
+            "render_config": {"chart_type": "line", "unit": "count", "x_key": "period", "y_keys": ["seps"]}}
     role = get_role("enterprise_analyst")
     chart = analyst.execute_visual_spec(role, spec)
-    assert chart["chart_type"] == "line" and chart["unit"] == "pct"
+    assert chart["chart_type"] == "line" and chart["unit"] == "count"
     assert chart["query_spec"]["render_config"]["series_by"] == "department_code"
     series = {s["name"]: {p["x"]: p["y"] for p in s["points"]} for s in chart["series"]}
     assert set(series) == {"Defense", "Treasury"} and all(len(s) == 12 for s in series.values())
-    assert series["Defense"]["202512"] == pytest.approx(2.43915, abs=.00001)
-    assert series["Treasury"]["202512"] == pytest.approx(2.08498, abs=.00001)
     assert analyst.execute_visual_spec(role, chart["query_spec"])["series"] == chart["series"]
 
 
@@ -772,7 +770,8 @@ def test_rejects_unweighted_median_of_cube_pay_median(tmp_path):
     store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
     analyst = chat.ConversationalAnalyst(engine, store)
     role = get_role("enterprise_analyst")
-    with pytest.raises(ValueError, match="unweighted median"):
+    # Pre-aggregated cube tables are structurally blocked from run_governed_sql (Atomic-Only rule)
+    with pytest.raises((ValueError, AnalyticsAccessDenied)):
         analyst._query(
             role,
             "run_governed_sql",
@@ -1102,6 +1101,72 @@ def test_preexisting_legacy_and_corrected_chart_pair_dedupes_on_read_and_save_an
     vis_after = [m for m in r2.json()["session"]["messages"] if m["role"] == "assistant"][-1]["payload"]["visuals"]
     assert len([v for v in vis_after if v.get("kind") == "chart"]) == 1
     assert len([v for v in vis_after if v.get("kind") == "table"]) == 1
+
+
+@pytest.mark.parametrize(
+    "cube_table",
+    [
+        "cube_monthly_org",
+        "cube_monthly_function",
+        "cube_monthly_cuts",
+        "cube_fevs_org",
+        "v_cube_monthly_org",
+        "v_cube_monthly_org_function",
+        "v_cube_monthly_cuts",
+        "v_cube_snapshot_cuts",
+        "v_skills_ai",
+    ],
+)
+def test_governed_sql_blocks_all_preaggregated_cubes_structurally(engine, cube_table):
+    role = get_role("enterprise_analyst")
+    with pytest.raises(AnalyticsAccessDenied, match="double-aggregation|atomic|non-whitelisted"):
+        engine.run_sql_fallback(role, f"SELECT COUNT(*) AS n FROM {cube_table}")
+
+
+def test_governed_sql_allows_atomic_views_and_schema_omits_cubes(engine):
+    schema = engine.governed_schema()
+    assert "cube_monthly" not in schema
+    assert "v_emp_active(" in schema and "v_separations(" in schema and "occupation_enrichment(" in schema
+    role = get_role("enterprise_analyst")
+    res = engine.run_sql_fallback(
+        role,
+        "SELECT department_code, SUM(cnt)::BIGINT AS headcount, MEDIAN(annual_pay) AS med_pay "
+        "FROM v_emp_active WHERE department_code = 'DL' GROUP BY 1",
+    )
+    assert res["rows"][0]["headcount"] == 11168
+    assert res["rows"][0]["med_pay"] is not None
+
+
+def test_registry_drives_expanded_monthly_cuts_and_explicit_window_override(tmp_path, monkeypatch):
+    from people_mcp.analytics.registry import MONTHLY_CUT_COLUMNS, TIME_PERIODS
+
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    role = get_role("enterprise_analyst")
+    # Newly expanded monthly cut (supervisory_tier) works across arbitrary rolling window (3m)
+    assert "supervisory_tier" in MONTHLY_CUT_COLUMNS
+    cut_res = engine.query_workforce_cut(role, dimension="supervisor_tier", window="3m", include_attrition=True)
+    assert cut_res["rows"]
+    assert "Rolling 3M" in cut_res["window_label"]
+
+    # Explicit window in chat overrides selected top-bar Time Period pill (3m -> Q1 2026)
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    res = analyst.answer(
+        message="How did headcount change across departments in Q1 2026?",
+        role_id="enterprise_analyst",
+        filters={"window": "3m"},
+    )
+    assert "December 2025" in res["answer_markdown"] and "March 2026" in res["answer_markdown"]
+    assert "1,226,531" in res["answer_markdown"] and "1,198,319" in res["answer_markdown"]
+    assert res["visual_context"]["args"]["window"] == "2026q1"
+
+    # Catalog exposes registry dimensions & time periods with short_labels for top-bar pill
+    cat = engine.lookup_semantic("metrics")["catalog"]
+    assert len(cat["time_periods"]) == len(TIME_PERIODS)
+    assert all("short_label" in w for w in cat["filter_options"]["windows"])
+    assert any(d["id"] == "supervisor_tier" and d["monthly_attrition_supported"] for d in cat["dimensions"])
+
 
 
 

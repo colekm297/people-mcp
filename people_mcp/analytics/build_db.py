@@ -34,6 +34,7 @@ import duckdb
 
 from ..config import PROJECT_ROOT
 from ..load import DYNAMICS_MONTHS, EMPLOYMENT_MONTHS
+from .registry import MONTHLY_CUT_DIMENSIONS, SNAPSHOT_CUT_DIMENSIONS
 from .taxonomy import (
     ACCESSION_BUCKET_SQL,
     APPOINTMENT_STABILITY_SQL,
@@ -821,16 +822,11 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
             FROM cur_m
             GROUP BY 1,2,3,4,5,6,7,8
         """)
-        # Extra monthly cut cube: seniority_tier, tenure_band, stem_occupation_type, ai_exposure_tier
-        for ctype, ccol in [
-            ("seniority_tier", "seniority_tier"),
-            ("tenure_band", "tenure_band"),
-            ("stem_occupation_type", "stem_occupation_type"),
-            ("ai_exposure_tier", "ai_exposure_tier"),
-        ]:
+        # Config-driven monthly cut cube populated from registry.MONTHLY_CUT_DIMENSIONS
+        for dim in MONTHLY_CUT_DIMENSIONS:
             con.execute(f"""
                 INSERT INTO emp_monthly_cut
-                SELECT period, department_code, agency_code, sub_agency_code, '{ctype}', COALESCE({ccol}, 'Unspecified'),
+                SELECT period, department_code, agency_code, sub_agency_code, '{dim.column}', COALESCE({dim.column}, '{dim.null_fill}'),
                        SUM(cnt)::BIGINT, SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT,
                        SUM(COALESCE(annual_pay, 0)::DOUBLE * cnt)
                 FROM cur_m
@@ -1017,46 +1013,30 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
         LEFT JOIN sep_mf s USING (period, department_code, agency_code, sub_agency_code, major_function)
     """)
 
-    # Monthly multi-cut cube (lossless union of keys across emp, acc, sep!)
-    con.execute("""
-        CREATE TABLE cube_monthly_cuts AS
-        WITH sep_c AS (
-            SELECT period, department_code, agency_code, sub_agency_code, 'seniority_tier' AS cut_type, COALESCE(seniority_tier, 'Unspecified') AS cut_value,
+    # Monthly multi-cut cube (config-driven from registry.MONTHLY_CUT_DIMENSIONS; lossless union of keys)
+    sep_cut_branches = "\n            UNION ALL\n".join(
+        f"""            SELECT period, department_code, agency_code, sub_agency_code, '{dim.column}' AS cut_type,
+                   COALESCE({dim.column}, '{dim.null_fill}') AS cut_value,
                    SUM(cnt)::BIGINT AS seps_total,
                    SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT AS seps_core_vol_quit,
                    SUM(CASE WHEN separation_bucket = 'Deferred Resignation (DRP)' THEN cnt ELSE 0 END)::BIGINT AS seps_drp
-            FROM separations GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'tenure_band', COALESCE(tenure_band, 'Unspecified'),
-                   SUM(cnt)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Deferred Resignation (DRP)' THEN cnt ELSE 0 END)::BIGINT
-            FROM separations GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'stem_occupation_type', COALESCE(stem_occupation_type, 'Unspecified'),
-                   SUM(cnt)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Deferred Resignation (DRP)' THEN cnt ELSE 0 END)::BIGINT
-            FROM separations GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'ai_exposure_tier', COALESCE(ai_exposure_tier, 'Unmapped'),
-                   SUM(cnt)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT,
-                   SUM(CASE WHEN separation_bucket = 'Deferred Resignation (DRP)' THEN cnt ELSE 0 END)::BIGINT
-            FROM separations GROUP BY 1,2,3,4,5,6
+            FROM separations GROUP BY 1,2,3,4,5,6"""
+        for dim in MONTHLY_CUT_DIMENSIONS
+    )
+    acc_cut_branches = "\n            UNION ALL\n".join(
+        f"""            SELECT period, department_code, agency_code, sub_agency_code, '{dim.column}' AS cut_type,
+                   COALESCE({dim.column}, '{dim.null_fill}') AS cut_value,
+                   SUM(cnt)::BIGINT AS hires_total
+            FROM accessions GROUP BY 1,2,3,4,5,6"""
+        for dim in MONTHLY_CUT_DIMENSIONS
+    )
+    con.execute(f"""
+        CREATE TABLE cube_monthly_cuts AS
+        WITH sep_c AS (
+{sep_cut_branches}
         ),
         acc_c AS (
-            SELECT period, department_code, agency_code, sub_agency_code, 'seniority_tier' AS cut_type, COALESCE(seniority_tier, 'Unspecified') AS cut_value, SUM(cnt)::BIGINT AS hires_total
-            FROM accessions GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'tenure_band', COALESCE(tenure_band, 'Unspecified'), SUM(cnt)::BIGINT
-            FROM accessions GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'stem_occupation_type', COALESCE(stem_occupation_type, 'Unspecified'), SUM(cnt)::BIGINT
-            FROM accessions GROUP BY 1,2,3,4,5,6
-            UNION ALL
-            SELECT period, department_code, agency_code, sub_agency_code, 'ai_exposure_tier', COALESCE(ai_exposure_tier, 'Unmapped'), SUM(cnt)::BIGINT
-            FROM accessions GROUP BY 1,2,3,4,5,6
+{acc_cut_branches}
         ),
         keys AS (
             SELECT DISTINCT period, department_code, agency_code, sub_agency_code, cut_type, cut_value
@@ -1083,13 +1063,13 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
         LEFT JOIN sep_c s USING (period, department_code, agency_code, sub_agency_code, cut_type, cut_value)
     """)
 
-    con.execute("""
+    snap_dim_cols = [d.column for d in SNAPSHOT_CUT_DIMENSIONS]
+    snap_group_cols = ["period", "department_code", "department", "agency_code", "agency", "sub_agency_code", "sub_agency", *snap_dim_cols]
+    snap_group_idxs = ",".join(str(i) for i in range(1, len(snap_group_cols) + 1))
+    con.execute(f"""
         CREATE TABLE cube_snapshot_cuts AS
         SELECT
-            period, department_code, department, agency_code, agency, sub_agency_code, sub_agency,
-            major_function, occupational_category, stem_occupation_type, education_level_bracket,
-            seniority_tier, supervisory_tier, tenure_band, age_bracket,
-            work_schedule_group, appointment_stability, bargaining_unit_status,
+            {", ".join(snap_group_cols)},
             SUM(cnt)::BIGINT AS headcount,
             SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS pay_reported_hc,
             SUM(COALESCE(annual_pay, 0)::DOUBLE * cnt) AS pay_sum,
@@ -1101,7 +1081,7 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
             SUM(COALESCE(job_zone, 0) * cnt) AS job_zone_sum,
             SUM(CASE WHEN job_zone IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS job_zone_n
         FROM (SELECT * FROM employment_latest UNION ALL SELECT * FROM employment_start) u
-        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18
+        GROUP BY {snap_group_idxs}
     """)
 
     con.execute("""

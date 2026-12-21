@@ -28,6 +28,7 @@ from typing import Any
 import duckdb
 import numpy as np
 
+from .registry import driver_quarter_windows
 from .semantic import get_playbook_for_driver
 from .taxonomy import MAJOR_FUNCTIONS
 
@@ -99,13 +100,7 @@ EXTRA_CURVE_SPECS: list[tuple[str, str, str]] = [
     ("avg_augmentation_pct", "AI Task Augmentation Share (Anthropic Index)", "Skills & AI"),
 ]
 
-QUARTER_WINDOWS: dict[str, tuple[str, str, str]] = {
-    "full_window": ("202509", "202609", "Full 13-Month Window (Sep 2025 – Sep 2026)"),
-    "2025Q4": ("202510", "202512", "Q4 2025 (Oct – Dec 2025)"),
-    "2026Q1": ("202601", "202603", "Q1 2026 (Jan – Mar 2026)"),
-    "2026Q2": ("202604", "202606", "Q2 2026 (Apr – Jun 2026)"),
-    "2026Q3": ("202607", "202609", "Q3 2026 (Jul – Sep 2026)"),
-}
+QUARTER_WINDOWS: dict[str, tuple[str, str, str]] = driver_quarter_windows()
 
 _FEVS_BASE_COLUMNS = (
     "fevs_match_level", "fevs_respondents", "eei_overall", "eei_leaders_lead", "eei_supervisors",

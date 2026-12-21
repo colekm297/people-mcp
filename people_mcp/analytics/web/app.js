@@ -31,6 +31,9 @@ const els = {
   roleSelect: $("role-select"),
   roleFull: $("role-full"),
   roleShort: $("role-short"),
+  windowPick: $("window-pick"),
+  windowSelect: $("window-select"),
+  windowShort: $("window-short"),
   scopeNote: $("scope-note"),
   emptyState: $("empty-state"),
   messages: $("messages"),
@@ -1209,9 +1212,20 @@ function option(value, label) {
   return o;
 }
 
+function catalogWindows() {
+  const opts = (state.catalog && state.catalog.filter_options) || {};
+  return opts.windows || [{ id: "13m", label: "Sep 2025 to Sep 2026", short_label: "13M" }];
+}
+
+function windowShortLabel(winId) {
+  const found = catalogWindows().find((w) => w.id === winId);
+  if (found && found.short_label) return found.short_label;
+  return String(winId || "13M").toUpperCase();
+}
+
 function fillFilterSelects() {
   const opts = (state.catalog && state.catalog.filter_options) || {};
-  const windows = opts.windows || [{ id: "13m", label: "Full 13 months" }];
+  const windows = catalogWindows();
   const cuts = opts.workforce_cuts || [{ id: "", label: "All employees" }];
   const functions = (state.catalog && state.catalog.functions) || [];
 
@@ -1221,6 +1235,9 @@ function fillFilterSelects() {
     return m ? m[1].replace(/\s*[–—-]\s*/, " to ") : w.label;
   };
   els.fWindow.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
+  if (els.windowSelect) {
+    els.windowSelect.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
+  }
   els.fFunction.replaceChildren(option("", `All ${functions.length || ""} functions`.replace("  ", " ")), ...functions.map((f) => option(f, f)));
   els.fCut.replaceChildren(...cuts.map((c) => option(c.id, c.label)));
   paintDepartmentSelect();
@@ -1275,6 +1292,12 @@ function paintFilters() {
     if (!sel.disabled) sel.value = state.filters[key];
     sel.classList.toggle("is-set", !sel.disabled && filterIsSet(key));
   });
+  if (els.windowSelect && els.windowShort && els.windowPick) {
+    els.windowSelect.value = state.filters.window;
+    els.windowShort.textContent = windowShortLabel(state.filters.window);
+    els.windowPick.classList.toggle("is-set", filterIsSet("window"));
+    placeSeg();
+  }
   const keys = activeFilterKeys();
   els.filterDot.hidden = keys.length === 0;
   els.filterReset.hidden = keys.length === 0;
@@ -1679,6 +1702,13 @@ async function boot() {
     state.filters = { ...DEFAULT_FILTERS };
     paintFilters();
   });
+
+  if (els.windowSelect) {
+    els.windowSelect.addEventListener("change", () => {
+      state.filters.window = els.windowSelect.value;
+      paintFilters();
+    });
+  }
 
   els.roleSelect.addEventListener("change", () => {
     state.roleId = els.roleSelect.value;

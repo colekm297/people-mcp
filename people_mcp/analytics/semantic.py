@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .registry import filter_window_options, filter_workforce_cut_options, registry_catalog_metadata
 from .taxonomy import MAJOR_FUNCTIONS
 
 DEPARTMENTS_META: dict[str, dict[str, Any]] = {
@@ -723,25 +724,8 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
 ]
 
 FILTER_OPTIONS: dict[str, Any] = {
-    "windows": [
-        {"id": "13m", "label": "Full 13 months (Sep 2025 - Sep 2026)"},
-        {"id": "12m", "label": "Last 12 months (YoY)"},
-        {"id": "6m", "label": "Last 6 months"},
-        {"id": "3m", "label": "Last quarter (3M)"},
-        {"id": "1m", "label": "Last month (Sep 2026)"},
-        {"id": "2025q4", "label": "Q4 2025"},
-        {"id": "2026q1", "label": "Q1 2026"},
-        {"id": "2026q2", "label": "Q2 2026"},
-    ],
-    "workforce_cuts": [
-        {"id": "", "label": "All employees"},
-        {"id": "stem", "label": "STEM roles only"},
-        {"id": "non_stem", "label": "Non-STEM roles only"},
-        {"id": "supervisors", "label": "Supervisors & Executives"},
-        {"id": "ics", "label": "Individual Contributors"},
-        {"id": "senior_band", "label": "Senior Band (GS-14/15 & SES)"},
-        {"id": "high_ai", "label": "High AI Exposure roles"},
-    ],
+    "windows": filter_window_options(),
+    "workforce_cuts": filter_workforce_cut_options(),
 }
 
 
@@ -877,4 +861,5 @@ def get_catalog_payload() -> dict[str, Any]:
         "suggested_prompts": SUGGESTED_PROMPTS,
         "prompt_library": PROMPT_LIBRARY,
         "filter_options": FILTER_OPTIONS,
+        **registry_catalog_metadata(),
     }

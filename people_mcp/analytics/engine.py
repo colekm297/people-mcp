@@ -26,6 +26,13 @@ from .governance import (
     get_audit_log,
     scope_sql_where,
 )
+from .registry import (
+    ALL_PERIODS,
+    CUT_FIELDS,
+    MONTHLY_CUT_COLUMNS,
+    SNAPSHOT_CUT_COLUMNS,
+    resolve_window,
+)
 from .semantic import (
     DEPARTMENTS_META,
     get_catalog_payload,
@@ -38,62 +45,9 @@ DEFAULT_ANALYTICS_DB = Path(
     os.environ.get("PEOPLE_ANALYTICS_DB", PROJECT_ROOT / "data" / "analytics.duckdb")
 )
 
-ALL_PERIODS = [
-    "202508", "202509", "202510", "202511", "202512", "202601", "202602",
-    "202603", "202604", "202605", "202606", "202607", "202608", "202609",
-]
-
-
-def resolve_window(
-    window: str = "13m",
-    start_period: str | None = None,
-    end_period: str | None = None,
-) -> tuple[str, str, str, str]:
-    """Return (base_emp_period, dyn_start, dyn_end, human_label) for arbitrary windows."""
-    if start_period and end_period:
-        sp = start_period.replace("-", "")[:6]
-        ep = end_period.replace("-", "")[:6]
-        if sp < "202509":
-            sp = "202509"
-        if ep > "202609":
-            ep = "202609"
-        if sp > ep:
-            sp, ep = ep, sp
-        idx = ALL_PERIODS.index(sp) if sp in ALL_PERIODS else 1
-        base = ALL_PERIODS[max(0, idx - 1)]
-        return (base, sp, ep, f"{sp[:4]}-{sp[4:]} to {ep[:4]}-{ep[4:]}")
-
-    w = (window or "13m").lower().strip()
-    if w in ("1m", "mom", "latest", "latest_month"):
-        return ("202608", "202609", "202609", "Sep 2026 (MoM)")
-    if w in ("3m", "rolling_3m", "q3", "2026q3"):
-        return ("202606", "202607", "202609", "Rolling 3M (Jul – Sep 2026)")
-    if w in ("6m", "rolling_6m"):
-        return ("202603", "202604", "202609", "Rolling 6M (Apr – Sep 2026)")
-    if w in ("12m", "rolling_12m", "yoy"):
-        return ("202509", "202510", "202609", "Rolling 12M / YoY (Oct 2025 – Sep 2026)")
-    if w in ("2025q4", "q4"):
-        return ("202509", "202510", "202512", "Q4 2025 (Oct – Dec 2025)")
-    if w in ("2026q1", "q1"):
-        return ("202512", "202601", "202603", "Q1 2026 (Jan – Mar 2026)")
-    if w in ("2026q2", "q2"):
-        return ("202603", "202604", "202606", "Q2 2026 (Apr – Jun 2026)")
-    return ("202508", "202509", "202609", "Full 13M Window (Sep 2025 – Sep 2026)")
-
-
-# The driver routines accept named (start, end, label) windows. Register the
-# rolling windows once, outside request processing.
+# Register rolling windows in QUARTER_WINDOWS (canonical quarters already loaded from registry).
 for _window in ("1m", "3m", "6m", "12m", "13m"):
     QUARTER_WINDOWS.setdefault(_window, resolve_window(_window)[1:])
-
-CUT_FIELDS = {
-    "stem_category": "stem_occupation_type", "education_tier": "education_level_bracket",
-    "supervisor_tier": "supervisory_tier", "tenure_band": "tenure_band",
-    "age_band": "age_bracket", "grade_band": "seniority_tier", "patco": "occupational_category",
-    "work_schedule": "work_schedule_group", "appointment_type": "appointment_stability",
-    "bargaining_unit": "bargaining_unit_status", "ai_exposure_tier": "ai_exposure_tier",
-    "state": "duty_state", "series": "occupational_series_code",
-}
 
 
 class PeopleAnalyticsEngine:
@@ -806,13 +760,8 @@ class PeopleAnalyticsEngine:
         sub_agency_codes: list[str] | None = None,
         limit: int = 20,
     ) -> dict[str, Any]:
-        """Slice latest workforce across any non-sensitive cut (tenure, age, education, STEM, stability, etc.)."""
-        allowed_dims = {
-            "major_function", "occupational_category", "stem_occupation_type",
-            "education_level_bracket", "seniority_tier", "supervisory_tier",
-            "tenure_band", "age_bracket", "work_schedule_group",
-            "appointment_stability", "bargaining_unit_status",
-        }
+        """Slice latest workforce across any non-sensitive cut declared in registry.SNAPSHOT_CUT_COLUMNS."""
+        allowed_dims = set(SNAPSHOT_CUT_COLUMNS)
         if dimension not in allowed_dims:
             dimension = "seniority_tier"
 
@@ -936,9 +885,17 @@ class PeopleAnalyticsEngine:
     # ------------------------------------------------------------------
 
     def governed_schema(self) -> str:
-        names = ("v_emp_active", "v_emp_start", "v_separations", "v_accessions",
-                 "cube_monthly_org", "cube_monthly_function", "cube_monthly_cuts",
-                 "cube_fevs_org", "dim_occupation")
+        # Strictly atomic employee/event/entity views — pre-aggregated cubes are excluded from run_governed_sql
+        names = (
+            "v_emp_active",
+            "v_emp_start",
+            "v_separations",
+            "v_accessions",
+            "v_fevs_subagency",
+            "v_fevs_history",
+            "v_ai_tasks",
+            "occupation_enrichment",
+        )
         descriptions = []
         with self._connect() as con:
             for name in names:
@@ -1174,8 +1131,8 @@ class PeopleAnalyticsEngine:
         department_codes: list[str] | None = None,
         sub_agency_codes: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Arbitrary time-window attrition, DRP, and hiring rates across seniority, tenure, STEM, or AI tier."""
-        if cut_type not in ("seniority_tier", "tenure_band", "stem_occupation_type", "ai_exposure_tier"):
+        """Arbitrary time-window attrition, DRP, and hiring rates across any registry monthly cut dimension."""
+        if cut_type not in MONTHLY_CUT_COLUMNS:
             cut_type = "seniority_tier"
         base_p, dyn_s, dyn_e, w_label = resolve_window(window, start_period, end_period)
         where_sql, params, depts = self.resolve_org_filters(
@@ -1387,9 +1344,7 @@ class PeopleAnalyticsEngine:
     ) -> dict[str, Any]:
         field = CUT_FIELDS[dimension]
         org = dict(department_codes=department_codes, sub_agency_codes=sub_agency_codes)
-        if field in ("tenure_band", "seniority_tier", "stem_occupation_type", "ai_exposure_tier") and (
-            include_attrition or field == "ai_exposure_tier"
-        ):
+        if field in MONTHLY_CUT_COLUMNS and (include_attrition or field == "ai_exposure_tier"):
             return self.query_monthly_cut_attrition(role, cut_type=field, window=window, **org)
         if not include_attrition and dimension not in ("state", "series"):
             return self.query_snapshot_cut(role, dimension=field, limit=limit, **org)

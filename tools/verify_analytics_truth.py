@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -10,7 +11,10 @@ from statistics import mean
 
 import duckdb
 
-DATA = Path(__file__).resolve().parents[1] / "data"
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+DATA = ROOT / "data"
 RAW = DATA / "raw"
 EXT = RAW / "external"
 DEPTS = ("AG", "CM", "DL", "DOD", "HE", "HS", "TR")
@@ -81,7 +85,8 @@ def workforce(db, errors):
     layers = {"facts": facts}
     for table in ("cube_monthly_org", "cube_monthly_org_function"):
         layers[table] = cube.format(source=table, cut="")
-    for cut in ("seniority_tier", "tenure_band", "stem_occupation_type", "ai_exposure_tier"):
+    from people_mcp.analytics.registry import MONTHLY_CUT_COLUMNS
+    for cut in MONTHLY_CUT_COLUMNS:
         layers[f"cube_monthly_cuts.{cut}"] = cube.format(
             source="cube_monthly_cuts", cut=f"AND cut_type='{cut}'"
         )
@@ -178,7 +183,8 @@ def audit(db, errors):
 
 def main():
     errors = []
-    with duckdb.connect(str(DATA / "analytics.duckdb"), read_only=True) as db:
+    db_path = Path(os.environ.get("PEOPLE_ANALYTICS_DB", str(DATA / "analytics.duckdb")))
+    with duckdb.connect(str(db_path), read_only=True) as db:
         for check in (workforce, surveys, audit):
             try:
                 check(db, errors)
