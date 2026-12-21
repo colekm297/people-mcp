@@ -1,0 +1,23 @@
+# Exclude everything except the production app package and built analytics warehouse
+.git/
+.github/
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.*
+audit/
+out/
+logs/
+tests/
+tools/
+data/raw/
+data/people.duckdb
+data/people.duckdb.wal
+data/synthetic.duckdb
+data/analytics.duckdb.wal
+*.sqlite
+*.sqlite-*
+*.log

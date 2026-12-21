@@ -97,7 +97,8 @@ class AnalyticsStore:
                     title TEXT NOT NULL,
                     visual_json TEXT NOT NULL,
                     provenance_json TEXT NOT NULL,
-                    position INTEGER NOT NULL DEFAULT 0
+                    position INTEGER NOT NULL DEFAULT 0,
+                    visitor_id TEXT NOT NULL DEFAULT 'default'
                 );
 
                 CREATE TABLE IF NOT EXISTS api_usage (
@@ -116,7 +117,8 @@ class AnalyticsStore:
                     id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    role_id TEXT NOT NULL
+                    role_id TEXT NOT NULL,
+                    visitor_id TEXT NOT NULL DEFAULT 'default'
                 );
 
                 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -129,6 +131,14 @@ class AnalyticsStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id);
             """)
+            for tbl in ("pins", "chat_sessions"):
+                cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "visitor_id" not in cols:
+                    con.execute(f"ALTER TABLE {tbl} ADD COLUMN visitor_id TEXT NOT NULL DEFAULT 'default'")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_pins_visitor ON pins(visitor_id, position)")
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chat_sessions_visitor ON chat_sessions(visitor_id, role_id, updated_at)"
+            )
 
     # --- Pinned Dashboard Visuals (Strictly Charts & Tables ONLY) ---
 
@@ -139,6 +149,7 @@ class AnalyticsStore:
         role_id: str,
         question: str = "",
         provenance: dict[str, Any] | None = None,
+        visitor_id: str = "default",
     ) -> dict[str, Any]:
         kind = visual.get("kind")
         if kind not in ("chart", "table"):
@@ -146,13 +157,17 @@ class AnalyticsStore:
         pin_id = f"pin_{uuid.uuid4().hex[:10]}"
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         title = str(visual.get("title") or "Untitled Visual").strip()
+        vid = visitor_id or "default"
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            max_pos = con.execute("SELECT COALESCE(MAX(position), -1) FROM pins").fetchone()[0]
+            max_pos = con.execute(
+                "SELECT COALESCE(MAX(position), -1) FROM pins WHERE visitor_id = ?",
+                (vid,),
+            ).fetchone()[0]
             con.execute(
                 """
-                INSERT INTO pins (id, created_at, pinned_role_id, question, visual_kind, title, visual_json, provenance_json, position)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO pins (id, created_at, pinned_role_id, question, visual_kind, title, visual_json, provenance_json, position, visitor_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pin_id,
@@ -164,34 +179,49 @@ class AnalyticsStore:
                     json.dumps(visual),
                     json.dumps(provenance or {}),
                     int(max_pos) + 1,
+                    vid,
                 ),
             )
-        return self.get_pin(pin_id)  # type: ignore[return-value]
+        return self.get_pin(pin_id, visitor_id=vid)  # type: ignore[return-value]
 
-    def get_pin(self, pin_id: str) -> dict[str, Any] | None:
+    def get_pin(self, pin_id: str, *, visitor_id: str = "default") -> dict[str, Any] | None:
+        vid = visitor_id or "default"
         with self._connect() as con:
-            row = con.execute("SELECT * FROM pins WHERE id = ?", (pin_id,)).fetchone()
+            row = con.execute(
+                "SELECT * FROM pins WHERE id = ? AND visitor_id = ?",
+                (pin_id, vid),
+            ).fetchone()
             return self._row_to_pin(row) if row else None
 
-    def list_pins(self) -> list[dict[str, Any]]:
+    def list_pins(self, *, visitor_id: str = "default") -> list[dict[str, Any]]:
+        vid = visitor_id or "default"
         with self._connect() as con:
-            rows = con.execute("SELECT * FROM pins ORDER BY position ASC, created_at DESC, id ASC").fetchall()
+            rows = con.execute(
+                "SELECT * FROM pins WHERE visitor_id = ? ORDER BY position ASC, created_at DESC, id ASC",
+                (vid,),
+            ).fetchall()
             return [self._row_to_pin(r) for r in rows]
 
-    def delete_pin(self, pin_id: str) -> bool:
+    def delete_pin(self, pin_id: str, *, visitor_id: str = "default") -> bool:
+        vid = visitor_id or "default"
         with self._connect() as con:
-            cur = con.execute("DELETE FROM pins WHERE id = ?", (pin_id,))
+            cur = con.execute("DELETE FROM pins WHERE id = ? AND visitor_id = ?", (pin_id, vid))
             return cur.rowcount > 0
 
-    def reorder_pins(self, pin_ids: list[str]) -> None:
+    def reorder_pins(self, pin_ids: list[str], *, visitor_id: str = "default") -> None:
+        vid = visitor_id or "default"
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
             existing = [r["id"] for r in con.execute(
-                "SELECT id FROM pins ORDER BY position ASC, created_at DESC, id ASC"
+                "SELECT id FROM pins WHERE visitor_id = ? ORDER BY position ASC, created_at DESC, id ASC",
+                (vid,),
             )]
             known = set(existing)
             ordered = dict.fromkeys(pid for pid in [*pin_ids, *existing] if pid in known)
-            con.executemany("UPDATE pins SET position = ? WHERE id = ?", enumerate(ordered))
+            con.executemany(
+                "UPDATE pins SET position = ? WHERE id = ? AND visitor_id = ?",
+                ((pos, pid, vid) for pos, pid in enumerate(ordered)),
+            )
 
     @staticmethod
     def _row_to_pin(row: sqlite3.Row) -> dict[str, Any]:
@@ -273,6 +303,12 @@ class AnalyticsStore:
 
     # --- Chat Sessions ---
 
+    def session_belongs_to_other(self, session_id: str, *, visitor_id: str = "default") -> bool:
+        vid = visitor_id or "default"
+        with self._connect() as con:
+            row = con.execute("SELECT visitor_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            return bool(row and row["visitor_id"] != vid)
+
     def save_turn(
         self,
         *,
@@ -280,16 +316,21 @@ class AnalyticsStore:
         role_id: str,
         user_message: str,
         assistant_payload: dict[str, Any],
+        visitor_id: str = "default",
     ) -> int:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        vid = visitor_id or "default"
         with self._connect() as con:
+            existing = con.execute("SELECT visitor_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            if existing and existing["visitor_id"] != vid:
+                raise PermissionError("Session belongs to another visitor.")
             con.execute(
                 """
-                INSERT INTO chat_sessions (id, created_at, updated_at, role_id)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO chat_sessions (id, created_at, updated_at, role_id, visitor_id)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, role_id = excluded.role_id
                 """,
-                (session_id, now, now, role_id),
+                (session_id, now, now, role_id, vid),
             )
             con.execute(
                 "INSERT INTO chat_messages (session_id, created_at, role, content, payload_json) VALUES (?, ?, ?, ?, ?)",
@@ -320,11 +361,19 @@ class AnalyticsStore:
         session_id: str,
         message_id: int | None,
         visual: dict[str, Any],
+        visitor_id: str = "default",
     ) -> bool:
         """Persist an on-demand 'Visualize this' chart directly into the saved conversation turn."""
         if not session_id:
             return False
+        vid = visitor_id or "default"
         with self._connect() as con:
+            owned = con.execute(
+                "SELECT 1 FROM chat_sessions WHERE id = ? AND visitor_id = ?",
+                (session_id, vid),
+            ).fetchone()
+            if not owned:
+                return False
             if message_id:
                 row = con.execute(
                     "SELECT id, payload_json FROM chat_messages WHERE id = ? AND session_id = ? AND role = 'assistant'",
@@ -374,12 +423,19 @@ class AnalyticsStore:
             )
             return True
 
-    def list_sessions(self, *, role_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    def list_sessions(
+        self,
+        *,
+        role_id: str | None = None,
+        limit: int = 30,
+        visitor_id: str = "default",
+    ) -> list[dict[str, Any]]:
+        vid = visitor_id or "default"
         with self._connect() as con:
-            params: list[Any] = []
-            where = ""
+            params: list[Any] = [vid]
+            where = "WHERE s.visitor_id = ?"
             if role_id:
-                where = "WHERE s.role_id = ?"
+                where += " AND s.role_id = ?"
                 params.append(role_id)
             params.append(int(limit))
             rows = con.execute(
@@ -416,9 +472,19 @@ class AnalyticsStore:
             })
         return out
 
-    def get_session(self, session_id: str, *, role_id: str | None = None) -> dict[str, Any] | None:
+    def get_session(
+        self,
+        session_id: str,
+        *,
+        role_id: str | None = None,
+        visitor_id: str = "default",
+    ) -> dict[str, Any] | None:
+        vid = visitor_id or "default"
         with self._connect() as con:
-            sess = con.execute("SELECT * FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            sess = con.execute(
+                "SELECT * FROM chat_sessions WHERE id = ? AND visitor_id = ?",
+                (session_id, vid),
+            ).fetchone()
             if not sess:
                 return None
             if role_id and sess["role_id"] != role_id:
@@ -450,8 +516,15 @@ class AnalyticsStore:
             "messages": messages,
         }
 
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, *, visitor_id: str = "default") -> bool:
+        vid = visitor_id or "default"
         with self._connect() as con:
+            owned = con.execute(
+                "SELECT 1 FROM chat_sessions WHERE id = ? AND visitor_id = ?",
+                (session_id, vid),
+            ).fetchone()
+            if not owned:
+                return False
             con.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
-            cur = con.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+            cur = con.execute("DELETE FROM chat_sessions WHERE id = ? AND visitor_id = ?", (session_id, vid))
             return cur.rowcount > 0

@@ -1613,6 +1613,86 @@ def test_local_prompt_library_single_visual_and_routing(tmp_path):
         analyst._query(ent, "query_workforce_summary", {"sort_by": "bogus_metric"})
 
 
+def test_public_mode_visitor_isolation_and_proxy_rate_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In public Cloud Run mode, each browser visitor gets isolated sessions & pins, and X-Forwarded-For enforces limits."""
+    monkeypatch.setenv("PEOPLE_ANALYTICS_PUBLIC_MODE", "1")
+    monkeypatch.setenv("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "2")
+    monkeypatch.setenv("PEOPLE_ANALYTICS_RATE_LIMIT_PER_HOUR", "3")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    app = create_app(
+        db_path=DEFAULT_ANALYTICS_DB,
+        state_db_path=tmp_path / "public_state.sqlite",
+        audit_path=tmp_path / "public_audit.jsonl",
+    )
+    visitor_a = TestClient(app)
+    visitor_b = TestClient(app)
+
+    # Visitor A opens the app, gets an HttpOnly fb_vid cookie, chats, and pins a chart
+    r_home = visitor_a.get("/", headers={"X-Forwarded-Proto": "https"})
+    assert r_home.status_code == 200
+    assert "fb_vid=" in r_home.headers.get("set-cookie", "")
+    assert "HttpOnly" in r_home.headers.get("set-cookie", "")
+
+    r_chat_a = visitor_a.post(
+        "/api/chat",
+        json={"message": "How did headcount change across departments?", "role_id": "enterprise_analyst"},
+        headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+    )
+    assert r_chat_a.status_code == 200
+    chat_a = r_chat_a.json()
+    sid_a = chat_a["session_id"]
+    vis_a = chat_a["visuals"][0]
+
+    r_pin_a = visitor_a.post(
+        "/api/pins",
+        json={"visual": vis_a, "role_id": "enterprise_analyst", "question": "Headcount change"},
+    )
+    assert r_pin_a.status_code == 201
+    pin_id_a = r_pin_a.json()["pin"]["id"]
+
+    # Visitor B sees ZERO sessions and ZERO pins, cannot fetch or delete Visitor A's data
+    assert visitor_b.get("/api/sessions?role_id=enterprise_analyst").json()["sessions"] == []
+    assert visitor_b.get(f"/api/sessions/{sid_a}?role_id=enterprise_analyst").status_code == 404
+    assert visitor_b.delete(f"/api/sessions/{sid_a}").status_code == 404
+    assert visitor_b.get("/api/pins?role_id=enterprise_analyst").json()["pins"] == []
+    assert visitor_b.delete(f"/api/pins/{pin_id_a}").status_code == 404
+
+    # Visitor B attempting to chat with Visitor A's session_id gets a fresh isolated session instead of hijacking A's
+    r_chat_b = visitor_b.post(
+        "/api/chat",
+        json={"message": "How many federal employees are there?", "role_id": "enterprise_analyst", "session_id": sid_a},
+        headers={"X-Forwarded-For": "198.51.100.22"},
+    )
+    assert r_chat_b.status_code == 200
+    assert r_chat_b.json()["session_id"] != sid_a
+    # Visitor A's session still has only its original 1 turn (2 messages)
+    sess_a = visitor_a.get(f"/api/sessions/{sid_a}?role_id=enterprise_analyst").json()["session"]
+    assert len(sess_a["messages"]) == 2
+
+    # Rate limit via X-Forwarded-For: Visitor A (203.0.113.10) already used 1/2 per minute; 2nd succeeds, 3rd gets 429
+    r_a2 = visitor_a.post(
+        "/api/chat",
+        json={"message": "How many departments are covered?", "role_id": "enterprise_analyst"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert r_a2.status_code == 200
+    r_a3 = visitor_a.post(
+        "/api/chat",
+        json={"message": "How many departments are covered?", "role_id": "enterprise_analyst"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert r_a3.status_code == 429
+    # Meanwhile a different client IP is NOT blocked by Visitor A's rate limit
+    r_other = visitor_b.post(
+        "/api/chat",
+        json={"message": "How many departments are covered?", "role_id": "enterprise_analyst"},
+        headers={"X-Forwarded-For": "198.51.100.99"},
+    )
+    assert r_other.status_code == 200
+
+
+
 
 
 

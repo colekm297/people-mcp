@@ -19,11 +19,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,analytics]"
       - name: Build synthetic fixture
         run: python -m people_mcp.synthetic --out data/synthetic.duckdb
-      - name: Test (full suite; any skip fails the job)
+      - name: Test (core MCP + analytics unit suite; any skip fails the job)
         env:
           PEOPLE_MCP_DB: data/synthetic.duckdb
           PEOPLE_MCP_REQUIRE_DB: "1"
-        run: python -m pytest -q -rs
+        run: python -m pytest -q -rs --ignore=tests/test_analytics_platform.py

@@ -1,7 +1,7 @@
 [project]
 name = "people-mcp"
 version = "0.1.0"
-description = "Read-only, access-controlled MCP server over real OPM federal workforce data"
+description = "The Federal Brief: conversational people analytics & governed MCP server over real US OPM federal workforce data"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

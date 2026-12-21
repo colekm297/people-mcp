@@ -1672,12 +1672,17 @@ class ConversationalAnalyst:
         session_id: str | None = None,
         history: list[dict[str, str]] | None = None,
         filters: dict[str, Any] | None = None,
+        visitor_id: str = "default",
     ) -> dict[str, Any]:
         started = time.monotonic()
         role = get_role(role_id)
+        vid = visitor_id or "default"
+        if session_id and self.store.session_belongs_to_other(session_id, visitor_id=vid):
+            session_id = None
+            history = None
         sid = session_id or f"sess_{uuid.uuid4().hex[:10]}"
         if (not history) and session_id:
-            saved_sess = self.store.get_session(sid, role_id=role.id)
+            saved_sess = self.store.get_session(sid, role_id=role.id, visitor_id=vid)
             if saved_sess and saved_sess.get("messages"):
                 history = [
                     {"role": m["role"], "content": m["content"]}
@@ -1743,7 +1748,13 @@ class ConversationalAnalyst:
             "filters_applied": filters or {},
             **response,
         }
-        msg_id = self.store.save_turn(session_id=sid, role_id=role.id, user_message=raw_q, assistant_payload=payload)
+        msg_id = self.store.save_turn(
+            session_id=sid,
+            role_id=role.id,
+            user_message=raw_q,
+            assistant_payload=payload,
+            visitor_id=vid,
+        )
         payload["message_id"] = msg_id
         return payload
 

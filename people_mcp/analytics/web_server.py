@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ from typing import Any
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
@@ -30,6 +33,59 @@ from .semantic import get_catalog_payload
 from .storage import DEFAULT_STATE_DB, AnalyticsStore, dedupe_visuals
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+_VISITOR_COOKIE = "fb_vid"
+_VISITOR_RE = re.compile(r"^[a-f0-9]{16,32}$")
+
+
+def _is_truthy(val: str | None) -> bool:
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _client_ip(request: Request, *, trust_proxy: bool) -> str:
+    if trust_proxy:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    return request.client.host if request.client else "unknown"
+
+
+class _VisitorIsolationMiddleware(BaseHTTPMiddleware):
+    """Assign each public visitor an isolated anonymous HttpOnly cookie ID."""
+
+    def __init__(self, app, *, enabled: bool) -> None:
+        super().__init__(app)
+        self.enabled = enabled
+
+    async def dispatch(self, request: Request, call_next):
+        if not self.enabled:
+            request.state.visitor_id = "default"
+            return await call_next(request)
+        existing = request.cookies.get(_VISITOR_COOKIE, "")
+        if _VISITOR_RE.match(existing):
+            visitor_id = existing
+            needs_cookie = False
+        else:
+            visitor_id = uuid.uuid4().hex[:24]
+            needs_cookie = True
+        request.state.visitor_id = visitor_id
+        response = await call_next(request)
+        if needs_cookie:
+            is_https = (
+                request.url.scheme == "https"
+                or request.headers.get("x-forwarded-proto", "").lower() == "https"
+            )
+            response.set_cookie(
+                key=_VISITOR_COOKIE,
+                value=visitor_id,
+                max_age=2_592_000,
+                path="/",
+                httponly=True,
+                samesite="lax",
+                secure=is_https,
+            )
+        return response
 
 
 def create_app(
@@ -73,27 +129,49 @@ def create_app(
     async def budget(_request: Request):
         return JSONResponse(store.get_budget_status())
 
-    limit = max(1, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "30")))
-    requests: dict[str, deque[float]] = {}
+    public_mode = _is_truthy(os.environ.get("PEOPLE_ANALYTICS_PUBLIC_MODE"))
+    trust_proxy = public_mode or _is_truthy(os.environ.get("PEOPLE_ANALYTICS_TRUST_PROXY"))
+    limit_per_min = max(1, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "30")))
+    limit_per_hour = max(0, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_HOUR", "0")))
+    min_requests: dict[str, deque[float]] = {}
+    hour_requests: dict[str, deque[float]] = {}
     last_cleanup = time.monotonic()
+
+    def _vid(request: Request) -> str:
+        return str(getattr(request.state, "visitor_id", "default") or "default")
 
     async def chat_endpoint(request: Request):
         nonlocal last_cleanup
         now = time.monotonic()
         if now - last_cleanup >= 60:
-            for ip in list(requests):
-                if requests[ip][-1] <= now - 60:
-                    del requests[ip]
+            for ip in list(min_requests):
+                if not min_requests[ip] or min_requests[ip][-1] <= now - 60:
+                    del min_requests[ip]
+            for ip in list(hour_requests):
+                if not hour_requests[ip] or hour_requests[ip][-1] <= now - 3600:
+                    del hour_requests[ip]
             last_cleanup = now
-        arrivals = requests.setdefault(request.client.host if request.client else "unknown", deque())
+        ip = _client_ip(request, trust_proxy=trust_proxy)
+        arrivals = min_requests.setdefault(ip, deque())
         while arrivals and arrivals[0] <= now - 60:
             arrivals.popleft()
-        if len(arrivals) >= limit:
+        if len(arrivals) >= limit_per_min:
             retry = max(1, int(61 - (now - arrivals[0])))
             return JSONResponse(
                 {"error": "Chat rate limit exceeded. Please try again shortly.", "retry_after": retry},
                 status_code=429, headers={"Retry-After": str(retry)},
             )
+        if limit_per_hour > 0:
+            hourly = hour_requests.setdefault(ip, deque())
+            while hourly and hourly[0] <= now - 3600:
+                hourly.popleft()
+            if len(hourly) >= limit_per_hour:
+                retry = max(1, int(3601 - (now - hourly[0])))
+                return JSONResponse(
+                    {"error": "Hourly chat limit reached for this network. Please try again later.", "retry_after": retry},
+                    status_code=429, headers={"Retry-After": str(retry)},
+                )
+            hourly.append(now)
         arrivals.append(now)
         try:
             body = await request.json()
@@ -108,6 +186,7 @@ def create_app(
         session_id = body.get("session_id")
         history = body.get("history") if isinstance(body.get("history"), list) else None
         filters = body.get("filters") if isinstance(body.get("filters"), dict) else None
+        vid = _vid(request)
         try:
             result = await run_in_threadpool(
                 analyst.answer,
@@ -116,6 +195,7 @@ def create_app(
                 session_id=session_id,
                 history=history,
                 filters=filters,
+                visitor_id=vid,
             )
             return JSONResponse(result)
         except AnalyticsAccessDenied as exc:
@@ -148,9 +228,9 @@ def create_app(
             "refreshed_for_role": role_id,
         }
 
-    def _refresh_pins_for_role(role_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _refresh_pins_for_role(role_id: str, *, visitor_id: str = "default") -> tuple[dict[str, Any], list[dict[str, Any]]]:
         role = get_role(role_id)
-        pins = store.list_pins()
+        pins = store.list_pins(visitor_id=visitor_id)
         refreshed: list[dict[str, Any]] = []
         for pin in pins:
             qspec = (pin.get("visual") or {}).get("query_spec")
@@ -194,9 +274,10 @@ def create_app(
         return role.as_dict(), refreshed
 
     async def list_pins(request: Request):
+        vid = _vid(request)
         role_id = request.query_params.get("role_id")
         if role_id:
-            role_dict, refreshed = _refresh_pins_for_role(role_id)
+            role_dict, refreshed = _refresh_pins_for_role(role_id, visitor_id=vid)
             return JSONResponse({"role": role_dict, "pins": refreshed})
         # Without role_id, return safe pin metadata only (no cached series/rows!)
         safe_list = [
@@ -209,11 +290,12 @@ def create_app(
                 "title": p["title"],
                 "position": p["position"],
             }
-            for p in store.list_pins()
+            for p in store.list_pins(visitor_id=vid)
         ]
         return JSONResponse({"pins": safe_list})
 
     async def create_pin(request: Request):
+        vid = _vid(request)
         try:
             body = await request.json()
         except Exception:
@@ -225,27 +307,30 @@ def create_app(
         question = str(body.get("question") or "")
         provenance = body.get("provenance") if isinstance(body.get("provenance"), dict) else {}
         try:
-            pin = store.add_pin(visual=visual, role_id=role_id, question=question, provenance=provenance)
+            pin = store.add_pin(visual=visual, role_id=role_id, question=question, provenance=provenance, visitor_id=vid)
             return JSONResponse({"pin": pin}, status_code=201)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     async def remove_pin(request: Request):
+        vid = _vid(request)
         pin_id = request.path_params["pin_id"]
-        deleted = store.delete_pin(pin_id)
+        deleted = store.delete_pin(pin_id, visitor_id=vid)
         if not deleted:
             return JSONResponse({"error": "Pin not found"}, status_code=404)
         return JSONResponse({"deleted": True, "id": pin_id})
 
     async def refresh_pins(request: Request):
+        vid = _vid(request)
         try:
             body = await request.json()
         except Exception:
             body = {}
-        role_dict, refreshed = _refresh_pins_for_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        role_dict, refreshed = _refresh_pins_for_role(body.get("role_id") or DEFAULT_ROLE_ID, visitor_id=vid)
         return JSONResponse({"role": role_dict, "pins": refreshed})
 
     async def reorder_pins(request: Request):
+        vid = _vid(request)
         try:
             body = await request.json()
         except Exception:
@@ -253,17 +338,19 @@ def create_app(
         pin_ids = body.get("pin_ids")
         if not isinstance(pin_ids, list):
             return JSONResponse({"error": "pin_ids list is required"}, status_code=400)
-        store.reorder_pins([str(x) for x in pin_ids])
-        return JSONResponse({"ok": True, "pin_ids": [p["id"] for p in store.list_pins()]})
+        store.reorder_pins([str(x) for x in pin_ids], visitor_id=vid)
+        return JSONResponse({"ok": True, "pin_ids": [p["id"] for p in store.list_pins(visitor_id=vid)]})
 
     async def list_sessions_endpoint(request: Request):
+        vid = _vid(request)
         role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
-        return JSONResponse({"sessions": store.list_sessions(role_id=role_id, limit=30)})
+        return JSONResponse({"sessions": store.list_sessions(role_id=role_id, limit=30, visitor_id=vid)})
 
     async def get_session_endpoint(request: Request):
+        vid = _vid(request)
         session_id = request.path_params["session_id"]
         role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
-        session = store.get_session(session_id, role_id=role_id)
+        session = store.get_session(session_id, role_id=role_id, visitor_id=vid)
         if not session:
             return JSONResponse({"error": "Conversation not found"}, status_code=404)
         # Re-render any legacy chart_mode ('net_change', 'span', 'hiring') saved before normalization
@@ -288,13 +375,15 @@ def create_app(
         return JSONResponse({"session": session})
 
     async def delete_session_endpoint(request: Request):
+        vid = _vid(request)
         session_id = request.path_params["session_id"]
-        deleted = store.delete_session(session_id)
+        deleted = store.delete_session(session_id, visitor_id=vid)
         if not deleted:
             return JSONResponse({"error": "Conversation not found"}, status_code=404)
         return JSONResponse({"deleted": True, "id": session_id})
 
     async def visualize_endpoint(request: Request):
+        vid = _vid(request)
         try:
             body = await request.json()
         except Exception:
@@ -313,6 +402,7 @@ def create_app(
                     session_id=session_id,
                     message_id=int(message_id) if message_id else None,
                     visual=visual,
+                    visitor_id=vid,
                 )
             return JSONResponse({"visual": visual})
         except AnalyticsAccessDenied as exc:
@@ -360,7 +450,9 @@ def create_app(
         Route("/api/pins/{pin_id:str}", remove_pin, methods=["DELETE"]),
         Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
-    return Starlette(debug=False, routes=routes)
+    app = Starlette(debug=False, routes=routes)
+    app.add_middleware(_VisitorIsolationMiddleware, enabled=public_mode)
+    return app
 
 
 def main(argv: list[str] | None = None) -> int:
