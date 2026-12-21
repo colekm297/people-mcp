@@ -5,6 +5,11 @@ import fcntl
 import json
 import os
 import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -17,6 +22,121 @@ DEFAULT_STATE_DB = Path(
     os.environ.get("PEOPLE_ANALYTICS_STATE_DB", PROJECT_ROOT / "out" / "analytics_app.sqlite")
 )
 DEFAULT_MONTHLY_CAP_USD = float(os.environ.get("PEOPLE_ANALYTICS_MONTHLY_CAP_USD", "5.00"))
+_METADATA_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
+
+class _GCSMonthlyBudgetLedger:
+    """Zero-dependency GCS JSON API ledger with generation-match atomic updates.
+
+    Survives Cloud Run scale-to-zero cold starts and container redeploys so the
+    monthly API spend cap is strictly enforced across container lifecycles.
+    """
+
+    def __init__(self, gcs_uri: str, *, timeout: float = 5.0) -> None:
+        raw = gcs_uri.strip()
+        if not raw.startswith("gs://"):
+            raise ValueError(f"Expected gs:// URI for budget ledger, got {raw!r}")
+        rest = raw[5:].strip("/")
+        parts = rest.split("/", 1)
+        self.bucket = parts[0]
+        self.prefix = parts[1].strip("/") if len(parts) > 1 else ""
+        self.timeout = timeout
+        self._tok_lock = threading.Lock()
+        self._token: str = ""
+        self._token_expiry: float = 0.0
+
+    def _object_name(self, month: str) -> str:
+        leaf = f"budget-{month}.json"
+        return f"{self.prefix}/{leaf}" if self.prefix else leaf
+
+    def _get_token(self) -> str:
+        with self._tok_lock:
+            now = time.monotonic()
+            if self._token and now < self._token_expiry:
+                return self._token
+            req = urllib.request.Request(
+                _METADATA_TOKEN_URL,
+                headers={"Metadata-Flavor": "Google"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            self._token = str(data["access_token"])
+            expires_in = max(60, int(data.get("expires_in", 300)))
+            self._token_expiry = now + expires_in - 60
+            return self._token
+
+    def read_month(self, month: str) -> tuple[dict[str, Any], int]:
+        token = self._get_token()
+        obj = urllib.parse.quote(self._object_name(month), safe="")
+        url = f"https://storage.googleapis.com/download/storage/v1/b/{self.bucket}/o/{obj}?alt=media"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"}, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                gen = int(resp.headers.get("x-goog-generation", "0") or 0)
+                body = json.loads(resp.read().decode("utf-8"))
+                return {
+                    "month": month,
+                    "calls": int(body.get("calls", 0)),
+                    "input_tokens": int(body.get("input_tokens", 0)),
+                    "output_tokens": int(body.get("output_tokens", 0)),
+                    "spent_usd": round(float(body.get("spent_usd", 0.0)), 10),
+                }, gen
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return {
+                    "month": month,
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "spent_usd": 0.0,
+                }, 0
+            raise
+
+    def record_usage(
+        self,
+        *,
+        month: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        max_retries: int = 6,
+    ) -> dict[str, Any]:
+        obj = urllib.parse.quote(self._object_name(month), safe="")
+        for attempt in range(max_retries):
+            cur, gen = self.read_month(month)
+            updated = {
+                "month": month,
+                "calls": cur["calls"] + 1,
+                "input_tokens": cur["input_tokens"] + int(input_tokens),
+                "output_tokens": cur["output_tokens"] + int(output_tokens),
+                "spent_usd": round(cur["spent_usd"] + float(cost_usd), 10),
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            token = self._get_token()
+            url = (
+                f"https://storage.googleapis.com/upload/storage/v1/b/{self.bucket}/o"
+                f"?uploadType=media&name={obj}&ifGenerationMatch={gen}"
+            )
+            payload = json.dumps(updated).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    resp.read()
+                return updated
+            except urllib.error.HTTPError as exc:
+                if exc.code == 412 and attempt + 1 < max_retries:
+                    continue
+                raise
+        raise RuntimeError("Failed to atomically update GCS budget ledger after retries")
 
 
 _LEGACY_CHART_MODES = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}
@@ -73,10 +193,22 @@ def dedupe_visuals(visuals: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class AnalyticsStore:
     """Thread-safe SQLite backing store for pins, sessions, and API budget accounting."""
 
-    def __init__(self, db_path: Path | None = None, monthly_cap_usd: float = DEFAULT_MONTHLY_CAP_USD) -> None:
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        monthly_cap_usd: float = DEFAULT_MONTHLY_CAP_USD,
+        budget_gcs_uri: str | None = None,
+    ) -> None:
         self.db_path = db_path or DEFAULT_STATE_DB
         self.monthly_cap_usd = float(monthly_cap_usd)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        gcs_uri = (
+            budget_gcs_uri
+            if budget_gcs_uri is not None
+            else os.environ.get("PEOPLE_ANALYTICS_BUDGET_GCS_URI", "").strip()
+        )
+        self._gcs_budget = _GCSMonthlyBudgetLedger(gcs_uri) if gcs_uri else None
+        self._last_gcs_status: dict[str, dict[str, Any]] = {}
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -243,8 +375,48 @@ class AnalyticsStore:
     def _current_month() -> str:
         return datetime.now(timezone.utc).strftime("%Y%m")
 
+    def _format_budget_status(
+        self,
+        *,
+        month: str,
+        calls: int,
+        input_tokens: int,
+        output_tokens: int,
+        spent_usd: float,
+        backend: str,
+    ) -> dict[str, Any]:
+        spent = round(float(spent_usd), 10)
+        remaining = round(max(0.0, self.monthly_cap_usd - spent), 10)
+        return {
+            "month": month,
+            "calls": int(calls),
+            "input_tokens": int(input_tokens),
+            "output_tokens": int(output_tokens),
+            "spent_usd": spent,
+            "cap_usd": self.monthly_cap_usd,
+            "remaining_usd": remaining,
+            "cap_reached": spent >= self.monthly_cap_usd,
+            "storage": backend,
+        }
+
     def get_budget_status(self, month: str | None = None) -> dict[str, Any]:
         m = month or self._current_month()
+        if self._gcs_budget is not None:
+            try:
+                data, _ = self._gcs_budget.read_month(m)
+                status = self._format_budget_status(
+                    month=m,
+                    calls=data["calls"],
+                    input_tokens=data["input_tokens"],
+                    output_tokens=data["output_tokens"],
+                    spent_usd=data["spent_usd"],
+                    backend="gcs",
+                )
+                self._last_gcs_status[m] = status
+                return status
+            except Exception:
+                if m in self._last_gcs_status:
+                    return self._last_gcs_status[m]
         with self._connect() as con:
             row = con.execute(
                 """
@@ -256,21 +428,34 @@ class AnalyticsStore:
                 """,
                 (m,),
             ).fetchone()
-        spent = round(float(row["spent"]), 10)
-        remaining = round(max(0.0, self.monthly_cap_usd - spent), 10)
-        return {
-            "month": m,
-            "calls": int(row["calls"]),
-            "input_tokens": int(row["in_tok"]),
-            "output_tokens": int(row["out_tok"]),
-            "spent_usd": spent,
-            "cap_usd": self.monthly_cap_usd,
-            "remaining_usd": remaining,
-            "cap_reached": spent >= self.monthly_cap_usd,
-        }
+        return self._format_budget_status(
+            month=m,
+            calls=int(row["calls"]),
+            input_tokens=int(row["in_tok"]),
+            output_tokens=int(row["out_tok"]),
+            spent_usd=float(row["spent"]),
+            backend="sqlite",
+        )
 
     def can_spend(self, estimated_usd: float = 0.005) -> bool:
-        status = self.get_budget_status()
+        m = self._current_month()
+        if self._gcs_budget is not None:
+            try:
+                data, _ = self._gcs_budget.read_month(m)
+                status = self._format_budget_status(
+                    month=m,
+                    calls=data["calls"],
+                    input_tokens=data["input_tokens"],
+                    output_tokens=data["output_tokens"],
+                    spent_usd=data["spent_usd"],
+                    backend="gcs",
+                )
+                self._last_gcs_status[m] = status
+                return (status["spent_usd"] + estimated_usd) <= self.monthly_cap_usd
+            except Exception:
+                # Fail closed when durable GCS budget ledger is configured but unreachable
+                return False
+        status = self.get_budget_status(m)
         return (status["spent_usd"] + estimated_usd) <= self.monthly_cap_usd
 
     @contextmanager
@@ -299,6 +484,23 @@ class AnalyticsStore:
                 """,
                 (m, now, provider, model, int(input_tokens), int(output_tokens), float(cost_usd)),
             )
+        if self._gcs_budget is not None:
+            updated = self._gcs_budget.record_usage(
+                month=m,
+                input_tokens=int(input_tokens),
+                output_tokens=int(output_tokens),
+                cost_usd=float(cost_usd),
+            )
+            status = self._format_budget_status(
+                month=m,
+                calls=updated["calls"],
+                input_tokens=updated["input_tokens"],
+                output_tokens=updated["output_tokens"],
+                spent_usd=updated["spent_usd"],
+                backend="gcs",
+            )
+            self._last_gcs_status[m] = status
+            return status
         return self.get_budget_status(m)
 
     # --- Chat Sessions ---

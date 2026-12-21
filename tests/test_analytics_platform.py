@@ -1692,6 +1692,42 @@ def test_public_mode_visitor_isolation_and_proxy_rate_limits(tmp_path: Path, mon
     assert r_other.status_code == 200
 
 
+def test_omitted_chart_title_uses_plotted_fields_not_hc_start_by_code(tmp_path: Path) -> None:
+    """When Gemini omits chart title on workforce_summary, title reflects actual plotted y_keys & dimension."""
+    from people_mcp.analytics.chat import ConversationalAnalyst
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.governance import get_role
+    from people_mcp.analytics.storage import AnalyticsStore
+
+    engine = PeopleAnalyticsEngine()
+    store = AnalyticsStore(db_path=tmp_path / "titles.sqlite")
+    analyst = ConversationalAnalyst(engine, store)
+    ent = get_role("enterprise_analyst")
+
+    res_cm = engine.query_workforce_summary(ent, group_by="sub_agency", department_codes=["CM"], window="13m")
+    spec = {
+        "tool": "workforce_summary",
+        "args": {"group_by": "sub_agency", "department_codes": ["CM"], "window": "13m"},
+        "visual_kind": "chart",
+        "render_config": {"chart_type": "diverging", "x_key": "name", "y_keys": ["net_change_pct"]},
+    }
+    vis = analyst._render(spec, res_cm)
+    assert vis["title"] == "Net Headcount Change (%) by Bureau"
+    assert "hc start" not in vis["title"].lower()
+    assert "by code" not in vis["title"].lower()
+
+    res_dept = engine.query_workforce_summary(ent, group_by="department", window="13m")
+    spec2 = {
+        "tool": "workforce_summary",
+        "args": {"group_by": "department", "window": "13m"},
+        "visual_kind": "chart",
+        "render_config": {"chart_type": "grouped_bar", "x_key": "name", "y_keys": ["hiring_rate_pct", "total_sep_rate_pct"]},
+    }
+    vis2 = analyst._render(spec2, res_dept)
+    assert vis2["title"] == "Hiring Rate (%) vs. Total Separation Rate (%) by Department"
+
+
+
 
 
 

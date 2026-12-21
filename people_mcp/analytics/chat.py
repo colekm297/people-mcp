@@ -498,6 +498,7 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "core_vol_attrition_pct": "Core Voluntary Quits (%)",
     "core_vol_quit_pct": "Core Voluntary Quits (%)",
     "total_sep_pct": "Total Separations (%)",
+    "total_sep_rate_pct": "Total Separation Rate (%)",
     "core_retirement_pct": "Core Retirements (%)",
     "involuntary_rif_pct": "Involuntary & RIF (%)",
     "net_change_pct": "Net Headcount Change (%)",
@@ -529,6 +530,28 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "headcount": "Active Employees",
     "start_headcount": "Starting Employees",
     "end_headcount": "Ending Employees",
+    "hc_start": "Starting Employees",
+    "hc_end": "Ending Employees",
+    "hc_change": "Net Headcount Change",
+    "net_change": "Net Headcount Change",
+    "code": "Organization",
+    "name": "Organization",
+    "department": "Department",
+    "department_code": "Department",
+    "sub_agency": "Bureau",
+    "sub_agency_code": "Bureau",
+    "major_function": "Job Function",
+    "month_label": "Month",
+    "period": "Month",
+    "survey_year": "Survey Year",
+    "cut_value": "Group",
+    "category": "Category",
+    "separations": "Total Separations",
+    "accessions": "New Hires",
+    "drp_reported_payroll_m": "Reported DRP Payroll ($M)",
+    "active_payroll_delta_m": "Active Payroll Change ($M)",
+    "net_flow_payroll_m": "Net Payroll Flow ($M)",
+    "drp_median_pay": "DRP Median Pay",
     "seps_total": "Total Separations",
     "seps_drp": "Deferred Resignations",
     "seps_core_vol_quit": "Core Voluntary Quits",
@@ -1094,12 +1117,48 @@ class ConversationalAnalyst:
             raise ValueError("No rows available to render")
         fields = list(rows[0])
         kind, tool = spec["visual_kind"], spec["tool"]
-        fallback_title = config.get("title")
-        if not fallback_title or fallback_title.strip().lower() in ("governed sql", "run governed sql"):
-            dim_field = next((k for k in fields if k != "suppressed" and _column_format(k, rows) == "text"), None)
-            val_field = next((k for k in fields if k != "suppressed" and _column_format(k, rows) != "text"), None)
+        spec_args = spec.get("args") or {}
+
+        def _dim_label(dim_key: str) -> str:
+            if dim_key in ("name", "code", "label"):
+                gb = str(spec_args.get("group_by") or "").strip().lower()
+                gb_map = {
+                    "department": "Department",
+                    "departments": "Department",
+                    "sub_agency": "Bureau",
+                    "sub_agencies": "Bureau",
+                    "bureau": "Bureau",
+                    "bureaus": "Bureau",
+                    "major_function": "Job Function",
+                    "function": "Job Function",
+                    "duty_state": "State",
+                    "occupation": "Occupation",
+                    "series": "Occupation",
+                }
+                if gb in gb_map:
+                    return gb_map[gb]
+            return _human_label(dim_key)
+
+        raw_title = str(config.get("title") or "").strip()
+        is_generic_title = (
+            not raw_title
+            or raw_title.lower() in ("governed sql", "run governed sql")
+            or raw_title.lower().endswith(" by code")
+            or "hc start" in raw_title.lower()
+            or "hc end" in raw_title.lower()
+        )
+        fallback_title = raw_title
+        if is_generic_title:
+            preferred_dims = ("name", "department", "sub_agency", "major_function", "month_label", "period", "category", "cut_value", "label")
+            dim_field = next((k for k in preferred_dims if k in fields and _column_format(k, rows) == "text"), None)
+            if dim_field is None:
+                dim_field = next((k for k in fields if k not in ("suppressed", "code") and _column_format(k, rows) == "text"), None)
+            preferred_vals = ("net_change_pct", "drp_reported_payroll_m", "active_payroll_delta_m", "pay_median", "total_sep_pct", "drp_takeup_pct", "hiring_rate_pct", "eei_overall", "ai_exposure_pct", "headcount")
+            val_field = next((k for k in preferred_vals if k in fields and _column_format(k, rows) != "text"), None)
+            if val_field is None:
+                val_field = next((k for k in fields if k != "suppressed" and _column_format(k, rows) != "text"), None)
             if dim_field and val_field:
-                fallback_title = f"{_human_label(val_field)} by {_human_label(dim_field)}"
+                fallback_title = f"{_human_label(val_field)} by {_dim_label(dim_field)}"
             elif tool in ("governed_sql", "run_governed_sql"):
                 fallback_title = "Workforce Breakdown"
             else:
@@ -1254,6 +1313,16 @@ class ConversationalAnalyst:
             if compatible and len(compatible) < len(keys):
                 keys = compatible
                 spec["render_config"] = {**spec.get("render_config", {}), "y_keys": keys}
+
+        # Recompute fallback chart title from the ACTUAL plotted x and y_keys (never raw 'hc_start' or 'code')
+        if is_generic_title and keys and keys[0]:
+            dim_lbl = _dim_label(x)
+            if len(keys) == 1:
+                visual["title"] = f"{_human_label(keys[0])} by {dim_lbl}"
+            elif len(keys) == 2:
+                visual["title"] = f"{_human_label(keys[0])} vs. {_human_label(keys[1])} by {dim_lbl}"
+            else:
+                visual["title"] = f"{_human_label(keys[0])} Comparison by {dim_lbl}"
 
         fmt = _column_format(keys[0], rows)
         unit = config.get("unit") or ("count" if fmt == "int" else fmt)

@@ -83,7 +83,7 @@ The included `Dockerfile` packages the web server and read-only `data/analytics.
 
 ```bash
 gcloud run deploy federal-brief --source . --region us-central1 \
-  --allow-unauthenticated --memory 1Gi --min-instances 0 --max-instances 2 \
+  --allow-unauthenticated --memory 1Gi --min-instances 0 --max-instances 1 \
   --set-secrets=GEMINI_API_KEY=federal-brief-gemini-key:latest
 ```
 

@@ -108,3 +108,73 @@ def test_budget_cap_and_dedupe_and_catalog(tmp_path: Path) -> None:
     cat = get_catalog_payload()
     total_prompts = sum(len(g["prompts"]) for g in cat["prompt_library"])
     assert total_prompts >= 30
+
+
+def test_gcs_budget_ledger_persists_across_cold_starts_and_retries_412(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulated Cloud Run scale-to-zero: a brand-new SQLite /tmp DB retains monthly spend via GCS."""
+    import io
+    import json
+    import urllib.error
+    from people_mcp.analytics import storage as st
+
+    bucket_objs: dict[str, tuple[bytes, int]] = {}
+    injected_412 = {"done": False}
+
+    class _FakeResp:
+        def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+            self._body = body
+            self.headers = headers or {}
+        def read(self) -> bytes:
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=5.0):
+        url = req.full_url
+        if "computeMetadata" in url:
+            return _FakeResp(json.dumps({"access_token": "tok_test", "expires_in": 3600}).encode())
+        if "/download/storage/v1/b/" in url:
+            obj = url.split("/o/")[1].split("?")[0]
+            if obj not in bucket_objs:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+            data, gen = bucket_objs[obj]
+            return _FakeResp(data, {"x-goog-generation": str(gen)})
+        if "/upload/storage/v1/b/" in url:
+            params = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+            obj = params["name"]
+            want_gen = int(params["ifGenerationMatch"])
+            cur_gen = bucket_objs[obj][1] if obj in bucket_objs else 0
+            if not injected_412["done"] and cur_gen > 0:
+                injected_412["done"] = True
+                raise urllib.error.HTTPError(url, 412, "Precondition Failed", {}, io.BytesIO(b""))
+            if want_gen != cur_gen:
+                raise urllib.error.HTTPError(url, 412, "Precondition Failed", {}, io.BytesIO(b""))
+            bucket_objs[obj] = (req.data, cur_gen + 1)
+            return _FakeResp(b"{}")
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(st.urllib.request, "urlopen", fake_urlopen)
+
+    # Instance 1 records $3.00 then "scales to zero" (ephemeral /tmp DB wiped)
+    s1 = AnalyticsStore(db_path=tmp_path / "inst1.sqlite", monthly_cap_usd=5.0, budget_gcs_uri="gs://test-bucket/budget")
+    assert s1.get_budget_status()["storage"] == "gcs"
+    assert s1.can_spend(0.5) is True
+    st1 = s1.record_usage(provider="gemini", model="gemini-2.5-flash", input_tokens=100, output_tokens=50, cost_usd=3.0)
+    assert st1["calls"] == 1 and st1["spent_usd"] == 3.0
+
+    # Instance 2 starts cold with a brand-new empty SQLite file — must still see $3.00 spent!
+    s2 = AnalyticsStore(db_path=tmp_path / "inst2.sqlite", monthly_cap_usd=5.0, budget_gcs_uri="gs://test-bucket/budget")
+    assert s2.get_budget_status()["spent_usd"] == 3.0
+    st2 = s2.record_usage(provider="gemini", model="gemini-2.5-flash", input_tokens=200, output_tokens=100, cost_usd=2.1)
+    assert injected_412["done"] is True
+    assert st2["calls"] == 2 and st2["spent_usd"] == 5.1 and st2["cap_reached"] is True
+    assert s2.can_spend(0.01) is False
+
+    # Fail closed if GCS is unreachable during can_spend()
+    def broken_urlopen(req, timeout=5.0):
+        raise urllib.error.URLError("offline")
+    monkeypatch.setattr(st.urllib.request, "urlopen", broken_urlopen)
+    assert s2.can_spend(0.01) is False
+
