@@ -1415,6 +1415,154 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert any("Internal Revenue" in lbl or "IRS" in lbl for lbl in labels), labels
 
 
+def test_qa_swarm_root_cause_regressions(tmp_path):
+    """Regressions for all root causes identified by the 4-worker zero-background QA swarm."""
+    from people_mcp.analytics.chat import ConversationalAnalyst, _Turn, _short_name, _split_answer
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.governance import get_role
+    from people_mcp.analytics.storage import AnalyticsStore
+
+    engine = PeopleAnalyticsEngine()
+    store = AnalyticsStore(db_path=tmp_path / "qa_reg.sqlite")
+    analyst = ConversationalAnalyst(engine, store)
+    ent = get_role("enterprise_analyst")
+    noaa = get_role("noaa_manager")
+
+    # 1. Pre-suppression LIMIT fix: top-10 shrinking bureaus returns 10 non-suppressed bureaus (>=50 base/end, >=5 active)
+    movers = engine.query_workforce_summary(ent, group_by="sub_agency", sort_by="net_change_pct", limit=10)
+    assert len(movers["rows"]) == 10
+    assert all(not r.get("suppressed") for r in movers["rows"])
+    assert all((r.get("headcount") or 0) >= 5 for r in movers["rows"])
+    # Pure headcount query must NOT attach the DoD/DHS pay redaction caveat
+    assert not any("redacts public salary" in c.lower() for c in movers["caveats"])
+
+    # 2. positive_only=True & sort_order="asc" on backfill_ratio
+    growers = engine.query_workforce_summary(ent, group_by="sub_agency", sort_by="net_change_pct", positive_only=True, limit=10)
+    assert len(growers["rows"]) >= 5
+    assert all((r["net_change"] or 0) > 0 for r in growers["rows"])
+    low_bf = engine.query_workforce_summary(ent, group_by="department", sort_by="backfill_ratio", sort_order="asc", limit=7)
+    bfs = [r["backfill_ratio"] for r in low_bf["rows"] if r["backfill_ratio"] is not None]
+    assert bfs == sorted(bfs)
+
+    # 3. Complete separation totals in query_workforce_summary
+    dept_sum = engine.query_workforce_summary(ent, group_by="department", window="13m")
+    t = dept_sum["totals"]
+    assert t["total_seps"] == t["total_drp_exits"] + t["total_core_vol_quits"] + t["total_core_retirements"] + t["total_involuntary_rif"] + t["total_other_seps"]
+
+    # 4. _endpoint_cut series ai_exposure_pct sorting
+    ai_series = engine.query_workforce_summary(ent, group_by="series", sort_by="ai_exposure_pct", limit=10)
+    ai_vals = [r["ai_exposure_pct"] for r in ai_series["rows"] if r.get("ai_exposure_pct") is not None]
+    assert len(ai_vals) == 10 and ai_vals == sorted(ai_vals, reverse=True)
+
+    # 5. query_monthly_trend deterministic summary
+    trend = engine.query_monthly_trend(ent, window="12m")
+    assert trend["summary"]["total_months"] == 12
+    assert trend["summary"]["months_hires_exceed_seps"] == 6
+    assert trend["summary"]["min_hires_month"]
+
+    # 6. query_payroll_impact totals include active_payroll_start_m and active_payroll_end_m
+    pay_imp = engine.query_payroll_impact(ent, group_by="department", window="13m")
+    assert pay_imp["totals"]["active_payroll_start_m"] > 40000
+    assert pay_imp["totals"]["active_payroll_end_m"] > 35000
+    assert pay_imp["totals"]["active_payroll_delta_pct"] < 0
+
+    # 7. query_restructuring_impact supports sort_by="stem_drain_ratio" and "senior_drain_ratio"
+    drain = engine.query_restructuring_impact(ent, sort_by="stem_drain_ratio", limit=10)
+    drain_vals = [r["stem_drain_ratio"] for r in drain["rows"] if r.get("stem_drain_ratio") is not None]
+    assert drain_vals == sorted(drain_vals, reverse=True)
+    assert drain_vals[0] > 1.5
+    cm_sr = engine.query_restructuring_impact(ent, department_codes=["CM"], sort_by="senior_drain_ratio", limit=10)
+    sr_vals = [r["senior_drain_ratio"] for r in cm_sr["rows"] if r.get("senior_drain_ratio") is not None]
+    assert sr_vals == sorted(sr_vals, reverse=True)
+    assert any("STANDARDS AND TECHNOLOGY" in (r["name"] or "").upper() for r in cm_sr["rows"][:3])
+
+    # 8. query_fevs_history deterministic 2022->2024 deltas confirm all 7 departments improved
+    fevs_h = engine.query_fevs_history(ent)
+    assert len(fevs_h["deltas_2022_to_2024"]) == 7
+    assert fevs_h["departments_declining_eei"] == []
+    assert fevs_h["departments_declining_leaders_trust"] == []
+
+    # 9. query_bureau_scatter sorts by y_val DESC and exposes Census (CM63) in top_y_outliers
+    sc = engine.query_bureau_scatter(ent, x_metric="eei_leaders_lead", y_metric="core_vol_attrition_pct")
+    assert sc["top_y_outliers"][0]["code"] == "CM63"
+    assert sc["top_y_outliers"][0]["y_val"] >= 14.5
+
+    # 10. query_monthly_cut_attrition excludes Unmapped from ai_exposure_tier rows
+    ai_cut = engine.query_monthly_cut_attrition(ent, cut_type="ai_exposure_tier", window="13m")
+    assert all(str(r["name"]).lower() != "unmapped" for r in ai_cut["rows"])
+    assert ai_cut.get("unmapped_note")
+
+    # 11. SQL syntax error (UNION) in run_governed_sql does NOT set turn.denied, while real RBAC denial DOES
+    t_sql = _Turn(ent, "Compare lowest and highest")
+    res_union = analyst._function_response(t_sql, "run_governed_sql", {"sql": "SELECT 1 UNION SELECT 2"})
+    assert "error" in res_union and not res_union.get("access_denied")
+    assert t_sql.denied is None
+
+    t_rbac = _Turn(noaa, "Show NOAA median pay")
+    res_rbac = analyst._function_response(t_rbac, "query_pay_analysis", {"cut_by": "department"})
+    assert res_rbac.get("access_denied") is True and t_rbac.denied is not None
+
+    # 12. LaTeX cleanup & _short_name acronym/preposition casing
+    prose_clean, _ = _split_answer("In-sample $R^2$ is 0.48 and $\\beta$ is -0.24.")
+    assert prose_clean == "In-sample R² is 0.48 and β is -0.24."
+    assert _short_name("DEFENSE HEALTH AGENCY") == "Defense Health Agency"
+    assert _short_name("OFFICE OF THE SECRETARY OF AGRICULTURE") == "Office of the Secretary of Agriculture"
+    assert _short_name("DHA T2COM COMMAND") == "DHA T2COM Command"
+
+    # 13. Driver chart enforces unit='pp', CI whiskers, and <=8 rows even with custom y_keys;
+    #     FEVS history enforces line chart with custom metric; mixed units stripped; >12 rows capped.
+    drv = engine.run_driver_attribution(ent, outcome="core_voluntary_attrition_rate", quarter="full_window")
+    drv_vis = analyst._render(
+        {"tool": "driver_attribution", "args": {}, "visual_kind": "chart", "render_config": {"y_keys": ["standardized_beta"], "title": "Attrition Drivers"}},
+        drv,
+    )
+    assert drv_vis["unit"] == "pp"
+    assert len(drv_vis["series"][0]["points"]) <= 8
+    assert drv_vis["series"][0]["points"][0]["meta"]["ci_low"] is not None
+
+    fevs_vis = analyst._render(
+        {"tool": "fevs_history", "args": {}, "visual_kind": "chart", "render_config": {"chart_type": "grouped_bar", "y_keys": ["eei_leaders_lead"]}},
+        fevs_h,
+    )
+    assert fevs_vis["chart_type"] == "line"
+    assert len(fevs_vis["series"]) == 7
+
+    fn_sum = engine.query_workforce_summary(ent, group_by="major_function", window="13m")
+    mixed_vis = analyst._render(
+        {"tool": "workforce_summary", "args": {"group_by": "major_function"}, "visual_kind": "chart",
+         "render_config": {"chart_type": "grouped_bar", "x_key": "name", "y_keys": ["senior_band_pct", "avg_tenure_yrs"]}},
+        fn_sum,
+    )
+    assert len(mixed_vis["series"]) == 1 and mixed_vis["unit"] == "pct"
+
+    # 14. Multi-call same-tool binding picks education_level_bracket over tenure_band when title says Education
+    t_multi = _Turn(ent, "Compare pay by education and tenure")
+    edu_res = engine.query_pay_analysis(ent, cut_by="education_level_bracket")
+    ten_res = engine.query_pay_analysis(ent, cut_by="tenure_band")
+    t_multi.sources.append(("query_pay_analysis", {"cut_by": "education_level_bracket"}, edu_res))
+    t_multi.sources.append(("query_pay_analysis", {"cut_by": "tenure_band"}, ten_res))
+    bound = analyst._attach(t_multi, {"kind": "chart", "source_tool": "query_pay_analysis", "title": "Median Pay by Education Tiers", "x_key": "name", "y_keys": ["pay_median"]})
+    assert bound["query_spec"]["args"]["cut_by"] == "education_level_bracket"
+
+    # 15. ai_tasks automated table pulls top_automated_tasks instead of n/a rows
+    t_ai = _Turn(ent, "Put the top automated IT tasks in a table")
+    ai_res = engine.query_ai_tasks(ent, major_functions=["Data, Math & Information Technology"])
+    t_ai.sources.append(("query_ai_tasks", {"major_function": "Data, Math & Information Technology"}, ai_res))
+    ai_tbl = analyst._attach(t_ai, {"kind": "table", "source_tool": "query_ai_tasks", "title": "Top Automated IT Tasks"})
+    assert all(r.get("automation_pct") is not None and r["automation_pct"] >= 50 for r in ai_tbl["rows"])
+
+    # 16. >12-row bar chart automatically caps to 12 rows
+    big_bureaus = engine.query_workforce_summary(ent, group_by="sub_agency", sort_by="headcount", limit=25)
+    capped = analyst._render(
+        {"tool": "workforce_summary", "args": {"group_by": "sub_agency", "limit": 25}, "visual_kind": "chart",
+         "render_config": {"chart_type": "horizontal_bar", "x_key": "name", "y_keys": ["headcount"]}},
+        big_bureaus,
+    )
+    assert len(capped["series"][0]["points"]) == 12
+    assert "Top 12 of 25" in capped["subtitle"]
+
+
+
 
 
 

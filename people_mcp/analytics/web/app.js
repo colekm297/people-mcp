@@ -600,7 +600,8 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
 
   const src = document.createElement("p");
   src.className = "visual-source";
-  const ds = Array.isArray(provenance?.datasets) && provenance.datasets.length ? provenance.datasets[0] : "U.S. Office of Personnel Management";
+  const dsList = Array.isArray(provenance?.datasets) ? provenance.datasets.filter(Boolean) : [];
+  const ds = dsList.length ? dsList.slice(0, 3).join("; ") : "U.S. Office of Personnel Management";
   src.textContent = `Source: ${ds}`;
   card.appendChild(src);
   return card;
@@ -1081,7 +1082,8 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
     footer.appendChild(vizBtn);
   }
 
-  if (vctx && !data.access_denied) {
+  const hasTable = visuals.some((v) => v && v.kind === "table");
+  if (vctx && !data.access_denied && !hasTable) {
     const csvBtn = document.createElement("button");
     csvBtn.type = "button";
     csvBtn.className = "quiet-btn";
@@ -1823,10 +1825,19 @@ function fitPlaceholder() {
 }
 
 function applyRoleChange(newRoleId) {
+  if (newRoleId === state.roleId) return;
   state.roleId = newRoleId;
+  // Role isolation: never carry prior role turns, session_id, or history across security scopes.
+  stopDictation();
+  state.sessionId = null;
+  state.history = [];
+  els.messages.innerHTML = "";
+  syncTurnPager();
   paintRole();
   paintDepartmentSelect();
   paintFilters();
+  setMode();
+  syncHash();
   loadSessions();
   if (state.tab === "dashboard") loadAndRenderDashboard();
 }

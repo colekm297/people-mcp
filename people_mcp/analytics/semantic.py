@@ -616,7 +616,7 @@ def get_relevant_caveats(
     if "separation" in ds_lower or "drp" in ds_lower or "opm" in ds_lower:
         out.append(DATA_CAVEATS["drp_accounting"])
     if not depts or ("DOD" in depts) or ("HS" in depts):
-        if "pay" in ds_lower or "comp" in ds_lower or "opm" in ds_lower:
+        if "pay" in ds_lower or "comp" in ds_lower:
             out.append(DATA_CAVEATS["dod_dhs_pay_redaction"])
     if "payroll_impact" in ds_lower:
         out.append(DATA_CAVEATS["drp_payroll_caveat"])
@@ -686,7 +686,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
             {"title": "Manager span of control", "prompt": "Show how manager span of control shifted across departments from August 2025 to September 2026."},
             {"title": "STEM vs. non-STEM mix", "prompt": "Break down active headcount by STEM versus non-STEM across the 7 departments."},
             {"title": "Seniority & grade bands", "prompt": "Compare senior-band (GS-14/15 and SES) share and average tenure across major functions."},
-            {"title": "Retirement risk pockets", "prompt": "Which bureaus and functions carry the highest share of retirement-eligible employees?"},
+            {"title": "Retirement risk pockets", "prompt": "Which bureaus and functions carry the highest estimated retirement-risk share (age 55+ or 20+ years of service)?"},
         ],
     },
     {
