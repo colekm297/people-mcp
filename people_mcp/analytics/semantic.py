@@ -468,7 +468,7 @@ DRIVER_PLAYBOOKS: dict[str, list[str]] = {
 SUGGESTED_PROMPTS: list[dict[str, str]] = [
     {
         "label": "DRP vs. regular voluntary quits",
-        "prompt": "Which departments saw the biggest Deferred Resignation wave versus regular voluntary quits over the past year?",
+        "prompt": "Which departments saw the biggest Deferred Resignation wave versus regular voluntary quits since September 2025?",
     },
     {
         "label": "2024 climate drivers of 2025–2026 attrition",

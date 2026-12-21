@@ -917,9 +917,12 @@ class ConversationalAnalyst:
                     f"{lead.get('early_career_share_pct', 0):.1f}% early-career Pathways hires)."
                 )
             else:
+                if tot_drp >= tot_quits:
+                    comp_phrase = f"Deferred Resignations (**{_fmt_int(tot_drp)} exits**) outpaced regular voluntary quits (**{_fmt_int(tot_quits)} exits**)"
+                else:
+                    comp_phrase = f"regular voluntary quits (**{_fmt_int(tot_quits)} exits**) outpaced Deferred Resignations (**{_fmt_int(tot_drp)} exits**)"
                 draft = (
-                    f"Over **{res['window_label']}**, Deferred Resignations (**{_fmt_int(tot_drp)} exits**) heavily outpaced regular voluntary quits "
-                    f"(**{_fmt_int(tot_quits)} exits**) across this {_fmt_int(tot_hc)}-employee workforce. "
+                    f"Over **{res['window_label']}**, {comp_phrase} across this {_fmt_int(tot_hc)}-employee workforce. "
                     f"**{_short_name(lead['name'])}** led at **{lead['drp_takeup_pct']:.1f}% DRP take-up** vs. **{lead['core_vol_attrition_pct']:.1f}% core voluntary quits** "
                     f"(net headcount change **{lead['net_change_pct']:+.1f}%**)."
                 )
