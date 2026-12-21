@@ -745,6 +745,114 @@ FILTER_OPTIONS: dict[str, Any] = {
 }
 
 
+GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
+    "headcount_change": {
+        "term": "Active Headcount & Net Change",
+        "meaning": "Total active civilian employees on federal payroll in the ending snapshot (September 2026) compared to the starting snapshot (August 2025 for the full 13-month window).",
+        "formula": "Net Change (%) = (Ending Employees − Starting Employees) ÷ Starting Employees × 100",
+    },
+    "drp": {
+        "term": "Deferred Resignation Program (DRP)",
+        "meaning": "The 2025 federal voluntary buyout program ('Fork in the Road') allowing employees to resign while remaining on paid administrative leave through their separation date. Tracked separately from regular quits so restructuring buyouts are not confused with normal turnover.",
+        "formula": "DRP Take-Up Rate (%) = DRP Exits ÷ Average Headcount × 100",
+    },
+    "core_voluntary_quits": {
+        "term": "Core Voluntary Quits (Attrition)",
+        "meaning": "Standard employee-initiated resignations, explicitly excluding Deferred Resignation (DRP) buyouts, retirements, transfers, and involuntary layoffs (RIFs).",
+        "formula": "Core Voluntary Quit Rate (%) = Non-DRP Voluntary Quits ÷ Average Headcount × 100",
+    },
+    "hiring_backfill": {
+        "term": "Hiring Rate & Backfill Ratio",
+        "meaning": "Measures how fast an organization is bringing in new hires compared to total departures. A backfill ratio of 1.0x means 1 hire for every 1 exit; below 1.0x means net shrinkage.",
+        "formula": "Backfill Ratio = New Hires ÷ Total Separations | Hiring Rate (%) = New Hires ÷ Average Headcount × 100",
+    },
+    "span_of_control": {
+        "term": "Manager Span of Control",
+        "meaning": "Average number of individual contributors (non-supervisors) per manager or supervisor in active headcount.",
+        "formula": "Span of Control = Individual Contributors ÷ (Supervisors + Managers + Executives)",
+    },
+    "ai_exposure": {
+        "term": "Observed AI Task Exposure",
+        "meaning": "Real-world share of an occupation's work tasks observed being performed with AI in the Anthropic Economic Index (Dec 2026), mapped to federal jobs through O*NET 31.1 and the official EEOC occupation crosswalk.",
+        "formula": "AI Exposure (%) = Headcount-weighted average of occupation-level observed AI task exposure (0–100%)",
+    },
+    "ai_automation_augmentation": {
+        "term": "Automation vs. Augmentation Share",
+        "meaning": "Among tasks where AI is used, Automation means AI completing a task directly with minimal human back-and-forth, while Augmentation means AI assisting a human who iterates, validates, or learns.",
+        "formula": "Automation Share (%) = Automated AI Usage ÷ Total Observed AI Usage × 100 (Augmentation = 100% − Automation)",
+    },
+    "pay_benchmarks": {
+        "term": "Reported Annual Pay Benchmarks",
+        "meaning": "Distribution of annualized base + locality pay (25th percentile, median, 75th, and 90th percentile) across employees with publicly reported pay. OPM redacts public salary records for 100% of Defense civilians and ~77% of Homeland Security staff.",
+        "formula": "Median = 50th percentile of reported annual pay | P90/P25 Spread = 90th Percentile Pay ÷ 25th Percentile Pay",
+    },
+    "fevs_climate": {
+        "term": "Employee Engagement & Climate (OPM FEVS)",
+        "meaning": "Official survey-weighted percent-positive scores from the 2022–2024 Federal Employee Viewpoint Survey across 86 matched federal bureaus (engagement, leadership trust, supervisor effectiveness, workload, pay satisfaction, and leave intent).",
+        "formula": "Score (% Positive) = Survey-weighted (POSTWT) share of respondents answering 'Agree' or 'Strongly Agree'",
+    },
+    "driver_model": {
+        "term": "Hierarchical Driver Attribution & Validation",
+        "meaning": "Observational ridge regression linking 2022–2024 survey climate and workforce structure to 2025–2026 exits across matched bureaus. Because observational models can overfit small bureau counts, we report both in-sample R² and honest 5-fold out-of-sample CV R² plus 95% bootstrap confidence intervals.",
+        "formula": "Effect (pp per +1 SD) = Expected percentage-point shift in the outcome for a 1-standard-deviation higher factor score, holding other factors constant",
+    },
+    "small_cell_suppression": {
+        "term": "Small-Cell Privacy Suppression (n < 5)",
+        "meaning": "To prevent identifying individual employees, any group with 1 to 4 employees is suppressed, along with secondary complementary suppression when needed so hidden values cannot be reconstructed by subtracting from totals.",
+        "formula": "If 1 <= group headcount < 5 -> hide count and dependent metrics + suppress next-smallest complementary cell",
+    },
+}
+
+
+def get_formulas_for_turn(tools_called: list[str], text: str, cells_suppressed: int = 0) -> list[dict[str, str]]:
+    """Select the relevant plain-English formulas and term definitions for one answer."""
+    keys: list[str] = []
+    tset = set(tools_called or [])
+    low = (text or "").lower()
+
+    if "query_workforce_summary" in tset or "query_monthly_trend" in tset or "query_workforce_cut" in tset:
+        if any(w in low for w in ("headcount", "employee", "shift", "net ", "shrink", "grew", "decrease")):
+            keys.append("headcount_change")
+        if any(w in low for w in ("drp", "deferred resignation", "buyout")):
+            keys.append("drp")
+        if any(w in low for w in ("quit", "voluntary", "attrition", "separation")):
+            keys.append("core_voluntary_quits")
+        if any(w in low for w in ("hire", "hiring", "backfill")):
+            keys.append("hiring_backfill")
+        if any(w in low for w in ("span", "supervisor", "manager")):
+            keys.append("span_of_control")
+    if "query_skills_ai" in tset or "query_ai_tasks" in tset or "ai exposure" in low or "automation" in low:
+        keys.append("ai_exposure")
+        if any(w in low for w in ("automation", "augmentation", "automate", "augment")):
+            keys.append("ai_automation_augmentation")
+    if "query_pay_analysis" in tset or "median pay" in low or "salary" in low:
+        keys.append("pay_benchmarks")
+    if "query_fevs_climate" in tset or "query_fevs_history" in tset or "fevs" in low or "engagement" in low:
+        keys.append("fevs_climate")
+    if any(t in tset for t in ("run_driver_attribution", "run_bureau_diagnostic", "run_threshold_analysis", "query_bureau_scatter")):
+        keys.append("driver_model")
+        if "fevs_climate" not in keys:
+            keys.append("fevs_climate")
+    if "query_restructuring_impact" in tset:
+        for k in ("drp", "core_voluntary_quits", "hiring_backfill"):
+            if k not in keys:
+                keys.append(k)
+    if "run_governed_sql" in tset and not keys:
+        keys.append("headcount_change")
+    if cells_suppressed > 0 or "suppressed" in low:
+        keys.append("small_cell_suppression")
+    if not keys:
+        keys.append("headcount_change")
+
+    seen: set[str] = set()
+    out: list[dict[str, str]] = []
+    for k in keys:
+        if k not in seen and k in GLOSSARY_AND_FORMULAS:
+            seen.add(k)
+            out.append(GLOSSARY_AND_FORMULAS[k])
+    return out
+
+
 def get_catalog_payload() -> dict[str, Any]:
     return {
         "categories": METRIC_CATALOG,

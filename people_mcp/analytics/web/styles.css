@@ -1511,6 +1511,53 @@ svg {
   margin-top: 4px;
 }
 
+.formula-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  border: 1px solid var(--color-line);
+  margin-bottom: 10px;
+}
+
+.formula-item:last-child {
+  margin-bottom: 0;
+}
+
+.formula-term {
+  font-weight: 600;
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+
+.formula-meaning {
+  font-size: 14.5px;
+  line-height: 1.45;
+  margin-bottom: 8px;
+}
+
+.formula-eq {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-sunken);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.tech-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
+}
+
+.tech-details summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-green);
+  margin-bottom: 8px;
+}
+
 .detail-box {
   margin-top: 6px;
   padding: 12px 14px;

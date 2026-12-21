@@ -18,7 +18,7 @@ import duckdb
 from ..config import PROJECT_ROOT
 from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine
-from .semantic import DEPARTMENTS_META, DRIVER_PLAYBOOKS
+from .semantic import DEPARTMENTS_META, DRIVER_PLAYBOOKS, get_formulas_for_turn
 from .taxonomy import MAJOR_FUNCTIONS
 from .governance import AnalyticsAccessDenied, AnalyticsRole, get_role
 from .storage import AnalyticsStore
@@ -325,7 +325,11 @@ For drivers mention validation (in-sample R² vs 5-fold CV R²) and fallback whe
 When calling attach_visual, ALWAYS supply a concise, plain-English title (never leave title empty).
 When comparing automated vs augmented AI tasks, cite concrete examples from BOTH top_automated_tasks and top_augmented_tasks returned by query_ai_tasks.
 Never query information_schema or system catalogs in SQL — use only the exact governed tables and columns below.
-Lead with the concrete findings and actual numbers in sentence one — NEVER open with empty filler like "varies significantly" or "varies widely" without immediately giving the specific highs, lows, and figures. Write like a sharp people-analytics partner explaining what actually happened, why it matters, and which departments or groups stand out (using concise paragraphs or crisp bullet points where helpful).
+Write like a sharp, warm human colleague answering a question in conversation — NOT a robotic database printout.
+Default to 1 to 3 short, natural, readable paragraphs that directly answer ONLY what the user asked. Do NOT dump every single row as a mechanical bulleted list unless the user specifically asked for a full list, breakdown of every group, or table. Instead, synthesize: highlight the high end, the low end, the overall spread, and any interesting standout or exception.
+Do NOT pull in extra unasked metrics (for example, if the user asks how AI exposure varies, stay focused on AI exposure and only mention automation vs. augmentation if it highlights a standout exception — never tack on extra metrics for every single row).
+Before making ANY universal statement ("all agencies", "every department", "consistently"), check EVERY row in the tool response to be 100% sure there are no exceptions (for example, check whether Commerce has 51.8% automation > 48.2% augmentation before claiming augmentation leads everywhere!).
+When introducing specialized federal terms (like Deferred Resignations / DRP), briefly clarify in plain English what it is (e.g., "the 2025 Deferred Resignation buyout program") so a general reader immediately follows.
 Only call attach_visual when the user EXPLICITLY asks for a chart, plot, graph, scatter, visual, or table (e.g. "chart", "plot", "graph", "visualize", "show a chart", "put that in a table"). Do NOT attach unsolicited tables or charts on general conversational questions — the UI gives the user a one-tap "Visualize this" button on every answer!
 When the user explicitly asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
 For an individual bureau use group_by=sub_agency. Do not repeat successful lookups or attachments.
@@ -614,6 +618,8 @@ class _Turn:
                 "pay_redacted": redacted, "redacted_fields": ["pay"] if redacted else [],
                 "datasets": list(dict.fromkeys(d for r in results for d in r.get("datasets", []))),
                 "caveats": list(dict.fromkeys(c for r in results for c in r.get("caveats", []))),
+                "window_label": next((r.get("window_label") for r in reversed(results) if r.get("window_label")), None),
+                "formulas_and_terms": get_formulas_for_turn(self.calls, prose, sum(r.get("cells_suppressed", 0) for r in results)),
                 "fallback_note": self.failure or next((r.get("fallback_reason") for r in results if r.get("fallback_reason")), None),
                 "llm_mode": "gemini", "access_denied": denied,
             },
@@ -676,8 +682,8 @@ class ConversationalAnalyst:
             "systemInstruction": {"parts": [{"text": _system(turn.role, self.engine.governed_schema())}]},
             "tools": [{"functionDeclarations": _DECLARATIONS}],
             "contents": contents,
-            "generationConfig": {"temperature": 0.15, "maxOutputTokens": 4096,
-                                 "thinkingConfig": {"thinkingBudget": 512}},
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096,
+                                 "thinkingConfig": {"thinkingBudget": 1024}},
         }
         for step in range(8):
             if step == 7 or turn.visuals or turn.denied:
@@ -955,13 +961,17 @@ class ConversationalAnalyst:
             if any(k in q_low for k in ("drp", "deferred", "quit", "attrition", "separation")):
                 mode = "stacked_seps" if "reason" in q_low or "channel" in q_low else "drp_vs_quit"
             elif any(k in q_low for k in ("span", "manager")):
-                mode = "span"
+                mode = "span_of_control"
             elif any(k in q_low for k in ("hire", "hiring", "backfill")):
-                mode = "hiring"
-            elif any(k in q_low for k in ("shift", "change", "growth", "shrink", "headcount")):
-                mode = "net_change" if any(k in q_low for k in ("shift", "change", "growth", "shrink")) else "drp_vs_quit"
+                mode = "hiring_vs_seps"
+            elif any(k in q_low for k in ("retire", "retirement")):
+                mode = "retirement_risk"
+            elif any(k in q_low for k in ("shift", "change", "growth", "shrink", "drop", "cut", "loss")):
+                mode = "headcount_change"
+            elif any(k in q_low for k in ("headcount", "employee", "size", "largest", "biggest", "how many")):
+                mode = "headcount"
             else:
-                mode = "drp_vs_quit"
+                mode = "headcount_change"
             spec = {"tool": "workforce_summary", "args": {**args, "chart_mode": mode}, "visual_kind": "chart"}
             vis = self._build_summary_chart(result, mode, spec)
             vis["provenance"] = {"cells_suppressed": result.get("cells_suppressed", 0), "pay_redacted": result.get("pay_redacted", False), "engine_layer": result.get("layer")}
@@ -2141,6 +2151,14 @@ class ConversationalAnalyst:
                 "subtitle": "Active September 2026 workforce",
                 "x_label": "Share of Workforce (%)", "y_label": "", "unit": "pct",
                 "series": [{"name": "Retirement-Eligible Proxy", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("retirement_risk_pct") or 0, "n": r.get("headcount")} for r in rows]}],
+                "query_spec": qspec,
+            }
+        if chart_mode == "headcount":
+            return {
+                "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
+                "title": "Active Federal Employees", "subtitle": f"Active headcount | {res['window_label']}",
+                "x_label": "Active Employees", "y_label": "", "unit": "count",
+                "series": [{"name": "Active Employees", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("headcount") or 0, "n": r.get("headcount")} for r in rows]}],
                 "query_spec": qspec,
             }
         if chart_mode == "headcount_change":

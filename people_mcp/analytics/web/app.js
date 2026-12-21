@@ -591,38 +591,55 @@ function section(title, html) {
 function openProvenanceDrawer(prov, trigger) {
   const p = prov || {};
   const list = (items) => `<ul>${items.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`;
-  const tools = (p.tools_called || []).filter(Boolean);
-  const summaries = (p.tool_summaries || []).filter((t) => t && t.name);
   const clean = (t) => String(t ?? "").replace(/\s*\u00b7\s*/g, ", ");
   const sqlRan = (p.sql_executed || []).map((q) => (typeof q === "string" ? q : q && (q.sql || q.query))).filter(Boolean);
-  const parts = [
-    section("Analytics layer", `<p>${escapeHtml(p.engine_layer || "Pre-aggregated cube")}</p>`),
-    section("Asked as", `<p>${escapeHtml(p.role_scope || activeRole()?.scope_summary || "Enterprise Analyst")}</p>`),
-  ];
-  if (summaries.length) {
-    parts.push(section("Tools called", `<ul class="tool-steps">${summaries.map((t) => `<li><code>${escapeHtml(t.name)}</code> ${escapeHtml(clean(t.summary))}</li>`).join("")}</ul>`));
-  } else if (tools.length) {
-    parts.push(section("Tools called", `<div class="tool-list">${tools.map((t) => `<code>${escapeHtml(t)}</code>`).join("")}</div>`));
+  const formulas = Array.isArray(p.formulas_and_terms) ? p.formulas_and_terms : [];
+
+  const parts = [];
+
+  // 1. Literal formulas & plain-English definitions of every term used
+  if (formulas.length) {
+    const cards = formulas
+      .map(
+        (f) => `<div class="formula-item">
+          <div class="formula-term">${escapeHtml(f.term)}</div>
+          <p class="formula-meaning">${escapeHtml(f.meaning)}</p>
+          <div class="formula-eq">${escapeHtml(f.formula)}</div>
+        </div>`
+      )
+      .join("");
+    parts.push(section("Formulas & definitions", cards));
   }
-  parts.push(
-    section(
-      "Privacy checks",
-      `<p>Pay redacted: <strong>${p.pay_redacted ? "Yes" : "No"}</strong><br>Small cells suppressed (n &lt; 5): <strong>${Number(p.cells_suppressed || 0)}</strong></p>`
-    )
-  );
-  if (p.fallback_note) parts.push(section("Hierarchical driver fallback", `<div class="detail-box">${escapeHtml(p.fallback_note)}</div>`));
-  if ((p.datasets || []).length) parts.push(section("Public datasets joined", list(p.datasets)));
-  if (sqlRan.length) parts.push(section("SQL executed", sqlRan.map((q) => `<div class="detail-box">${escapeHtml(q)}</div>`).join("")));
-  else if (p.sql_preview) parts.push(section("What ran", `<div class="detail-box">${escapeHtml(clean(p.sql_preview))}</div>`));
-  const model = [];
-  if (p.llm_mode) model.push(`Mode: ${p.llm_mode}`);
-  if (p.model || p.llm_model) model.push(`Model: ${p.model || p.llm_model}`);
-  const cost = p.turn_cost_usd ?? p.cost_usd;
-  if (cost != null && Number.isFinite(Number(cost))) model.push(`Cost of this answer: $${Number(cost).toFixed(4)}`);
-  if (p.api_rounds) model.push(`Model rounds: ${Number(p.api_rounds)}`);
-  if (p.latency_ms != null && Number.isFinite(Number(p.latency_ms))) model.push(`Time: ${(Number(p.latency_ms) / 1000).toFixed(1)}s`);
-  if (model.length) parts.push(section("Model", `<p>${model.map(escapeHtml).join("<br>")}</p>`));
-  if ((p.caveats || []).length) parts.push(section("Known data caveats", list(p.caveats)));
+
+  // 2. Scope & time period
+  const scopeLines = [p.role_scope || activeRole()?.scope_summary || "All 7 federal departments"];
+  if (p.window_label) scopeLines.push(`Period: ${clean(p.window_label)}`);
+  parts.push(section("Data scope", `<p>${scopeLines.map(escapeHtml).join("<br>")}</p>`));
+
+  // 3. Public sources
+  if ((p.datasets || []).length) parts.push(section("Public data sources", list(p.datasets)));
+
+  // 4. Privacy & caveats
+  const privacyBits = [];
+  if (Number(p.cells_suppressed || 0) > 0) {
+    privacyBits.push(`Small-cell privacy: <strong>${Number(p.cells_suppressed)}</strong> groups with fewer than 5 employees were suppressed.`);
+  } else {
+    privacyBits.push("Small-cell privacy (n &lt; 5): <strong>Active</strong> (no cells needed suppression in this view).");
+  }
+  if (p.pay_redacted) {
+    privacyBits.push("Pay visibility: <strong>Restricted</strong> under the active role.");
+  }
+  parts.push(section("Privacy protections", `<p>${privacyBits.join("<br>")}</p>`));
+
+  if (p.fallback_note) parts.push(section("Statistical fallback note", `<div class="detail-box">${escapeHtml(p.fallback_note)}</div>`));
+  if ((p.caveats || []).length) parts.push(section("Important data notes", list(p.caveats)));
+
+  // 5. Optional collapsed technical query details (hidden by default — zero model/cost clutter)
+  if (sqlRan.length) {
+    const sqlHtml = sqlRan.map((q) => `<div class="detail-box">${escapeHtml(q)}</div>`).join("");
+    parts.push(`<details class="tech-details"><summary>View underlying database query</summary>${sqlHtml}</details>`);
+  }
+
   els.drawerBody.innerHTML = parts.join("");
   showDrawer("How this was calculated", trigger);
 }
