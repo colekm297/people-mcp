@@ -2042,10 +2042,16 @@ class ConversationalAnalyst:
                     )
                 else:
                     draft = res.get("reason", f"No matched FEVS diagnostic profile exists for {target_sub}.")
+                out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
                 return {
                     "answer_markdown": draft,
                     "access_denied": False,
                     "visuals": visuals,
+                    "visual_context": {
+                        "tool": "run_bureau_diagnostic",
+                        "args": {"sub_agency_code": target_sub, "outcome": out_short, "window": "13m"},
+                        "row_count": len(res.get("contributions") or []),
+                    } if res.get("contributions") else None,
                     "provenance": {
                         "engine_layer": res["layer"],
                         "tools_called": ["run_bureau_diagnostic"],
@@ -2091,10 +2097,16 @@ class ConversationalAnalyst:
                 )
             else:
                 draft = "Not enough bureaus in scope to compute quartile thresholds."
+            out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "run_threshold_analysis",
+                    "args": {"predictor": pred, "outcome": out_short, "window": "13m"},
+                    "row_count": len(bins),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["run_threshold_analysis"],
@@ -2143,6 +2155,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "query_bureau_scatter",
+                    "args": {k: v for k, v in {"x_metric": x_m, "y_metric": y_m, "departments": depts}.items() if v is not None},
+                    "row_count": len(res["rows"]),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_bureau_scatter"],
@@ -2203,10 +2220,17 @@ class ConversationalAnalyst:
                 + "\n".join(bullets)
                 + f"\n\n{cv_note}{fb_line}".rstrip()
             )
+            out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
+            win_short = quarter.lower() if quarter != "full_window" else "13m"
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "run_driver_attribution",
+                    "args": {k: v for k, v in {"outcome": out_short, "window": win_short, "department_code": d_code, "sub_agency_code": s_code, "major_function": m_fn}.items() if v is not None},
+                    "row_count": len(res["drivers"]),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["run_driver_attribution"],
@@ -2251,6 +2275,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [tbl],
+                "visual_context": {
+                    "tool": "query_ai_tasks",
+                    "args": {k: v for k, v in {"major_function": funcs[0] if funcs else None, "departments": depts, "sub_agencies": subs, "limit": 18}.items() if v is not None},
+                    "row_count": len(rows),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_ai_tasks"],
@@ -2268,31 +2297,111 @@ class ConversationalAnalyst:
 
         # 8. Skills, O*NET & Observed AI Task Exposure
         if any(k in low for k in ("ai ", "ai-", "artificial intelligence", "o*net", "onet", "skills", "job zone", "complexity", "software skill", "ai exposure")):
-            want_sub = any(k in low for k in ("series", "sub-function", "subfunction", "occupation", "roles", "software skill"))
-            gb = "sub_function" if want_sub else ("department" if "department" in low else ("ai_exposure_tier" if "tier" in low or "gap" in low else "major_function"))
+            # When comparing attrition/DRP/hiring rates between high- and low-AI-exposure roles, use the monthly AI exposure tier cut!
+            asks_ai_tier_rates = any(k in low for k in ("high-ai", "low-exposure", "low exposure", "exposure tier")) and any(
+                k in low for k in ("quit", "drp", "hiring", "attrition", "separation", "rate")
+            )
+            if asks_ai_tier_rates:
+                res = self.engine.query_monthly_cut_attrition(role, cut_type="ai_exposure_tier", window=window, department_codes=depts, sub_agency_codes=subs)
+                rows = res["rows"]
+                tbl = {
+                    "id": _vis_id("tbl"), "kind": "table",
+                    "title": "Quits, DRP & Hiring Rates by AI Exposure Tier",
+                    "subtitle": f"{res['window_label']} | Mapped federal occupations (Anthropic Economic Index)",
+                    "columns": [
+                        {"key": "name", "label": "AI Exposure Tier", "format": "text"},
+                        {"key": "headcount", "label": "Active HC", "format": "int"},
+                        {"key": "core_vol_attrition_pct", "label": "Core Quits %", "format": "pct"},
+                        {"key": "drp_takeup_pct", "label": "DRP %", "format": "pct"},
+                        {"key": "hiring_rate_pct", "label": "Hiring %", "format": "pct"},
+                        {"key": "backfill_ratio", "label": "Backfill", "format": "ratio"},
+                    ],
+                    "rows": rows,
+                    "query_spec": {"tool": "workforce_cut", "visual_kind": "table", "args": {k: v for k, v in {"dimension": "ai_exposure_tier", "window": window, "include_attrition": True, "departments": depts, "sub_agencies": subs}.items() if v is not None}},
+                }
+                if rows:
+                    hi_t = next((r for r in rows if "high" in str(r["name"]).lower()), rows[0])
+                    lo_t = next((r for r in rows if "low" in str(r["name"]).lower()), rows[-1])
+                    draft = (
+                        f"Over **{res['window_label']}**, **{hi_t['name']}** roles recorded **{hi_t.get('core_vol_attrition_pct', 0):.1f}%** core voluntary quits, "
+                        f"**{hi_t.get('drp_takeup_pct', 0):.1f}%** Deferred Resignations, and **{hi_t.get('hiring_rate_pct', 0):.1f}%** hiring — "
+                        f"compared with **{lo_t.get('core_vol_attrition_pct', 0):.1f}%** quits, **{lo_t.get('drp_takeup_pct', 0):.1f}%** DRP, "
+                        f"and **{lo_t.get('hiring_rate_pct', 0):.1f}%** hiring in **{lo_t['name']}** roles."
+                    )
+                else:
+                    draft = "No mapped AI exposure tiers matched your filter."
+                return {
+                    "answer_markdown": draft,
+                    "access_denied": False,
+                    "visuals": [tbl],
+                    "visual_context": {
+                        "tool": "query_workforce_cut",
+                        "args": {k: v for k, v in {"dimension": next((dk for dk, col in CUT_FIELDS.items() if col == "ai_exposure_tier"), "ai_exposure_tier"), "window": window, "include_attrition": True, "departments": depts, "sub_agencies": subs}.items() if v is not None},
+                        "row_count": len(rows),
+                    },
+                    "provenance": {
+                        "engine_layer": res["layer"],
+                        "tools_called": ["query_monthly_cut_attrition"],
+                        "datasets": res["datasets"],
+                        "role_scope": role.scope_summary,
+                        "window_label": res["window_label"],
+                        "pay_redacted": res["pay_redacted"],
+                        "cells_suppressed": res["cells_suppressed"],
+                        "fallback_note": res.get("unmapped_note"),
+                        "caveats": res["caveats"],
+                        "sql_preview": f"Layer 1 cube_monthly_cuts (ai_exposure_tier, {res['window_label']})",
+                        "llm_mode": "local",
+                    },
+                    "followups": [],
+                }
+
+            want_sub = any(k in low for k in ("series", "sub-function", "subfunction", "occupation", "software skill"))
+            gb = "series" if want_sub else ("department" if "department" in low else "major_function")
             res = self.engine.query_skills_ai(role, group_by=gb, department_codes=depts, sub_agency_codes=subs, major_functions=funcs, limit=15)
+            export_args = {k: v for k, v in {"group_by": gb, "departments": depts, "sub_agencies": subs, "major_functions": funcs, "limit": 15}.items() if v is not None}
             qspec_c = {"tool": "skills_ai", "visual_kind": "chart", "args": {"group_by": gb, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "limit": 12}}
             qspec_t = {"tool": "skills_ai", "visual_kind": "table", "args": {"group_by": gb, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "limit": 15}}
-            visuals = [self._build_ai_table(res, qspec_t)] if "table" in low else [self._build_ai_chart(res, qspec_c)]
+            wants_multi_table = any(k in low for k in ("table", "automation", "augmentation", "complexity", "job zone", "quit", "drp", "hiring", "attrition"))
+            visuals = [self._build_ai_table(res, qspec_t)] if wants_multi_table else [self._build_ai_chart(res, qspec_c)]
             top = [r for r in res["rows"] if r.get("ai_exposure_pct") is not None]
             if top:
                 hi, lo = top[0], top[-1]
-                pay_note = " Compensation columns are redacted under your Manager role." if res["pay_redacted"] else (
-                    f" Average reported pay in {_short_name(hi['name'])} is {_fmt_usd(hi['avg_annual_pay'])}." if hi.get("avg_annual_pay") else ""
-                )
-                draft = (
-                    f"**{_short_name(hi['name'])}** leads with **{hi['ai_exposure_pct']:.1f}% observed AI task exposure** "
-                    f"(O*NET complexity {hi.get('role_complexity_jz', '—')}/5, {_fmt_int(hi['headcount'])} employees), "
-                    f"compared to **{_short_name(lo['name'])}** at **{lo['ai_exposure_pct']:.1f}%**.{pay_note} "
-                    f"Core voluntary attrition in {_short_name(hi['name'])} ran **{hi.get('core_vol_attrition_pct', 0):.1f}%** "
-                    f"alongside **{hi.get('drp_takeup_pct', 0):.1f}%** Deferred Resignation take-up."
-                )
+                if "automation" in low or "augmentation" in low:
+                    aug_hi = max([r for r in top if r.get("augmentation_share_pct") is not None], key=lambda r: r["augmentation_share_pct"], default=hi)
+                    auto_hi = max([r for r in top if r.get("automation_share_pct") is not None], key=lambda r: r["automation_share_pct"], default=hi)
+                    draft = (
+                        f"**{_short_name(hi['name'])}** leads observed AI task exposure at **{hi['ai_exposure_pct']:.1f}%** "
+                        f"(vs. **{_short_name(lo['name'])}** at **{lo['ai_exposure_pct']:.1f}%**). "
+                        f"Among mapped AI usage, **{_short_name(aug_hi['name'])}** tilts most toward human-AI augmentation "
+                        f"(**{aug_hi.get('augmentation_share_pct', 0):.1f}%**), while **{_short_name(auto_hi['name'])}** has the highest direct automation share "
+                        f"(**{auto_hi.get('automation_share_pct', 0):.1f}%**)."
+                    )
+                elif "complexity" in low or "job zone" in low:
+                    cx_sorted = sorted([r for r in top if r.get("role_complexity_jz") is not None], key=lambda r: (r["role_complexity_jz"], r["ai_exposure_pct"]), reverse=True)
+                    cx1 = cx_sorted[0] if cx_sorted else hi
+                    cx2 = cx_sorted[1] if len(cx_sorted) > 1 else lo
+                    draft = (
+                        f"**{_short_name(cx1['name'])}** combines the highest O*NET role complexity (**Job Zone {cx1.get('role_complexity_jz', 0):.2f}/5**) "
+                        f"with **{cx1['ai_exposure_pct']:.1f}%** observed AI task exposure ({_fmt_int(cx1['headcount'])} active employees), "
+                        f"followed by **{_short_name(cx2['name'])}** (**Job Zone {cx2.get('role_complexity_jz', 0):.2f}/5**, **{cx2['ai_exposure_pct']:.1f}%** AI exposure)."
+                    )
+                else:
+                    draft = (
+                        f"**{_short_name(hi['name'])}** leads with **{hi['ai_exposure_pct']:.1f}% observed AI task exposure** "
+                        f"(O*NET complexity {hi.get('role_complexity_jz', '—')}/5, {_fmt_int(hi['headcount'])} employees), "
+                        f"compared to **{_short_name(lo['name'])}** at **{lo['ai_exposure_pct']:.1f}%**."
+                    )
             else:
                 draft = "No mapped occupations matched your filter."
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": visuals,
+                "visual_context": {
+                    "tool": "query_skills_ai",
+                    "args": export_args,
+                    "row_count": len(res["rows"]),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_skills_ai"],
@@ -2334,6 +2443,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "query_fevs_history",
+                    "args": {k: v for k, v in {"departments": depts}.items() if v is not None},
+                    "row_count": len(res["rows"]),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_fevs_history"],
@@ -2467,7 +2581,8 @@ class ConversationalAnalyst:
             res = self.engine.query_pay_analysis(role, cut_by=cut_by, department_codes=depts, sub_agency_codes=subs, limit=15)
             qspec_c = {"tool": "pay_analysis", "visual_kind": "chart", "args": {"cut_by": cut_by, "department_codes": depts, "sub_agency_codes": subs, "limit": 12}}
             qspec_t = {"tool": "pay_analysis", "visual_kind": "table", "args": {"cut_by": cut_by, "department_codes": depts, "sub_agency_codes": subs, "limit": 15}}
-            visuals = [self._build_pay_table(res, qspec_t)] if "table" in low else [self._build_pay_chart(res, qspec_c)]
+            wants_pay_table = any(k in low for k in ("table", "90th", "p90", "p25", "spread", "compression", "percentile"))
+            visuals = [self._build_pay_table(res, qspec_t)] if wants_pay_table else [self._build_pay_chart(res, qspec_c)]
             valid = [r for r in res["rows"] if r.get("pay_median")]
             if valid:
                 top_r, bot_r = valid[0], valid[-1]
@@ -2484,6 +2599,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": visuals,
+                "visual_context": {
+                    "tool": "query_pay_analysis",
+                    "args": {k: v for k, v in {"cut_by": cut_by, "departments": depts, "sub_agencies": subs, "limit": 15}.items() if v is not None},
+                    "row_count": len(res["rows"]),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_pay_analysis"],
@@ -2524,6 +2644,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": visuals,
+                "visual_context": {
+                    "tool": "query_fevs_climate",
+                    "args": {k: v for k, v in {"level": "sub_agency" if level == "sub_agency" else "department", "departments": depts, "sub_agencies": subs, "limit": 15}.items() if v is not None},
+                    "row_count": len(rows),
+                } if level != "cut" else None,
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_fevs_climate"],
@@ -2565,6 +2690,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [tbl],
+                "visual_context": {
+                    "tool": "query_restructuring_impact",
+                    "args": {k: v for k, v in {"departments": depts, "sub_agencies": subs, "sort_by": r_sort, "limit": 15}.items() if v is not None},
+                    "row_count": len(rows),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_restructuring_impact"],
@@ -2717,6 +2847,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "query_workforce_cut",
+                    "args": {k: v for k, v in {"dimension": next((dk for dk, col in CUT_FIELDS.items() if col == matched_mc), matched_mc), "window": window, "include_attrition": True, "departments": depts, "sub_agencies": subs}.items() if v is not None},
+                    "row_count": len(rows),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_monthly_cut_attrition"],
@@ -2746,6 +2881,11 @@ class ConversationalAnalyst:
                 "answer_markdown": draft,
                 "access_denied": False,
                 "visuals": [chart],
+                "visual_context": {
+                    "tool": "query_workforce_cut",
+                    "args": {k: v for k, v in {"dimension": next((dk for dk, col in CUT_FIELDS.items() if col == matched_dim), matched_dim), "include_attrition": False, "departments": depts, "sub_agencies": subs}.items() if v is not None},
+                    "row_count": len(rows),
+                },
                 "provenance": {
                     "engine_layer": res["layer"],
                     "tools_called": ["query_snapshot_cut"],
@@ -2825,7 +2965,10 @@ class ConversationalAnalyst:
         elif any(k in low for k in ("span of control", "span", "manager", "leadership layer", "supervisor ratio")):
             chart_mode = "span_of_control"
             sort_by = "span_of_control"
-        elif any(k in low for k in ("hiring", "hire", "backfill", "replacement", "pathway", "intern", "growth")):
+        elif "backfill" in low:
+            chart_mode = "backfill_ratio"
+            sort_by = "backfill_ratio"
+        elif any(k in low for k in ("hiring", "hire", "replacement", "pathway", "intern", "growth")):
             chart_mode = "hiring_vs_seps"
             sort_by = "hiring_rate_pct"
         elif any(k in low for k in ("retirement risk", "retirement-risk", "retirement-eligible", "retirement eligible", "retiring soon")):
@@ -2856,14 +2999,32 @@ class ConversationalAnalyst:
         }
         explicit_table = bool(re.search(r"\b(table|tabular)\b", low))
         explicit_chart = bool(re.search(r"\b(chart|plot|graph|visual|visualize|scatter|bar|line)\b", low))
+        asks_pathways = any(k in low for k in ("pathway", "early-career", "early career"))
         visuals = []
         if explicit_chart:
             visuals.append(self._build_summary_chart(res, chart_mode, qspec_c))
         if explicit_table:
             visuals.append(self._build_summary_table(res, qspec_t))
-        # Fill the right-hand brief column automatically with the single cleanest chart whenever >= 2 groups exist
+        # Fill the right-hand brief column automatically with the single cleanest visual whenever >= 2 groups exist
         if not visuals:
-            if chart_mode == "headcount_change":
+            if asks_pathways:
+                visuals = [{
+                    "id": _vis_id("tbl"), "kind": "table",
+                    "title": f"Hiring Velocity & Early-Career Pathways Share ({res['window_label']})",
+                    "subtitle": "New hires, hiring rate, Pathways early-career intake, and backfill ratio",
+                    "columns": [
+                        {"key": "name", "label": "Group", "format": "text"},
+                        {"key": "headcount", "label": "Active HC", "format": "int"},
+                        {"key": "hires", "label": "New Hires", "format": "int"},
+                        {"key": "hiring_rate_pct", "label": "Hiring %", "format": "pct"},
+                        {"key": "pathways_hires", "label": "Pathways", "format": "int"},
+                        {"key": "early_career_share_pct", "label": "Pathways %", "format": "pct"},
+                        {"key": "backfill_ratio", "label": "Backfill", "format": "ratio"},
+                    ],
+                    "rows": [{**r, "name": _short_name(r["name"])} for r in res["rows"]],
+                    "query_spec": qspec_t,
+                }]
+            elif chart_mode == "headcount_change":
                 if len(res["rows"]) >= 2:
                     visuals = [self._build_summary_chart(res, chart_mode, qspec_c)]
             else:
@@ -2961,12 +3122,20 @@ class ConversationalAnalyst:
                     f"at **{lead['span_of_control']:.1f} individual contributors per manager** ({lead['span_shift']:+.2f} shift since {start_lbl}), "
                     f"with managers making up **{lead['manager_share_pct']:.1f}%** of headcount."
                 )
-            elif chart_mode == "hiring_vs_seps":
-                draft = (
-                    f"Over {res['window_label']}, **{_short_name(lead['name'])}** led hiring velocity at **{lead['hiring_rate_pct']:.1f}%** "
-                    f"({_fmt_int(lead['hires'])} hires, backfill ratio **{lead.get('backfill_ratio') or 0:.2f}x** separations, "
-                    f"{lead.get('early_career_share_pct') or 0:.1f}% early-career Pathways hires)."
-                )
+            elif chart_mode in ("hiring_vs_seps", "backfill_ratio"):
+                if chart_mode == "backfill_ratio":
+                    lo_bf = min([r for r in rows if r.get("backfill_ratio") is not None], key=lambda r: r["backfill_ratio"], default=lead)
+                    draft = (
+                        f"Over **{res['window_label']}**, **{_short_name(lead['name'])}** led backfill replacement at **{lead.get('backfill_ratio') or 0:.2f}x** "
+                        f"({_fmt_int(lead['hires'])} hires vs. {_fmt_int(lead['separations'])} separations), while **{_short_name(lo_bf['name'])}** "
+                        f"had the lowest backfill ratio at **{lo_bf.get('backfill_ratio') or 0:.2f}x** (letting headcount shrink through attrition)."
+                    )
+                else:
+                    draft = (
+                        f"Over {res['window_label']}, **{_short_name(lead['name'])}** led hiring velocity at **{lead['hiring_rate_pct']:.1f}%** "
+                        f"({_fmt_int(lead['hires'])} hires, backfill ratio **{lead.get('backfill_ratio') or 0:.2f}x** separations, "
+                        f"{lead.get('early_career_share_pct') or 0:.1f}% early-career Pathways hires)."
+                    )
             elif chart_mode == "stacked_seps":
                 tot_seps = int(scope_totals.get("total_seps", sum(r.get("separations") or 0 for r in rows)))
                 tot_ret = int(sum(r.get("core_retirements") or 0 for r in rows))
@@ -3075,6 +3244,14 @@ class ConversationalAnalyst:
                 "subtitle": f"Individual contributors per manager | {res['window_label']}",
                 "x_label": "ICs per Manager", "y_label": "", "unit": "ratio",
                 "series": [{"name": "Span of Control", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("span_of_control") or 0, "n": r.get("headcount")} for r in rows]}],
+                "query_spec": qspec,
+            }
+        if chart_mode == "backfill_ratio":
+            return {
+                "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
+                "title": "Hiring Backfill Ratio (Hires per Separation)", "subtitle": f"Above 1.0x = net growth | {res['window_label']}",
+                "x_label": "Backfill Ratio", "y_label": "", "unit": "ratio",
+                "series": [{"name": "Backfill Ratio", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("backfill_ratio") or 0, "n": r.get("hires")} for r in rows]}],
                 "query_spec": qspec,
             }
         if chart_mode == "hiring_vs_seps":

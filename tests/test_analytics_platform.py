@@ -1579,12 +1579,23 @@ def test_local_prompt_library_single_visual_and_routing(tmp_path):
     results = []
     for idx, p in enumerate(prompts):
         r = analyst._local_answer(p["prompt"], [], ent)
-        assert len(r["visuals"]) <= 1, f"Prompt {idx} ({p['title']}) emitted {len(r['visuals'])} visuals"
+        assert len(r["visuals"]) == 1, f"Prompt {idx} ({p['title']}) emitted {len(r['visuals'])} visuals"
+        vc = r.get("visual_context")
+        assert vc is not None, f"Prompt {idx} ({p['title']}) missing visual_context for CSV export"
+        fname, csv_text = analyst.export_csv_context(ent, vc)
+        assert fname.endswith(".csv") and len([ln for ln in csv_text.strip().splitlines() if ln]) >= 2
         results.append(r)
 
+    assert "Backfill Ratio" in results[8]["visuals"][0]["title"]
+    assert results[9]["visuals"][0]["kind"] == "table" and "Pathways" in results[9]["visuals"][0]["title"]
     assert "Monthly Hiring vs. Total Separations" in results[10]["visuals"][0]["title"]
     assert results[11]["visuals"][0]["chart_type"] == "diverging"
     assert all(pt["y"] > 0 for pt in results[11]["visuals"][0]["series"][0]["points"])
+    assert results[18]["visuals"][0]["kind"] == "table"
+    assert results[22]["visuals"][0]["kind"] == "table"
+    assert results[24]["visuals"][0]["kind"] == "table"
+    assert results[25]["visuals"][0]["kind"] == "table"
+    assert results[22]["answer_markdown"] != results[25]["answer_markdown"]
     assert "Leadership Trust" in results[27]["visuals"][0]["title"]
     assert "Workload" in results[29]["visuals"][0]["title"]
     assert len(results[28]["answer_markdown"].split()) <= 115

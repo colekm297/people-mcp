@@ -478,10 +478,10 @@ function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
   const rows = pts.map((p) => {
     const lines = wrapText(p.x, labelW, labelSize, 400, maxLines);
     const minRowH = compact ? (singleRanked ? 32 : 30) : (singleRanked ? 46 : 40);
-    const padRow = compact ? 10 : 16;
+    const padRow = compact ? (pts.length >= 12 ? 6 : 10) : 16;
     const rowH = narrow
       ? lines.length * lineH + blockH + 16
-      : Math.max(minRowH, lines.length * lineH + padRow, blockH + (compact ? 10 : 18));
+      : Math.max(minRowH, lines.length * lineH + padRow, blockH + (compact ? padRow : 18));
     const row = { lines, y: cursor, rowH };
     cursor += rowH;
     return row;
