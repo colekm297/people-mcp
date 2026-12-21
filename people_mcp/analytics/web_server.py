@@ -27,7 +27,7 @@ from .chat import ConversationalAnalyst
 from .engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
 from .governance import ANALYTICS_ROLES, DEFAULT_ROLE_ID, AnalyticsAccessDenied, get_role
 from .semantic import get_catalog_payload
-from .storage import DEFAULT_STATE_DB, AnalyticsStore
+from .storage import DEFAULT_STATE_DB, AnalyticsStore, dedupe_visuals
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -284,7 +284,7 @@ def create_app(
                         pass  # omit stale mis-rendered card so Visualize this can regenerate cleanly
                 else:
                     rebuilt.append(vis)
-            payload["visuals"] = rebuilt
+            payload["visuals"] = dedupe_visuals(rebuilt)
         return JSONResponse({"session": session})
 
     async def delete_session_endpoint(request: Request):

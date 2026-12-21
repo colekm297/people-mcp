@@ -19,6 +19,57 @@ DEFAULT_STATE_DB = Path(
 DEFAULT_MONTHLY_CAP_USD = float(os.environ.get("PEOPLE_ANALYTICS_MONTHLY_CAP_USD", "5.00"))
 
 
+_LEGACY_CHART_MODES = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}
+
+
+def normalize_visual_spec_key(visual: dict[str, Any]) -> str:
+    """Canonical dedup key for a visual's query_spec (normalizes legacy chart_mode and arg aliases)."""
+    kind = str((visual or {}).get("kind") or "")
+    qspec = (visual or {}).get("query_spec")
+    if not isinstance(qspec, dict):
+        return json.dumps({"kind": kind, "title": (visual or {}).get("title"), "id": (visual or {}).get("id")}, sort_keys=True)
+    tool = str(qspec.get("tool") or "").removeprefix("query_").removeprefix("run_")
+    raw_args = dict(qspec.get("args") or {})
+    if "departments" in raw_args and "department_codes" not in raw_args:
+        raw_args["department_codes"] = raw_args.pop("departments")
+    if "sub_agencies" in raw_args and "sub_agency_codes" not in raw_args:
+        raw_args["sub_agency_codes"] = raw_args.pop("sub_agencies")
+    if "chart_mode" in raw_args:
+        cm = str(raw_args["chart_mode"])
+        raw_args["chart_mode"] = _LEGACY_CHART_MODES.get(cm, cm)
+    for display_key in ("limit", "sort_by"):
+        raw_args.pop(display_key, None)
+    norm_args = {k: v for k, v in raw_args.items() if v is not None}
+    rc = qspec.get("render_config")
+    norm_rc = None
+    if isinstance(rc, dict):
+        if kind == "table":
+            norm_rc = {k: v for k, v in rc.items() if k in ("title", "subtitle", "columns")}
+        else:
+            norm_rc = rc
+    return json.dumps(
+        {"kind": kind, "visual_kind": qspec.get("visual_kind") or kind, "tool": tool, "args": norm_args, "render_config": norm_rc},
+        sort_keys=True,
+        default=str,
+    )
+
+
+def dedupe_visuals(visuals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate visuals by normalized spec key while preserving distinct tables and chart modes."""
+    seen: dict[str, int] = {}
+    out: list[dict[str, Any]] = []
+    for vis in visuals or []:
+        if not isinstance(vis, dict):
+            continue
+        key = normalize_visual_spec_key(vis)
+        if key in seen:
+            out[seen[key]] = vis
+        else:
+            seen[key] = len(out)
+            out.append(vis)
+    return out
+
+
 class AnalyticsStore:
     """Thread-safe SQLite backing store for pins, sessions, and API budget accounting."""
 
@@ -292,23 +343,23 @@ class AnalyticsStore:
                 return False
             visuals = list(payload.get("visuals") or [])
             new_kind = visual.get("kind")
-            new_tool = (visual.get("query_spec") or {}).get("tool")
-            legacy_modes = {"net_change", "span", "hiring"}
+            new_tool = str((visual.get("query_spec") or {}).get("tool") or "").removeprefix("query_").removeprefix("run_")
+            new_key = normalize_visual_spec_key(visual)
             cleaned = []
             replaced = False
             for v in visuals:
-                if v.get("query_spec") == visual.get("query_spec"):
-                    cleaned.append(visual)
-                    replaced = True
+                if not isinstance(v, dict):
                     continue
                 v_spec = v.get("query_spec") or {}
+                v_tool = str(v_spec.get("tool") or "").removeprefix("query_").removeprefix("run_")
                 v_mode = (v_spec.get("args") or {}).get("chart_mode")
-                # Replace stale legacy-mode chart or duplicate same-tool chart while keeping tables & distinct visuals
-                if (
+                same_spec = normalize_visual_spec_key(v) == new_key
+                same_chart_slot = (
                     new_kind == "chart"
                     and v.get("kind") == "chart"
-                    and (v_mode in legacy_modes or (new_tool and v_spec.get("tool") == new_tool))
-                ):
+                    and (v_mode in _LEGACY_CHART_MODES or (new_tool and v_tool == new_tool))
+                )
+                if same_spec or same_chart_slot:
                     if not replaced:
                         cleaned.append(visual)
                         replaced = True
@@ -316,7 +367,7 @@ class AnalyticsStore:
                 cleaned.append(v)
             if not replaced:
                 cleaned.append(visual)
-            payload["visuals"] = cleaned
+            payload["visuals"] = dedupe_visuals(cleaned)
             con.execute(
                 "UPDATE chat_messages SET payload_json = ? WHERE id = ?",
                 (json.dumps(payload), int(row["id"])),

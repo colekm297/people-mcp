@@ -17,7 +17,7 @@ import duckdb
 
 from ..config import PROJECT_ROOT
 from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
-from .engine import CUT_FIELDS, PeopleAnalyticsEngine
+from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .semantic import DEPARTMENTS_META, DRIVER_PLAYBOOKS, get_formulas_for_turn
 from .taxonomy import MAJOR_FUNCTIONS
 from .governance import AnalyticsAccessDenied, AnalyticsRole, get_role
@@ -133,6 +133,29 @@ def _fmt_usd(v: Any) -> str:
     return f"${int(round(float(v))):,}"
 
 
+_MONTH_NAMES = {
+    "01": "January", "02": "February", "03": "March", "04": "April",
+    "05": "May", "06": "June", "07": "July", "08": "August",
+    "09": "September", "10": "October", "11": "November", "12": "December",
+}
+
+_WORKFORCE_CUT_LABELS = {
+    "stem": "STEM roles only",
+    "non_stem": "Non-STEM roles only",
+    "supervisors": "Supervisors & Executives",
+    "ics": "Individual Contributors",
+    "senior_band": "Senior Band (GS-14/15 & SES)",
+    "high_ai": "High AI Exposure roles",
+}
+
+
+def _period_month_name(period: str) -> str:
+    p = str(period or "").replace("-", "")[:6]
+    if len(p) == 6 and p[4:] in _MONTH_NAMES:
+        return f"{_MONTH_NAMES[p[4:]]} {p[:4]}"
+    return str(period or "")
+
+
 def _extract_entities(text: str) -> dict[str, Any]:
     low = f" {text.lower()} "
     depts: list[str] = []
@@ -149,22 +172,42 @@ def _extract_entities(text: str) -> dict[str, Any]:
             funcs.append(fn)
 
     window = "13m"
-    if any(p in low for p in ("month over month", "mom", "last month", "sep 2026", "september 2026")):
+    window_explicit = False
+    is_full_span_phrase = ("august 2025" in low or "aug 2025" in low) and ("september 2026" in low or "sep 2026" in low)
+    if is_full_span_phrase or any(p in low for p in ("13 month", "13-month", "13m", "full window", "full 13")):
+        window = "13m"
+        window_explicit = True
+    elif any(p in low for p in ("month over month", "mom", "last month")) or (
+        any(p in low for p in ("sep 2026", "september 2026")) and not any(p in low for p in ("since ", "from ", "through "))
+    ):
         window = "1m"
+        window_explicit = True
     elif any(p in low for p in ("3 month", "3-month", "3m", "last quarter", "q3 2026", "past quarter")):
         window = "3m"
+        window_explicit = True
     elif any(p in low for p in ("6 month", "6-month", "6m", "half year", "past six")):
         window = "6m"
+        window_explicit = True
     elif any(p in low for p in ("12 month", "12-month", "12m", "year over year", "yoy", "past year")):
         window = "12m"
+        window_explicit = True
     elif "q4 2025" in low:
         window = "2025q4"
+        window_explicit = True
     elif "q1 2026" in low:
         window = "2026q1"
+        window_explicit = True
     elif "q2 2026" in low:
         window = "2026q2"
+        window_explicit = True
 
-    return {"departments": depts, "sub_agencies": bureaus, "functions": funcs, "window": window}
+    return {
+        "departments": depts,
+        "sub_agencies": bureaus,
+        "functions": funcs,
+        "window": window,
+        "window_explicit": window_explicit,
+    }
 
 
 def _vis_id(prefix: str = "vis") -> str:
@@ -607,6 +650,14 @@ class _Turn:
                 if t_rows:
                     visual_context = {"tool": t_name, "args": t_args, "row_count": len(t_rows)}
                     break
+        win_arg = next((t_args.get("window") for _, t_args, _ in reversed(self.sources) if isinstance(t_args, dict) and t_args.get("window")), None)
+        base_lbl = end_lbl = None
+        win_lbl = next((r.get("window_label") for r in reversed(results) if r.get("window_label")), None)
+        if win_arg:
+            bp, _, ep, wl = resolve_window(str(win_arg))
+            base_lbl = _period_month_name(bp)
+            end_lbl = _period_month_name(ep)
+            win_lbl = win_lbl or wl
         return {
             "answer_markdown": prose, "access_denied": denied, "visuals": self.visuals,
             "visual_context": visual_context,
@@ -619,8 +670,15 @@ class _Turn:
                 "pay_redacted": redacted, "redacted_fields": ["pay"] if redacted else [],
                 "datasets": list(dict.fromkeys(d for r in results for d in r.get("datasets", []))),
                 "caveats": list(dict.fromkeys(c for r in results for c in r.get("caveats", []))),
-                "window_label": next((r.get("window_label") for r in reversed(results) if r.get("window_label")), None),
-                "formulas_and_terms": get_formulas_for_turn(self.calls, prose, sum(r.get("cells_suppressed", 0) for r in results)),
+                "window_label": win_lbl,
+                "formulas_and_terms": get_formulas_for_turn(
+                    self.calls,
+                    prose,
+                    sum(r.get("cells_suppressed", 0) for r in results),
+                    base_label=base_lbl,
+                    end_label=end_lbl,
+                    window_label=win_lbl,
+                ),
                 "fallback_note": self.failure or next((r.get("fallback_reason") for r in results if r.get("fallback_reason")), None),
                 "llm_mode": "gemini", "access_denied": denied,
             },
@@ -1103,7 +1161,12 @@ class ConversationalAnalyst:
                 mode = "headcount"
             else:
                 mode = "headcount_change"
-            spec = {"tool": "workforce_summary", "args": {**args, "chart_mode": mode}, "visual_kind": "chart"}
+            q_args = dict(args)
+            if "departments" in q_args and "department_codes" not in q_args:
+                q_args["department_codes"] = q_args.pop("departments")
+            if "sub_agencies" in q_args and "sub_agency_codes" not in q_args:
+                q_args["sub_agency_codes"] = q_args.pop("sub_agencies")
+            spec = {"tool": "workforce_summary", "args": {**q_args, "chart_mode": mode}, "visual_kind": "chart"}
             vis = self._build_summary_chart(result, mode, spec)
             vis["provenance"] = {"cells_suppressed": result.get("cells_suppressed", 0), "pay_redacted": result.get("pay_redacted", False), "engine_layer": result.get("layer")}
             return vis
@@ -1239,6 +1302,11 @@ class ConversationalAnalyst:
             config = _render_config(query_spec.get("render_config", {}), result)
             return self._render({**query_spec, "render_config": config, "visual_kind": visual_kind}, result)
 
+        if "departments" in args and "department_codes" not in args:
+            args["department_codes"] = args.pop("departments")
+        if "sub_agencies" in args and "sub_agency_codes" not in args:
+            args["sub_agency_codes"] = args.pop("sub_agencies")
+
         if tool == "workforce_summary":
             raw_mode = args.pop("chart_mode", "drp_vs_quit")
             chart_mode = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}.get(raw_mode, raw_mode)
@@ -1363,7 +1431,7 @@ class ConversationalAnalyst:
                 response = turn.finish(turn.visuals[-1]["title"] if turn.visuals else
                                        "I couldn't verify a complete answer from the available data.", [])
             else:
-                response = self._local_answer(raw_q, history, role)
+                response = self._local_answer(raw_q, history, role, filters=filters)
                 prov = response["provenance"]
                 prov["llm_mode"] = "local"
                 prov["tool_summaries"] = [{"name": name, "summary": prov.get("sql_preview", "")[:160]}
@@ -1392,18 +1460,26 @@ class ConversationalAnalyst:
         payload["message_id"] = msg_id
         return payload
 
-    def _local_answer(self, raw_q, history, role):
+    def _local_answer(self, raw_q, history, role, filters: dict[str, Any] | None = None):
         q = _enrich_followup_query(raw_q, history)
         low = q.lower()
         ent = _extract_entities(q)
 
-        req_depts = ent["departments"] or None
+        f = filters if isinstance(filters, dict) else {}
+        f_dept = str(f.get("department") or "").strip().upper()
+        f_fn = str(f.get("major_function") or "").strip()
+        f_win = str(f.get("window") or "").strip()
+        f_cut = str(f.get("workforce_cut") or "").strip() or None
+
+        req_depts = ent["departments"] or ([f_dept] if f_dept else None)
         req_subs = ent["sub_agencies"] or None
-        req_funcs = ent["functions"] or None
-        window = ent["window"]
+        req_funcs = ent["functions"] or ([_normalize_major_function(f_fn)] if f_fn else None)
+        window = ent["window"] if ent.get("window_explicit") else (f_win or "13m")
 
         try:
-            response = self._route_and_execute(raw_q, low, role, req_depts, req_subs, req_funcs, window, history)
+            response = self._route_and_execute(
+                raw_q, low, role, req_depts, req_subs, req_funcs, window, history, workforce_cut=f_cut,
+            )
         except AnalyticsAccessDenied as exc:
             response = {
                 "answer_markdown": (
@@ -1440,7 +1516,38 @@ class ConversationalAnalyst:
         funcs: list[str] | None,
         window: str,
         history: list[dict[str, str]] | None,
+        *,
+        workforce_cut: str | None = None,
     ) -> dict[str, Any]:
+        # Refuse unsupported sub-population cuts in local/budget fallback instead of silently widening scope
+        if workforce_cut:
+            cut_label = _WORKFORCE_CUT_LABELS.get(workforce_cut, workforce_cut)
+            _, _, _, w_label = resolve_window(window)
+            return {
+                "answer_markdown": (
+                    f"This offline fallback cannot filter **{cut_label}** accurately for that question without widening the scope to all employees. "
+                    f"Clear the **Workforce cut** filter in the right-hand panel (or retry when the live AI analyst is active) to run that sub-population slice."
+                ),
+                "access_denied": False,
+                "visuals": [],
+                "visual_context": None,
+                "provenance": {
+                    "engine_layer": "Filter Scope Guard",
+                    "tools_called": ["filter_scope_check"],
+                    "datasets": [],
+                    "role_scope": role.scope_summary,
+                    "window_label": w_label,
+                    "formulas_and_terms": [],
+                    "pay_redacted": False,
+                    "cells_suppressed": 0,
+                    "fallback_note": f"Unsupported local workforce_cut={workforce_cut}",
+                    "caveats": [],
+                    "sql_preview": f"Declined unsupported offline filter workforce_cut={workforce_cut}",
+                    "llm_mode": "local",
+                },
+                "followups": [],
+            }
+
         # 0. Quick Factual Single-Entity Question (returns concise plain prose — NO forced chart/table!)
         is_quick_fact = (
             (low.startswith("how many ") or low.startswith("what is the headcount") or low.startswith("what's the headcount"))
@@ -1448,9 +1555,13 @@ class ConversationalAnalyst:
             and (bool(subs) or bool(depts) or role.scope_level == "sub_agency_code")
         )
         if is_quick_fact:
+            base_p, _, end_p, w_label = resolve_window(window)
+            start_lbl = _period_month_name(base_p)
+            end_lbl = _period_month_name(end_p)
             gb = "sub_agency" if (subs or role.scope_level == "sub_agency_code") else "department"
             res = self.engine.query_workforce_summary(
-                role, group_by=gb, window=window, department_codes=depts, sub_agency_codes=subs, include_pay=True, limit=5
+                role, group_by=gb, window=window, department_codes=depts, sub_agency_codes=subs,
+                major_functions=funcs, include_pay=True, limit=5,
             )
             if res["rows"]:
                 r = res["rows"][0]
@@ -1459,9 +1570,10 @@ class ConversationalAnalyst:
                     pay_bit = " Pay is redacted under your current role."
                 elif r.get("avg_annual_pay"):
                     pay_bit = f" Average reported pay is {_fmt_usd(r['avg_annual_pay'])}."
+                dir_word = "down from" if (r.get("net_change") or 0) < 0 else ("up from" if (r.get("net_change") or 0) > 0 else "unchanged from")
                 draft = (
-                    f"**{_short_name(r['name'])}** has **{_fmt_int(r['headcount'])} active employees** as of September 2026 "
-                    f"(down from {_fmt_int(r['hc_start'])} in August 2025, a **{r['net_change_pct']:+.1f}%** net shift). "
+                    f"**{_short_name(r['name'])}** had **{_fmt_int(r['headcount'])} active employees** as of {end_lbl} "
+                    f"({dir_word} {_fmt_int(r['hc_start'])} in {start_lbl}, a **{r['net_change_pct']:+.1f}%** net shift). "
                     f"Over {res['window_label']}, it recorded {_fmt_int(r['core_vol_quits'])} regular voluntary quits "
                     f"({r['core_vol_attrition_pct']:.1f}%), {_fmt_int(r['drp_exits'])} Deferred Resignations ({r['drp_takeup_pct']:.1f}%), "
                     f"and {_fmt_int(r['hires'])} new hires (backfill ratio {r.get('backfill_ratio') or 0:.2f}x).{pay_bit}"
@@ -1470,11 +1582,21 @@ class ConversationalAnalyst:
                     "answer_markdown": draft,
                     "access_denied": False,
                     "visuals": [],
+                    "visual_context": {
+                        "tool": "query_workforce_summary",
+                        "args": {k: v for k, v in {"group_by": gb, "window": window, "departments": depts, "sub_agencies": subs, "major_functions": funcs, "limit": 5}.items() if v is not None},
+                        "row_count": len(res["rows"]),
+                    },
                     "provenance": {
                         "engine_layer": res["layer"],
                         "tools_called": ["query_workforce_summary"],
                         "datasets": res["datasets"],
                         "role_scope": role.scope_summary,
+                        "window_label": res["window_label"],
+                        "formulas_and_terms": get_formulas_for_turn(
+                            ["query_workforce_summary"], draft, res["cells_suppressed"],
+                            base_label=start_lbl, end_label=end_lbl, window_label=w_label,
+                        ),
                         "pay_redacted": res["pay_redacted"],
                         "cells_suppressed": res["cells_suppressed"],
                         "fallback_note": None,
@@ -2189,37 +2311,91 @@ class ConversationalAnalyst:
         if not visuals and chart_mode != "headcount_change":
             visuals = [self._build_summary_chart(res, chart_mode, qspec_c), self._build_summary_table(res, qspec_t)]
         rows = res["rows"]
+        base_p, _, end_p, w_label = resolve_window(window)
+        start_lbl = _period_month_name(base_p)
+        end_lbl = _period_month_name(end_p)
         if rows:
-            tot_hc = sum(r["headcount"] for r in rows if r.get("headcount") is not None)
-            tot_start = sum(r["hc_start"] for r in rows if r.get("hc_start") is not None)
+            # If grouped by sub_agency with a full top-15 page, read exact scope totals at department level so nothing is truncated
+            scope_totals = res.get("totals") or {}
+            if gb == "sub_agency" and depts and len(rows) >= 15:
+                dept_tot = self.engine.query_workforce_summary(
+                    role, group_by="department", window=window, department_codes=depts,
+                    major_functions=funcs, include_pay=False, limit=15,
+                )
+                scope_totals = dept_tot.get("totals") or scope_totals
+            tot_hc = int(scope_totals.get("total_headcount", sum(r["headcount"] for r in rows if r.get("headcount") is not None)))
+            tot_start = int(scope_totals.get("total_start_headcount", sum(r["hc_start"] for r in rows if r.get("hc_start") is not None)))
             tot_net = tot_hc - tot_start
             tot_net_pct = round(100.0 * tot_net / tot_start, 1) if tot_start else 0.0
-            tot_drp = sum(r["drp_exits"] for r in rows if r.get("drp_exits") is not None)
-            tot_quits = sum(r["core_vol_quits"] for r in rows if r.get("core_vol_quits") is not None)
+            tot_drp = int(scope_totals.get("total_drp_exits", sum(r["drp_exits"] for r in rows if r.get("drp_exits") is not None)))
+            tot_quits = int(scope_totals.get("total_core_vol_quits", sum(r["core_vol_quits"] for r in rows if r.get("core_vol_quits") is not None)))
             lead = rows[0]
             if chart_mode == "headcount_change":
+                if depts and len(depts) == 1:
+                    scope_lead = f"In **{_DEPT_CODE_NAMES.get(depts[0], depts[0])}**"
+                    if funcs and len(funcs) == 1:
+                        scope_lead += f" ({funcs[0]})"
+                elif funcs and len(funcs) == 1:
+                    scope_lead = f"In **{funcs[0]}**"
+                elif role.scope_level == "sub_agency_code":
+                    scope_lead = f"In **{role.scope_summary}**"
+                else:
+                    scope_lead = "Across this scope"
+                net_noun = "net decrease" if tot_net < 0 else ("net increase" if tot_net > 0 else "net change")
                 valid_changes = [r for r in rows if r.get("net_change") is not None and r.get("net_change_pct") is not None]
-                biggest_abs = min(valid_changes, key=lambda r: r["net_change"]) if valid_changes else lead
-                biggest_pct = min(valid_changes, key=lambda r: r["net_change_pct"]) if valid_changes else lead
-                second_pct = sorted(valid_changes, key=lambda r: r["net_change_pct"])[1] if len(valid_changes) > 1 else None
-                second_bit = (
-                    f", followed by **{_short_name(second_pct['name'])}** (**{second_pct['net_change_pct']:+.1f}%**, {second_pct['net_change']:+,})"
-                    if second_pct and second_pct["code"] != biggest_pct["code"]
-                    else ""
-                )
+                neg_changes = [r for r in valid_changes if r["net_change"] < 0]
+                pos_changes = [r for r in valid_changes if r["net_change"] > 0]
+                mover_sentence = ""
+                if len(valid_changes) > 1:
+                    if neg_changes:
+                        biggest_abs = min(neg_changes, key=lambda r: r["net_change"])
+                        biggest_pct = min(neg_changes, key=lambda r: r["net_change_pct"])
+                        pct_sorted = sorted(neg_changes, key=lambda r: r["net_change_pct"])
+                        second_pct = next((r for r in pct_sorted if r["code"] != biggest_pct["code"]), None)
+                        second_bit = (
+                            f", followed by **{_short_name(second_pct['name'])}** (**{second_pct['net_change_pct']:+.1f}%**, {second_pct['net_change']:+,})"
+                            if second_pct
+                            else ""
+                        )
+                        if biggest_abs["code"] == biggest_pct["code"]:
+                            mover_sentence = (
+                                f" **{_short_name(biggest_abs['name'])}** led both absolute and percentage contraction "
+                                f"(**{biggest_abs['net_change']:+,}**, **{biggest_abs['net_change_pct']:+.1f}%**){second_bit}."
+                            )
+                        else:
+                            mover_sentence = (
+                                f" **{_short_name(biggest_abs['name'])}** had the largest absolute headcount drop (**{biggest_abs['net_change']:+,}**, "
+                                f"{biggest_abs['net_change_pct']:+.1f}%), while **{_short_name(biggest_pct['name'])}** saw the steepest percentage contraction "
+                                f"(**{biggest_pct['net_change_pct']:+.1f}%**, {biggest_pct['net_change']:+,}){second_bit}."
+                            )
+                    elif pos_changes:
+                        top_abs = max(pos_changes, key=lambda r: r["net_change"])
+                        top_pct = max(pos_changes, key=lambda r: r["net_change_pct"])
+                        if top_abs["code"] == top_pct["code"]:
+                            mover_sentence = (
+                                f" **{_short_name(top_abs['name'])}** led both absolute and percentage growth "
+                                f"(**{top_abs['net_change']:+,}**, **{top_abs['net_change_pct']:+.1f}%**)."
+                            )
+                        else:
+                            mover_sentence = (
+                                f" **{_short_name(top_abs['name'])}** added the most employees (**{top_abs['net_change']:+,}**, "
+                                f"{top_abs['net_change_pct']:+.1f}%), while **{_short_name(top_pct['name'])}** posted the fastest percentage growth "
+                                f"(**{top_pct['net_change_pct']:+.1f}%**, {top_pct['net_change']:+,})."
+                            )
                 draft = (
-                    f"Across this scope, active headcount moved from **{_fmt_int(tot_start)}** in the August 2025 baseline "
-                    f"to **{_fmt_int(tot_hc)}** in September 2026 — a net change of **{tot_net:+,} employees ({tot_net_pct:+.1f}%)**. "
-                    f"**{_short_name(biggest_abs['name'])}** had the largest absolute headcount drop (**{biggest_abs['net_change']:+,}**, "
-                    f"{biggest_abs['net_change_pct']:+.1f}%), while **{_short_name(biggest_pct['name'])}** saw the steepest percentage contraction "
-                    f"(**{biggest_pct['net_change_pct']:+.1f}%**, {biggest_pct['net_change']:+,}){second_bit}.\n\n"
-                    f"Over the {res['window_label']} activity window, these shifts occurred alongside **{_fmt_int(tot_drp)}** Deferred Resignation Program (DRP) buyout exits "
-                    f"and **{_fmt_int(tot_quits)}** regular core voluntary quits."
+                    f"{scope_lead}, active headcount moved from **{_fmt_int(tot_start)}** in {start_lbl} "
+                    f"to **{_fmt_int(tot_hc)}** in {end_lbl} — a {net_noun} of **{tot_net:+,} employees ({tot_net_pct:+.1f}%)**.{mover_sentence}"
                 )
+                asks_exits = any(k in low for k in ("drp", "deferred", "quit", "attrition", "separation", "buyout"))
+                if asks_exits:
+                    draft += (
+                        f"\n\nOver the {w_label} activity window, these shifts occurred alongside **{_fmt_int(tot_drp)}** Deferred Resignation Program (DRP) buyout exits "
+                        f"and **{_fmt_int(tot_quits)}** regular core voluntary quits."
+                    )
             elif chart_mode == "span_of_control":
                 draft = (
                     f"Across this scope ({_fmt_int(tot_hc)} active employees), **{_short_name(lead['name'])}** has the widest manager span of control "
-                    f"at **{lead['span_of_control']:.1f} individual contributors per manager** ({lead['span_shift']:+.2f} shift since August 2025), "
+                    f"at **{lead['span_of_control']:.1f} individual contributors per manager** ({lead['span_shift']:+.2f} shift since {start_lbl}), "
                     f"with managers making up **{lead['manager_share_pct']:.1f}%** of headcount."
                 )
             elif chart_mode == "hiring_vs_seps":
@@ -2273,7 +2449,14 @@ class ConversationalAnalyst:
                 "datasets": res["datasets"],
                 "role_scope": role.scope_summary,
                 "window_label": res["window_label"],
-                "formulas_and_terms": get_formulas_for_turn(["query_workforce_summary"], draft, res["cells_suppressed"]),
+                "formulas_and_terms": get_formulas_for_turn(
+                    ["query_workforce_summary"],
+                    draft,
+                    res["cells_suppressed"],
+                    base_label=start_lbl,
+                    end_label=end_lbl,
+                    window_label=w_label,
+                ),
                 "pay_redacted": res["pay_redacted"],
                 "cells_suppressed": res["cells_suppressed"],
                 "fallback_note": None,
@@ -2291,6 +2474,9 @@ class ConversationalAnalyst:
     @staticmethod
     def _build_summary_chart(res: dict[str, Any], chart_mode: str, qspec: dict[str, Any]) -> dict[str, Any]:
         chart_mode = {"net_change": "headcount_change", "span": "span_of_control", "hiring": "hiring_vs_seps"}.get(chart_mode, chart_mode)
+        norm_args = dict((qspec or {}).get("args") or {})
+        norm_args["chart_mode"] = chart_mode
+        qspec = {**(qspec or {}), "args": norm_args}
         rows = [r for r in res["rows"][:12] if r.get("headcount") is not None]
         if chart_mode == "stacked_seps":
             return {
@@ -2348,11 +2534,12 @@ class ConversationalAnalyst:
                 "query_spec": qspec,
             }
         if chart_mode == "headcount_change":
+            ordered = sorted(rows, key=lambda r: (r.get("net_change_pct") if r.get("net_change_pct") is not None else 0.0, str(r.get("name", ""))))
             return {
                 "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
                 "title": "Net Headcount Change (%)", "subtitle": res["window_label"],
                 "x_label": "Net Change (%)", "y_label": "", "unit": "pct",
-                "series": [{"name": "Net Headcount Change", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("net_change_pct") or 0, "n": r.get("headcount")} for r in rows]}],
+                "series": [{"name": "Net Headcount Change", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("net_change_pct") or 0, "n": r.get("headcount")} for r in ordered]}],
                 "query_spec": qspec,
             }
         return {

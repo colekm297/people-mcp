@@ -804,14 +804,22 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
 }
 
 
-def get_formulas_for_turn(tools_called: list[str], text: str, cells_suppressed: int = 0) -> list[dict[str, str]]:
+def get_formulas_for_turn(
+    tools_called: list[str],
+    text: str,
+    cells_suppressed: int = 0,
+    *,
+    base_label: str | None = None,
+    end_label: str | None = None,
+    window_label: str | None = None,
+) -> list[dict[str, str]]:
     """Select the relevant plain-English formulas and term definitions for one answer."""
     keys: list[str] = []
     tset = set(tools_called or [])
     low = (text or "").lower()
 
     if "query_workforce_summary" in tset or "query_monthly_trend" in tset or "query_workforce_cut" in tset:
-        if any(w in low for w in ("headcount", "employee", "shift", "net ", "shrink", "grew", "decrease")):
+        if any(w in low for w in ("headcount", "employee", "shift", "net ", "shrink", "grew", "decrease", "gain", "change")):
             keys.append("headcount_change")
         if any(w in low for w in ("drp", "deferred resignation", "buyout")):
             keys.append("drp")
@@ -849,7 +857,14 @@ def get_formulas_for_turn(tools_called: list[str], text: str, cells_suppressed: 
     for k in keys:
         if k not in seen and k in GLOSSARY_AND_FORMULAS:
             seen.add(k)
-            out.append(GLOSSARY_AND_FORMULAS[k])
+            entry = dict(GLOSSARY_AND_FORMULAS[k])
+            if k == "headcount_change" and base_label and end_label:
+                win_bit = f" for {window_label}" if window_label else ""
+                entry["meaning"] = (
+                    f"Total active civilian employees on federal payroll in the ending snapshot ({end_label}) "
+                    f"compared to the starting baseline snapshot ({base_label}){win_bit}."
+                )
+            out.append(entry)
     return out
 
 

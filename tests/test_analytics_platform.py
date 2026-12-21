@@ -930,4 +930,179 @@ def test_diverging_chart_sorts_losses_ascending(tmp_path):
     assert ys == [-608, -266, -166, 59]
 
 
+def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupported_cut(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    state_db = tmp_path / "state.sqlite"
+    app = create_app(db_path=DEFAULT_ANALYTICS_DB, state_db_path=state_db, audit_path=tmp_path / "audit.jsonl")
+    client = TestClient(app)
+
+    # 1. Local mode with Last quarter (3m) + Treasury filter
+    r = client.post(
+        "/api/chat",
+        json={
+            "message": "How did headcount change?",
+            "role_id": "enterprise_analyst",
+            "filters": {"window": "3m", "department": "TR", "major_function": "", "workforce_cut": ""},
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    md = body["answer_markdown"]
+    assert "83,812" in md and "83,063" in md and "-749" in md and "-0.9%" in md
+    assert "June 2026" in md and "September 2026" in md
+    assert "August 2025" not in md and "1,180,033" not in md
+    assert "Deferred Resignation" not in md
+    assert body["visuals"] == []
+    vctx = body["visual_context"]
+    assert vctx["args"]["window"] == "3m"
+    assert vctx["args"]["departments"] == ["TR"]
+    assert vctx["row_count"] == 10
+    hc_formula = body["provenance"]["formulas_and_terms"][0]["meaning"]
+    assert "June 2026" in hc_formula and "September 2026" in hc_formula
+
+    # Visualize + CSV inherit exact filtered scope and sort losses first
+    rv = client.post(
+        "/api/visualize",
+        json={"role_id": "enterprise_analyst", "question": "How did headcount change?", "visual_context": vctx},
+    )
+    assert rv.status_code == 200
+    vis = rv.json()["visual"]
+    assert "Rolling 3M" in vis["subtitle"]
+    pts = vis["series"][0]["points"]
+    assert [p["y"] for p in pts] == sorted(p["y"] for p in pts)
+
+    rc = client.post("/api/export-csv", json={"role_id": "enterprise_analyst", "visual_context": vctx})
+    assert rc.status_code == 200
+    csv_lines = [ln for ln in rc.text.strip().splitlines() if ln]
+    assert len(csv_lines) == 11  # header + 10 Treasury bureaus
+
+    # 2. Budget-capped fallback follows the exact same filtered path
+    store = AnalyticsStore(db_path=state_db)
+    store.record_usage(provider="gemini", model="gemini-2.5-flash", input_tokens=1, output_tokens=1, cost_usd=10.0)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-over-cap")
+    rb = client.post(
+        "/api/chat",
+        json={
+            "message": "How did headcount change?",
+            "role_id": "enterprise_analyst",
+            "filters": {"window": "3m", "department": "TR"},
+        },
+    )
+    assert rb.status_code == 200
+    assert "83,812" in rb.json()["answer_markdown"] and "83,063" in rb.json()["answer_markdown"]
+
+    # 3. Unsupported workforce_cut explicitly declines instead of silently widening
+    ru = client.post(
+        "/api/chat",
+        json={
+            "message": "How did headcount change?",
+            "role_id": "enterprise_analyst",
+            "filters": {"window": "3m", "department": "TR", "workforce_cut": "supervisors"},
+        },
+    )
+    assert ru.status_code == 200
+    ub = ru.json()
+    assert ub["visuals"] == []
+    assert ub["visual_context"] is None
+    assert "Supervisors & Executives" in ub["answer_markdown"]
+    assert "1,180,033" not in ub["answer_markdown"]
+
+
+def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+
+    q1 = analyst.answer(message="How did headcount change across departments in Q1 2026?", role_id="enterprise_analyst")
+    md1 = q1["answer_markdown"]
+    assert "1,226,531" in md1 and "1,198,319" in md1 and "-28,212" in md1 and "-2.3%" in md1
+    assert "December 2025" in md1 and "March 2026" in md1
+    assert "August 2025" not in md1 and "September 2026" not in md1
+    assert "Deferred Resignation" not in md1
+    f1 = q1["provenance"]["formulas_and_terms"][0]["meaning"]
+    assert "December 2025" in f1 and "March 2026" in f1
+
+    q3m = analyst.answer(message="How did headcount change across departments in the last 3 months?", role_id="enterprise_analyst")
+    md3 = q3m["answer_markdown"]
+    assert "1,205,279" in md3 and "1,180,033" in md3 and "-25,246" in md3 and "-2.1%" in md3
+    assert "June 2026" in md3 and "September 2026" in md3
+    assert "August 2025" not in md3
+    assert md3.count("Defense") == 1
+    assert "Deferred Resignation" not in md3
+
+
+def test_preexisting_legacy_and_corrected_chart_pair_dedupes_on_read_and_save_and_sorts_losses(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    state_db = tmp_path / "state.sqlite"
+    app = create_app(db_path=DEFAULT_ANALYTICS_DB, state_db_path=state_db, audit_path=tmp_path / "audit.jsonl")
+    client = TestClient(app)
+    store = AnalyticsStore(db_path=state_db)
+
+    legacy_vis = {
+        "id": "vis_old",
+        "kind": "chart",
+        "chart_type": "grouped_bar",
+        "title": "DRP vs Quits",
+        "query_spec": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m", "sort_by": "headcount", "limit": 12, "chart_mode": "net_change"}, "visual_kind": "chart"},
+        "series": [],
+    }
+    corrected_vis = {
+        "id": "vis_new",
+        "kind": "chart",
+        "chart_type": "diverging",
+        "title": "Net Headcount Change (%)",
+        "query_spec": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m", "sort_by": "headcount", "limit": 15, "chart_mode": "headcount_change"}, "visual_kind": "chart"},
+        "series": [],
+    }
+    table_vis = {
+        "id": "vis_tbl",
+        "kind": "table",
+        "title": "Workforce Summary",
+        "columns": [{"key": "name", "label": "Department", "format": "text"}],
+        "rows": [{"name": "Treasury"}],
+        "query_spec": {"tool": "workforce_summary", "args": {"group_by": "department", "window": "13m"}, "visual_kind": "table"},
+    }
+    asst_id = store.save_turn(
+        session_id="sess_dup_pair",
+        role_id="enterprise_analyst",
+        user_message="How did headcount shift across the 7 departments?",
+        assistant_payload={
+            "answer_markdown": "Headcount shifted.",
+            "visuals": [legacy_vis, corrected_vis, table_vis],
+            "visual_context": {"tool": "query_workforce_summary", "args": {"group_by": "department", "window": "13m"}},
+        },
+    )
+    # 1. GET dedupes the pre-existing pair to 1 chart + 1 table
+    r1 = client.get("/api/sessions/sess_dup_pair?role_id=enterprise_analyst")
+    assert r1.status_code == 200
+    vis_list = [m for m in r1.json()["session"]["messages"] if m["role"] == "assistant"][-1]["payload"]["visuals"]
+    charts = [v for v in vis_list if v.get("kind") == "chart"]
+    tables = [v for v in vis_list if v.get("kind") == "table"]
+    assert len(charts) == 1
+    assert len(tables) == 1
+
+    # 2. POST visualize + reload still has 1 chart + 1 table, sorted steepest loss first (Treasury -24.3% first)
+    rv = client.post(
+        "/api/visualize",
+        json={
+            "role_id": "enterprise_analyst",
+            "question": "How did headcount shift across the 7 departments?",
+            "visual_context": {"tool": "query_workforce_summary", "args": {"group_by": "department", "window": "13m"}},
+            "session_id": "sess_dup_pair",
+            "message_id": asst_id,
+        },
+    )
+    assert rv.status_code == 200
+    pts = rv.json()["visual"]["series"][0]["points"]
+    assert pts[0]["x"] == "Treasury"
+    assert [p["y"] for p in pts] == sorted(p["y"] for p in pts)
+
+    r2 = client.get("/api/sessions/sess_dup_pair?role_id=enterprise_analyst")
+    vis_after = [m for m in r2.json()["session"]["messages"] if m["role"] == "assistant"][-1]["payload"]["visuals"]
+    assert len([v for v in vis_after if v.get("kind") == "chart"]) == 1
+    assert len([v for v in vis_after if v.get("kind") == "table"]) == 1
+
+
+
 
