@@ -871,6 +871,8 @@ function appendAssistantTurn(data, question, { when = new Date(), followups = tr
             role_id: state.roleId,
             question,
             visual_context: vctx,
+            session_id: data.session_id || state.sessionId,
+            message_id: data.message_id || null,
           }),
         });
         const payload = await res.json();
@@ -1131,7 +1133,7 @@ async function openSession(id) {
       els.messages.appendChild(userNode(lastQuestion));
       state.history.push({ role: "user", content: lastQuestion });
     } else {
-      const data = m.payload || { answer_markdown: m.content };
+      const data = { ...(m.payload || { answer_markdown: m.content }), message_id: m.id, session_id: session.id };
       const isLast = !msgs.slice(i + 1).some((n) => n.role !== "user");
       lastTurn = appendAssistantTurn(data, lastQuestion, { when: new Date(m.created_at), followups: isLast });
       state.history.push({ role: "assistant", content: data.answer_markdown || m.content || "" });

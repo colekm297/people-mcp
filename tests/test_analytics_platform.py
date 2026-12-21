@@ -712,3 +712,57 @@ def test_census_diagnostic_distinguishes_fitted_held_out_and_benchmark(engine):
     assert result["leave_one_out_held_out_expected_pct"] == result["loo_predicted_pct"] == 3.51
     assert result["leave_one_out_residual_pp"] == result["loo_residual_pp"] == 11.49
     assert result["enterprise_average_benchmark_pct"] == result["benchmark_pct"] == 3.88
+
+
+def test_split_answer_preserves_as_follows_and_strips_marker():
+    from people_mcp.analytics.chat import _split_answer
+
+    raw = (
+        "Observed AI exposure breaks down across functions as follows:\n"
+        "- Data, Math & IT: 46.1%\n"
+        "- Facilities & Trades: 2.3%\n\n"
+        'FOLLOWPS: ["Which IT tasks are automated?", "Compare pay across these functions?"]'
+    )
+    prose, followups = _split_answer(raw)
+    assert "breaks down across functions as follows:" in prose
+    assert "46.1%" in prose
+    assert "2.3%" in prose
+    assert "FOLLOWPS" not in prose
+    assert len(followups) == 2
+
+
+def test_visualize_persists_chart_into_saved_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    app = create_app(
+        db_path=DEFAULT_ANALYTICS_DB,
+        state_db_path=tmp_path / "state.sqlite",
+        audit_path=tmp_path / "audit.jsonl",
+    )
+    client = TestClient(app)
+    r1 = client.post(
+        "/api/chat",
+        json={"message": "Compare DRP take-up vs regular voluntary quits by department", "role_id": "enterprise_analyst"},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    sid = d1["session_id"]
+    mid = d1["message_id"]
+    rv = client.post(
+        "/api/visualize",
+        json={
+            "role_id": "enterprise_analyst",
+            "question": "Compare DRP take-up vs regular voluntary quits by department",
+            "visual_context": {"tool": "query_workforce_summary", "args": {"group_by": "department", "window": "13m"}},
+            "session_id": sid,
+            "message_id": mid,
+        },
+    )
+    assert rv.status_code == 200
+    vis = rv.json()["visual"]
+    assert vis["kind"] == "chart"
+    rs = client.get(f"/api/sessions/{sid}?role_id=enterprise_analyst")
+    assert rs.status_code == 200
+    msgs = rs.json()["session"]["messages"]
+    asst = [m for m in msgs if m["role"] == "assistant"][-1]
+    assert any(v.get("title") == vis["title"] for v in asst["payload"].get("visuals", []))
+

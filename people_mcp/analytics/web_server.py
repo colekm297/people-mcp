@@ -285,8 +285,16 @@ def create_app(
             return JSONResponse({"error": "visual_context is required"}, status_code=400)
         role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
         question = str(body.get("question") or "")
+        session_id = str(body.get("session_id") or "").strip()
+        message_id = body.get("message_id")
         try:
             visual = await run_in_threadpool(analyst.visualize_context, role, vctx, question=question)
+            if session_id:
+                store.append_visual_to_message(
+                    session_id=session_id,
+                    message_id=int(message_id) if message_id else None,
+                    visual=visual,
+                )
             return JSONResponse({"visual": visual})
         except AnalyticsAccessDenied as exc:
             return JSONResponse({"error": str(exc), "access_denied": True}, status_code=403)

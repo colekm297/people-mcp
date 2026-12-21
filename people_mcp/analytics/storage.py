@@ -229,7 +229,7 @@ class AnalyticsStore:
         role_id: str,
         user_message: str,
         assistant_payload: dict[str, Any],
-    ) -> None:
+    ) -> int:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._connect() as con:
             con.execute(
@@ -244,7 +244,7 @@ class AnalyticsStore:
                 "INSERT INTO chat_messages (session_id, created_at, role, content, payload_json) VALUES (?, ?, ?, ?, ?)",
                 (session_id, now, "user", user_message, None),
             )
-            con.execute(
+            cur = con.execute(
                 "INSERT INTO chat_messages (session_id, created_at, role, content, payload_json) VALUES (?, ?, ?, ?, ?)",
                 (
                     session_id,
@@ -254,6 +254,51 @@ class AnalyticsStore:
                     json.dumps(assistant_payload),
                 ),
             )
+            msg_id = int(cur.lastrowid or 0)
+            if msg_id:
+                stored = {**assistant_payload, "message_id": msg_id}
+                con.execute(
+                    "UPDATE chat_messages SET payload_json = ? WHERE id = ?",
+                    (json.dumps(stored), msg_id),
+                )
+            return msg_id
+
+    def append_visual_to_message(
+        self,
+        *,
+        session_id: str,
+        message_id: int | None,
+        visual: dict[str, Any],
+    ) -> bool:
+        """Persist an on-demand 'Visualize this' chart directly into the saved conversation turn."""
+        if not session_id:
+            return False
+        with self._connect() as con:
+            if message_id:
+                row = con.execute(
+                    "SELECT id, payload_json FROM chat_messages WHERE id = ? AND session_id = ? AND role = 'assistant'",
+                    (int(message_id), session_id),
+                ).fetchone()
+            else:
+                row = con.execute(
+                    "SELECT id, payload_json FROM chat_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            if not row or not row["payload_json"]:
+                return False
+            try:
+                payload = json.loads(row["payload_json"])
+            except Exception:
+                return False
+            visuals = list(payload.get("visuals") or [])
+            if not any(v.get("query_spec") == visual.get("query_spec") for v in visuals):
+                visuals.append(visual)
+            payload["visuals"] = visuals
+            con.execute(
+                "UPDATE chat_messages SET payload_json = ? WHERE id = ?",
+                (json.dumps(payload), int(row["id"])),
+            )
+            return True
 
     def list_sessions(self, *, role_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as con:

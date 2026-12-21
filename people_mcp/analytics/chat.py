@@ -325,7 +325,7 @@ For drivers mention validation (in-sample R² vs 5-fold CV R²) and fallback whe
 When calling attach_visual, ALWAYS supply a concise, plain-English title (never leave title empty).
 When comparing automated vs augmented AI tasks, cite concrete examples from BOTH top_automated_tasks and top_augmented_tasks returned by query_ai_tasks.
 Never query information_schema or system catalogs in SQL — use only the exact governed tables and columns below.
-Lead with a clear, rich, conversational narrative — write like a sharp people-analytics partner explaining what actually happened, why it matters, and which departments or groups stand out (using concise paragraphs or crisp bullet points where helpful).
+Lead with the concrete findings and actual numbers in sentence one — NEVER open with empty filler like "varies significantly" or "varies widely" without immediately giving the specific highs, lows, and figures. Write like a sharp people-analytics partner explaining what actually happened, why it matters, and which departments or groups stand out (using concise paragraphs or crisp bullet points where helpful).
 Only call attach_visual when the user EXPLICITLY asks for a chart, plot, graph, scatter, visual, or table (e.g. "chart", "plot", "graph", "visualize", "show a chart", "put that in a table"). Do NOT attach unsolicited tables or charts on general conversational questions — the UI gives the user a one-tap "Visualize this" button on every answer!
 When the user explicitly asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
 For an individual bureau use group_by=sub_agency. Do not repeat successful lookups or attachments.
@@ -352,7 +352,8 @@ Exact governed schema:
 
 
 def _split_answer(text):
-    m = re.search(r"(?i)\n*FOLLOW-?U?P?S?\s*:", text)
+    # Match only a standalone line-start FOLLOWUPS:/FOLLOWPS: marker followed by a JSON array (never English "as follows:")
+    m = re.search(r"(?m)^\s*FOLLOW-?U?PS\s*:\s*(?=\[|```)", text, flags=re.IGNORECASE)
     if m:
         prose, suffix = text[:m.start()], text[m.end():]
     else:
@@ -360,7 +361,8 @@ def _split_answer(text):
     followups = []
     if m:
         try:
-            items = json.loads(suffix.strip().strip(chr(96)))
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", suffix.strip())
+            items = json.loads(cleaned)
             if isinstance(items, list):
                 followups = [s.strip() for s in items if isinstance(s, str) and s.strip()][:3]
         except ValueError:
@@ -1229,8 +1231,15 @@ class ConversationalAnalyst:
             latency_ms=round(1000 * (time.monotonic() - started)), monthly_spent_usd=budget["spent_usd"],
             monthly_cap_usd=budget["cap_usd"], api_rounds=turn.rounds, usage_by_round=turn.usage,
         )
-        payload = {"session_id": sid, "role": role.as_dict(), **response}
-        self.store.save_turn(session_id=sid, role_id=role.id, user_message=raw_q, assistant_payload=payload)
+        payload = {
+            "session_id": sid,
+            "role": role.as_dict(),
+            "is_followup": bool(history),
+            "filters_applied": filters or {},
+            **response,
+        }
+        msg_id = self.store.save_turn(session_id=sid, role_id=role.id, user_message=raw_q, assistant_payload=payload)
+        payload["message_id"] = msg_id
         return payload
 
     def _local_answer(self, raw_q, history, role):
