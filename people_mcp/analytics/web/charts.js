@@ -318,7 +318,7 @@ export function renderChart(container, spec, tooltipEl, { animate = true } = {})
   const legend = document.createElement("div");
   legend.className = "chart-legend";
   if (type === "diverging") {
-    const pts = series[0].points || [];
+    const pts = (series[0].points || []).filter((p) => p.y != null);
     const hasCi = pts.some((p) => p.meta && p.meta.ci_low != null && p.meta.ci_high != null);
     const sameSign = pts.length > 1 && !hasCi && (pts.every((p) => Number(p.y) <= 0) || pts.every((p) => Number(p.y) >= 0));
     if (!sameSign) {
@@ -417,6 +417,14 @@ function rowLayout(labels, W, narrow, leftPad, size = 13) {
   });
 }
 
+// Reserve enough room for the complete note when the value column is empty.
+function missingTrack(svg, x, y, w, h, note) {
+  const label = note || "Suppressed (n < 5)";
+  const width = Math.min(Number(svg.getAttribute("width")) - x - 2, Math.max(w, Math.ceil(textWidth(label, 13, 600)) + 20));
+  svg.appendChild(el("rect", { x, y, width, height: h, rx: 2, fill: PALETTE.grid }));
+  svg.appendChild(el("text", { x: x + 10, y: y + h / 2 + 5, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, label));
+}
+
 function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
   // One full-width editorial ranked bar per row, or a tight group of bars per row for multi-series.
   const series = spec.series;
@@ -485,12 +493,11 @@ function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
       const pt = s.points[idx] || {};
       const barY = top + si * (barH + gap);
       const textY = barY + barH / 2 + 5;
-      if (singleRanked) {
+      if (singleRanked && pt.y != null) {
         svg.appendChild(el("rect", { x: leftPad, y: barY, width: plotW, height: barH, rx: 2, fill: PALETTE.grid }));
       }
       if (pt.y === null || pt.y === undefined) {
-        const noteText = pt.note || "Suppressed (n < 5)";
-        svg.appendChild(el("text", { x: leftPad + 10, y: textY, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, noteText));
+        missingTrack(svg, leftPad, barY, plotW, barH, pt.note);
         return;
       }
       const val = Number(pt.y) || 0;
@@ -578,10 +585,10 @@ function buildDivergingChart(spec, tooltipEl, W) {
         barY = mid - barH / 2;
       }
       const textY = barY + barH / 2 + 5;
-      svg.appendChild(el("rect", { x: plotL, y: barY, width: plotW, height: barH, rx: 2, fill: PALETTE.grid }));
       if (p.y === null || p.y === undefined) {
-        svg.appendChild(el("text", { x: plotL + 10, y: textY, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, p.note || "Suppressed (n < 5)"));
+        missingTrack(svg, plotL, barY, plotW, barH, p.note);
       } else {
+        svg.appendChild(el("rect", { x: plotL, y: barY, width: plotW, height: barH, rx: 2, fill: PALETTE.grid }));
         const val = Number(p.y) || 0;
         const barW = Math.max(3, (Math.abs(val) / maxAbs) * plotW);
         const isLead = idx === leadIdx;
@@ -604,7 +611,10 @@ function buildDivergingChart(spec, tooltipEl, W) {
 
   const narrow = W < 520;
   const labelCol = narrow ? 0 : Math.round(Math.min(260, Math.max(170, W * 0.32)));
-  const sidePad = 58; // room for the value labels on each end
+  // Include the sign and unit in the space reserved for the outermost value.
+  const sidePad = Math.max(58, ...nonNullPts.map((p) =>
+    Math.ceil(textWidth(signed(Number(p.y), spec.unit), 13, 600)) + 11
+  ));
   const plotL = labelCol + sidePad;
   const plotR = W - sidePad;
   const half = (plotR - plotL) / 2;
@@ -648,6 +658,15 @@ function buildDivergingChart(spec, tooltipEl, W) {
       const mid = r.y + r.rowH / 2;
       addText(svg, labelCol - 10, mid - ((r.lines.length - 1) * 16) / 2 + 4.5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": 13, "font-weight": 400 }), 16);
       barY = mid - barH / 2;
+    }
+    if (p.y == null) {
+      const note = p.note || "Suppressed (n < 5)";
+      const left = narrow ? 4 : labelCol;
+      missingTrack(svg, left, barY, W - left - 4, barH, note);
+      const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
+      bindTooltip(hit, tooltipEl, [`<strong>${esc(p.x)}</strong>`, esc(note)]);
+      svg.appendChild(hit);
+      return;
     }
     const isPos = val >= 0;
     const barW = Math.max(2, (Math.abs(val) / maxAbs) * half);

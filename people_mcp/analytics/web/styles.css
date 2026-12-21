@@ -625,7 +625,8 @@ strong, b { font-weight: 600; }
 .brief-turn.has-visual {
   max-width: none;
   grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
-  gap: clamp(24px, 3.8vw, 52px);
+  column-gap: clamp(24px, 3.8vw, 52px);
+  row-gap: 16px;
   align-items: start;
 }
 
@@ -750,9 +751,10 @@ strong, b { font-weight: 600; }
 }
 
 .followups {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   padding-top: 2px;
 }
 

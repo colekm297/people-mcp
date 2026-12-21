@@ -384,7 +384,7 @@ Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using
 Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor.
 Bureaus: {", ".join(k+"="+v[0] for k,v in BUREAU_ALIASES.items())}.
 Functions: {" | ".join(MAJOR_FUNCTIONS)}.
-OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m (All dates). 12m starts Oct 2025 — IMPORTANT: September 2025 was the main 2025 DRP buyout wave (~78K exits on Sep 30, 2025), so unless the user explicitly asks for "past 12 months" / "trailing 12m" / "last year" or a sidebar filter sets 12m, use window="13m" for general DRP or "this year" questions so you don't drop the main DRP wave!
+OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m (All dates). 12m starts Oct 2025 — IMPORTANT: September 2025 was the main 2025 DRP buyout wave (~78K exits on Sep 30, 2025), so unless the user explicitly asks for "past 12 months" / "trailing 12m" / "last year" or a sidebar filter sets 12m, use window="13m" for general DRP or "this year" questions so you don't drop the main DRP wave, AND state the exact date span explicitly right in your opening sentence (e.g., "From September 2025 through September 2026 (including the September 2025 DRP wave)...").
 FEVS 2022–24, O*NET 31.1, Anthropic Economic Index Dec 2026. Prefer specialized tools, use SQL for intersections.
 DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Include SUM(cnt)::BIGINT AS headcount
 for grouped atomic facts. run_governed_sql ONLY allows atomic views (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment) — pre-aggregated cube_* tables are blocked so median-of-medians and rate-of-rates cannot happen. Use pre-built tools for cube rollups.
@@ -958,6 +958,8 @@ class ConversationalAnalyst:
         if tool == "payroll_impact" and (not keys or keys == ["headcount"] or keys == ["drp_reported_payroll_m"] or keys == ["active_payroll_delta_m"]):
             p_mode = "active_payroll_delta" if keys == ["active_payroll_delta_m"] else "drp_payroll"
             built = self._build_payroll_impact_chart(result, spec, mode=p_mode)
+            if not (built.get("series") and any(p.get("y") is not None for p in built["series"][0].get("points", []))):
+                raise ValueError("No reported numeric pay values available to chart in this scope.")
             custom_title = (config.get("title") or "").strip()
             if (
                 custom_title
@@ -2211,7 +2213,7 @@ class ConversationalAnalyst:
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
-                "visuals": [chart] if chart["series"] and chart["series"][0]["points"] else [],
+                "visuals": [chart] if chart["series"] and any(p.get("y") is not None for p in chart["series"][0]["points"]) else [],
                 "visual_context": {
                     "tool": "query_payroll_impact",
                     "args": {"group_by": gb, "window": window, "departments": depts, "sub_agencies": subs, "major_functions": funcs, "limit": 15},
@@ -2935,7 +2937,7 @@ class ConversationalAnalyst:
                 if short_tool == "payroll_impact":
                     mode = "active_payroll_delta" if any(k in q_low for k in ("active payroll", "total payroll", "payroll change", "payroll shift")) else "drp_payroll"
                     vis = self._build_payroll_impact_chart(result, {"tool": "payroll_impact", "args": {**args, "chart_mode": mode}, "visual_kind": "chart"}, mode=mode)
-                    return vis if vis.get("series") and vis["series"][0].get("points") else None
+                    return vis if vis.get("series") and any(p.get("y") is not None for p in vis["series"][0].get("points", [])) else None
                 if short_tool == "pay_analysis":
                     vis = self._build_pay_chart(result, {"tool": "pay_analysis", "args": args, "visual_kind": "chart"})
                     return vis if vis.get("series") and vis["series"][0].get("points") else None
@@ -3031,20 +3033,28 @@ class ConversationalAnalyst:
             )
             redacted = [
                 r for r in res["rows"][:12]
-                if r.get("active_payroll_delta_m") is None and (r.get("headcount") or 0) > 0 and (r.get("active_pay_coverage_pct") or 0) == 0
+                if r.get("active_payroll_delta_m") is None
+                and (r.get("headcount") or 0) > 0
+                and r.get("active_pay_coverage_pct") is not None
+                and r["active_pay_coverage_pct"] == 0
             ]
-            points = [
-                {"x": _short_name(r["name"]), "y": r["active_payroll_delta_m"], "n": r.get("headcount")}
-                for r in reported
-            ] + [
-                {
-                    "x": _short_name(r["name"]),
-                    "y": None,
-                    "n": r.get("headcount"),
-                    "note": f"Pay redacted by OPM ({fmt_k(r.get('headcount'))} staff)",
-                }
-                for r in redacted
-            ]
+            points = (
+                [
+                    {"x": _short_name(r["name"]), "y": r["active_payroll_delta_m"], "n": r.get("headcount")}
+                    for r in reported
+                ]
+                + [
+                    {
+                        "x": _short_name(r["name"]),
+                        "y": None,
+                        "n": r.get("headcount"),
+                        "note": f"Pay redacted by OPM ({fmt_k(r.get('headcount'))} staff)",
+                    }
+                    for r in redacted
+                ]
+                if reported
+                else []
+            )
             base_lbl = _period_month_name(res.get("base_period", "202508"))
             end_lbl = _period_month_name(res.get("end_period", "202609"))
             short_snap = f"{base_lbl[:3]} {base_lbl.split()[-1]} to {end_lbl[:3]} {end_lbl.split()[-1]}"
@@ -3063,20 +3073,28 @@ class ConversationalAnalyst:
         )
         redacted = [
             r for r in res["rows"][:12]
-            if r.get("drp_reported_payroll_m") is None and (r.get("drp_exits") or 0) >= 5 and (r.get("drp_pay_coverage_pct") or 0) == 0
+            if r.get("drp_reported_payroll_m") is None
+            and (r.get("drp_exits") or 0) >= 5
+            and r.get("drp_pay_coverage_pct") is not None
+            and r["drp_pay_coverage_pct"] == 0
         ]
-        points = [
-            {"x": _short_name(r["name"]), "y": r["drp_reported_payroll_m"], "n": r.get("drp_pay_reported")}
-            for r in reported
-        ] + [
-            {
-                "x": _short_name(r["name"]),
-                "y": None,
-                "n": r.get("drp_exits"),
-                "note": f"Pay redacted by OPM ({fmt_k(r.get('drp_exits'))} DRP exits)",
-            }
-            for r in redacted
-        ]
+        points = (
+            [
+                {"x": _short_name(r["name"]), "y": r["drp_reported_payroll_m"], "n": r.get("drp_pay_reported")}
+                for r in reported
+            ]
+            + [
+                {
+                    "x": _short_name(r["name"]),
+                    "y": None,
+                    "n": r.get("drp_exits"),
+                    "note": f"Pay redacted by OPM ({fmt_k(r.get('drp_exits'))} DRP exits)",
+                }
+                for r in redacted
+            ]
+            if reported
+            else []
+        )
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
             "title": "DRP Exiting Annualized Base Payroll",

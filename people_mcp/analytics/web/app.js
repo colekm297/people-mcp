@@ -1118,7 +1118,7 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
 
   narrative.appendChild(footer);
 
-  const asks = followups ? (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 3) : [];
+  const asks = followups ? (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 2) : [];
   if (asks.length) {
     const fWrap = document.createElement("div");
     fWrap.className = "followups";
@@ -1131,7 +1131,7 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
       b.addEventListener("click", () => sendMessage(fq));
       fWrap.appendChild(b);
     });
-    narrative.appendChild(fWrap);
+    turn.appendChild(fWrap);
   }
 
   if (!turn.parentNode) els.messages.appendChild(turn);

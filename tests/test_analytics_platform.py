@@ -1387,6 +1387,20 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
         for r in tr3["rows"]
     )
 
+    # 10. Defense-only DRP and Past-month DRP (where non-redacted rows were suppressed) must NOT attach empty/mislabeled charts
+    r_dod = client.post(
+        "/api/chat",
+        json={"message": "How much payroll left via DRP?", "role_id": "enterprise_analyst", "filters": {"department": "DOD"}},
+    )
+    assert r_dod.status_code == 200 and r_dod.json()["visuals"] == []
+
+    r_1m = client.post(
+        "/api/chat",
+        json={"message": "How much payroll left via DRP?", "role_id": "enterprise_analyst", "filters": {"window": "1m"}},
+    )
+    assert r_1m.status_code == 200 and r_1m.json()["visuals"] == []
+
+
 
 
 
