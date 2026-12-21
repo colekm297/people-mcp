@@ -377,7 +377,13 @@ export function renderChart(container, spec, tooltipEl, { animate = true } = {})
   const draw = (w) => {
     tooltipEl.hidden = true;
     const width = Math.min(960, Math.max(280, Math.floor(w)));
-    const build = type === "grouped_bar" && width < 520 ? buildHorizontalBarChart : builder;
+    const pts0 = series[0].points || [];
+    const slotW = (width - 64) / Math.max(pts0.length, 1);
+    const maxLabelW = Math.max(...pts0.map((p) => textWidth(p.x, 12, 400)), 0);
+    const flipGrouped = type === "grouped_bar" && (
+      width < 520 || pts0.length > 6 || maxLabelW > slotW * 1.45
+    );
+    const build = flipGrouped ? buildHorizontalBarChart : builder;
     const svg = build(spec, tooltipEl, width, colors);
     if (!entered && wrap.isConnected && wrap.clientWidth) {
       entered = true;
