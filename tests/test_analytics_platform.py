@@ -948,7 +948,7 @@ def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupport
     assert r.status_code == 200
     body = r.json()
     md = body["answer_markdown"]
-    assert "83,812" in md and "83,063" in md and "-749" in md and "-0.9%" in md
+    assert "83,812" in md and "83,063" in md and "down **749 employees (0.9%)**" in md
     assert "June 2026" in md and "September 2026" in md
     assert "August 2025" not in md and "1,180,033" not in md
     assert "Deferred Resignation" not in md
@@ -1016,7 +1016,7 @@ def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, m
 
     q1 = analyst.answer(message="How did headcount change across departments in Q1 2026?", role_id="enterprise_analyst")
     md1 = q1["answer_markdown"]
-    assert "1,226,531" in md1 and "1,198,319" in md1 and "-28,212" in md1 and "-2.3%" in md1
+    assert "1,226,531" in md1 and "1,198,319" in md1 and "down **28,212 employees (2.3%)**" in md1
     assert "December 2025" in md1 and "March 2026" in md1
     assert "August 2025" not in md1 and "September 2026" not in md1
     assert "Deferred Resignation" not in md1
@@ -1025,7 +1025,7 @@ def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, m
 
     q3m = analyst.answer(message="How did headcount change across departments in the last 3 months?", role_id="enterprise_analyst")
     md3 = q3m["answer_markdown"]
-    assert "1,205,279" in md3 and "1,180,033" in md3 and "-25,246" in md3 and "-2.1%" in md3
+    assert "1,205,279" in md3 and "1,180,033" in md3 and "down **25,246 employees (2.1%)**" in md3
     assert "June 2026" in md3 and "September 2026" in md3
     assert "August 2025" not in md3
     assert md3.count("Defense") == 1

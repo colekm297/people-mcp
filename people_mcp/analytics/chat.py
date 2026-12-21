@@ -2341,7 +2341,12 @@ class ConversationalAnalyst:
                     scope_lead = f"In **{role.scope_summary}**"
                 else:
                     scope_lead = "Across this scope"
-                net_noun = "net decrease" if tot_net < 0 else ("net increase" if tot_net > 0 else "net change")
+                if tot_net < 0:
+                    delta_phrase = f"down **{abs(tot_net):,} employees ({abs(tot_net_pct):.1f}%)**"
+                elif tot_net > 0:
+                    delta_phrase = f"up **{tot_net:,} employees ({tot_net_pct:.1f}%)**"
+                else:
+                    delta_phrase = "unchanged (**0 employees, 0.0%**)"
                 valid_changes = [r for r in rows if r.get("net_change") is not None and r.get("net_change_pct") is not None]
                 neg_changes = [r for r in valid_changes if r["net_change"] < 0]
                 pos_changes = [r for r in valid_changes if r["net_change"] > 0]
@@ -2384,7 +2389,7 @@ class ConversationalAnalyst:
                             )
                 draft = (
                     f"{scope_lead}, active headcount moved from **{_fmt_int(tot_start)}** in {start_lbl} "
-                    f"to **{_fmt_int(tot_hc)}** in {end_lbl} — a {net_noun} of **{tot_net:+,} employees ({tot_net_pct:+.1f}%)**.{mover_sentence}"
+                    f"to **{_fmt_int(tot_hc)}** in {end_lbl} — {delta_phrase}.{mover_sentence}"
                 )
                 asks_exits = any(k in low for k in ("drp", "deferred", "quit", "attrition", "separation", "buyout"))
                 if asks_exits:

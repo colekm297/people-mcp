@@ -457,7 +457,7 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
       });
     }
     const detBtn = actionButton({ iconName: "i-ledger", long: "Details", label: "How this was calculated" });
-    detBtn.addEventListener("click", () => openProvenanceDrawer(provenance, detBtn));
+    detBtn.addEventListener("click", () => openProvenanceDrawer(provenance, detBtn, visual.query_spec?.args));
     actions.appendChild(detBtn);
 
     const unpinBtn = actionButton({ iconName: "i-x", long: "Unpin" });
@@ -591,7 +591,7 @@ function section(title, html) {
   return `<div class="detail-section"><h3>${escapeHtml(title)}</h3>${html}</div>`;
 }
 
-function openProvenanceDrawer(prov, trigger) {
+function openProvenanceDrawer(prov, trigger, args = {}) {
   const p = prov || {};
   const list = (items) => `<ul>${items.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`;
   const clean = (t) => String(t ?? "").replace(/\s*\u00b7\s*/g, ", ");
@@ -614,10 +614,26 @@ function openProvenanceDrawer(prov, trigger) {
     parts.push(section("Formulas & definitions", cards));
   }
 
-  // 2. Scope & time period
-  const scopeLines = [p.role_scope || activeRole()?.scope_summary || "All 7 federal departments"];
-  if (p.window_label) scopeLines.push(`Period: ${clean(p.window_label)}`);
-  parts.push(section("Data scope", `<p>${scopeLines.map(escapeHtml).join("<br>")}</p>`));
+  // Use the saved query for this answer, even if the sidebar has since changed.
+  const scopeLines = [];
+  const departments = args?.departments ?? args?.department_codes;
+  if (Array.isArray(departments) && departments.length) {
+    scopeLines.push(departments.map(code => {
+      const dept = catalogDepartments().find(d => d.code === code);
+      return dept?.short_name || dept?.name || code;
+    }).join(", "));
+  }
+  const bureaus = args?.sub_agencies ?? args?.sub_agency_codes;
+  if (Array.isArray(bureaus) && bureaus.length) scopeLines.push(bureaus.join(", "));
+  if (Array.isArray(args?.major_functions) && args.major_functions.length) {
+    scopeLines.push(args.major_functions.join(", "));
+  }
+  const hasScope = scopeLines.length > 0;
+  if (p.window_label) scopeLines.push(clean(p.window_label));
+  if (scopeLines.length) {
+    parts.push(section(hasScope ? "Data scope" : "Time period", `<p>${scopeLines.map(escapeHtml).join("<br>")}</p>`));
+  }
+  if (!hasScope && p.role_scope) parts.push(section("Role access", `<p>${escapeHtml(p.role_scope)}</p>`));
 
   // 3. Public sources
   if ((p.datasets || []).length) parts.push(section("Public data sources", list(p.datasets)));
@@ -958,7 +974,7 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
   provBtn.type = "button";
   provBtn.className = "quiet-btn";
   provBtn.innerHTML = `${icon("i-ledger")}<span>How this was calculated</span>`;
-  provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn));
+  provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn, data.visual_context?.args));
   footer.appendChild(provBtn);
 
   let fWrap = null;
