@@ -1602,6 +1602,17 @@ def test_local_prompt_library_single_visual_and_routing(tmp_path):
     assert "Restructuring" in results[31]["visuals"][0]["title"]
     assert "Deferred Resignation" in results[32]["visuals"][0]["title"]
 
+    # Tool argument alias & casing normalization + actionable error messages prevent LLM retry loops
+    norm_res = analyst._query(
+        ent,
+        "query_workforce_summary",
+        {"group_by": "departments", "sort_by": "separation_rate_pct", "sort_order": "DESC", "departments": ["Defense", "Treasury"], "window": "13M"},
+    )
+    assert len(norm_res["rows"]) == 2
+    with pytest.raises(ValueError, match="Allowed values"):
+        analyst._query(ent, "query_workforce_summary", {"sort_by": "bogus_metric"})
+
+
 
 
 

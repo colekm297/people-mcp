@@ -833,6 +833,22 @@ class ConversationalAnalyst:
                     ).strip()
                 return turn.finish(prose, followups)
             if step == 7:
+                # If the model still emitted a tool call on the final step despite mode=NONE,
+                # run one text-only synthesis pass with tools stripped if we already have verified tool data.
+                if turn.sources and not turn.denied:
+                    synth_payload = {
+                        "systemInstruction": payload["systemInstruction"],
+                        "contents": contents + [{"role": "user", "parts": [{"text": "Stop calling tools and write a concise plain-English summary of the verified tool results above."}]}],
+                        "generationConfig": payload["generationConfig"],
+                    }
+                    synth = self._generate(synth_payload, turn)
+                    prose, followups = _split_answer("\n".join(p.get("text", "") for p in synth.get("parts", []) if not p.get("thought")))
+                    if prose:
+                        if not turn.visuals:
+                            auto_vis = self._auto_visual_from_sources(turn.sources, turn.question or "")
+                            if auto_vis:
+                                turn.visuals.append(auto_vis)
+                        return turn.finish(prose, followups)
                 break
             # Signatures bind to the exact original model turn, including thought parts.
             contents.append(content)
@@ -913,10 +929,47 @@ class ConversationalAnalyst:
         params = _PARAMETERS[name]
         kwargs = {k: v for k, v in args.items() if v is not None}
         _query_normalize_functions(kwargs)
+        # Gracefully normalize common LLM casing/alias drift before strict schema validation.
+        if "sort_order" in kwargs and isinstance(kwargs["sort_order"], str):
+            kwargs["sort_order"] = kwargs["sort_order"].strip().lower()
+        if "window" in kwargs and isinstance(kwargs["window"], str):
+            kwargs["window"] = kwargs["window"].strip().lower()
+        if "group_by" in kwargs and isinstance(kwargs["group_by"], str):
+            gb_norm = kwargs["group_by"].strip().lower()
+            kwargs["group_by"] = {
+                "departments": "department", "dept": "department", "agency": "sub_agency",
+                "bureau": "sub_agency", "bureaus": "sub_agency", "sub_agencies": "sub_agency",
+                "function": "major_function", "functions": "major_function", "major_functions": "major_function",
+            }.get(gb_norm, gb_norm)
+        if "sort_by" in kwargs and isinstance(kwargs["sort_by"], str):
+            sb_norm = kwargs["sort_by"].strip().lower()
+            kwargs["sort_by"] = {
+                "separation_rate": "total_sep_rate_pct", "separation_rate_pct": "total_sep_rate_pct",
+                "total_separation_rate": "total_sep_rate_pct", "total_sep_pct": "total_sep_rate_pct",
+                "hiring_rate": "hiring_rate_pct", "hire_rate": "hiring_rate_pct", "hire_rate_pct": "hiring_rate_pct",
+                "attrition_rate": "core_vol_attrition_pct", "core_voluntary_attrition_rate": "core_vol_attrition_pct",
+                "quit_rate": "core_vol_attrition_pct", "voluntary_quit_rate": "core_vol_attrition_pct",
+                "drp_rate": "drp_takeup_pct", "drp_takeup_rate": "drp_takeup_pct",
+                "net_headcount_change_pct": "net_change_pct", "headcount_change_pct": "net_change_pct",
+                "backfill": "backfill_ratio", "span": "span_of_control",
+            }.get(sb_norm, sb_norm)
+        if "departments" in kwargs and isinstance(kwargs["departments"], list):
+            norm_depts = []
+            for d in kwargs["departments"]:
+                ds = str(d).strip()
+                if ds.upper() in DEPARTMENTS_META:
+                    norm_depts.append(ds.upper())
+                elif ds.lower() in DEPT_ALIASES:
+                    norm_depts.append(DEPT_ALIASES[ds.lower()])
+                else:
+                    norm_depts.append(ds)
+            kwargs["departments"] = norm_depts
         for key, value in kwargs.items():
             spec = params["properties"].get(key)
-            if not spec or ("enum" in spec and value not in spec["enum"]):
-                raise ValueError(f"Invalid {key} for {name}")
+            if not spec:
+                raise ValueError(f"Unknown parameter '{key}' for {name}. Allowed parameters: {sorted(params['properties'].keys())}")
+            if "enum" in spec and value not in spec["enum"]:
+                raise ValueError(f"Invalid {key}='{value}' for {name}. Allowed values: {spec['enum']}")
             if spec["type"] == "ARRAY" and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
                 raise ValueError(f"Expected a list of strings for {key}")
             if spec["type"] == "STRING" and not isinstance(value, str):
@@ -1661,10 +1714,10 @@ class ConversationalAnalyst:
         if response is None:
             if turn.denied:
                 response = turn.finish(turn.denied, [])
-            elif turn.calls:
-                response = turn.finish(turn.visuals[-1]["title"] if turn.visuals else
-                                       "I couldn't verify a complete answer from the available data.", [])
+            elif turn.visuals:
+                response = turn.finish(turn.visuals[-1]["title"], [])
             else:
+                # Never dead-end on "I couldn't verify a complete answer" when governed local routing can answer cleanly.
                 response = self._local_answer(raw_q, history, role, filters=filters)
                 prov = response["provenance"]
                 prov["llm_mode"] = "local"
