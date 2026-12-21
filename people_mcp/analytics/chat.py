@@ -325,12 +325,13 @@ For drivers mention validation (in-sample R² vs 5-fold CV R²) and fallback whe
 When calling attach_visual, ALWAYS supply a concise, plain-English title (never leave title empty).
 When comparing automated vs augmented AI tasks, cite concrete examples from BOTH top_automated_tasks and top_augmented_tasks returned by query_ai_tasks.
 Never query information_schema or system catalogs in SQL — use only the exact governed tables and columns below.
-Use attach_visual after a successful query when requested, or when a comparison, trend, scatter or driver analysis benefits.
-When the user asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
+Lead with a clear, rich, conversational narrative — write like a sharp people-analytics partner explaining what actually happened, why it matters, and which departments or groups stand out (using concise paragraphs or crisp bullet points where helpful).
+Only call attach_visual when the user EXPLICITLY asks for a chart, plot, graph, scatter, visual, or table (e.g. "chart", "plot", "graph", "visualize", "show a chart", "put that in a table"). Do NOT attach unsolicited tables or charts on general conversational questions — the UI gives the user a one-tap "Visualize this" button on every answer!
+When the user explicitly asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
 For an individual bureau use group_by=sub_agency. Do not repeat successful lookups or attachments.
 Call attach_visual as a function call — NEVER print raw JSON objects, code blocks, or Markdown tables in your prose reply.
 Omit source_args, sql, rows and points when referring to the latest tool. The server supplies the data.
-Simple facts, advice and clarifications get prose alone. Never reproduce the visual as a Markdown table or JSON snippet in prose.
+Never reproduce the visual as a Markdown table or JSON snippet in prose.
 Use x_key and y_keys from actual rows, series_by to split a line or grouped bar by group (e.g. department_code or name when comparing multiple departments over time), or columns for tables. For driver, threshold,
 diagnostic, scatter or FEVS history charts the defaults are tailored. No numeric findings in visual titles or subtitles.
 Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using 2-3 short, specific next questions.
@@ -590,8 +591,18 @@ class _Turn:
             }.get(layer, layer))
         redacted = not self.role.can_see_pay or any(r.get("pay_redacted") for r in results)
         denied = bool(self.denied)
+        visual_context = None
+        if not denied:
+            for t_name, t_args, t_res in reversed(self.sources):
+                if t_name == "get_metric_definitions_and_playbooks":
+                    continue
+                t_rows = _result_rows(t_res)
+                if t_rows:
+                    visual_context = {"tool": t_name, "args": t_args, "row_count": len(t_rows)}
+                    break
         return {
             "answer_markdown": prose, "access_denied": denied, "visuals": self.visuals,
+            "visual_context": visual_context,
             "followups": followups,
             "provenance": {
                 "engine_layer": " + ".join(dict.fromkeys(layers)) or ("Deterministic RBAC Policy Gate" if denied else "Conversation"),
@@ -916,6 +927,159 @@ class ConversationalAnalyst:
                 fit = linear_regression([p["x"] for p in points], [p["y"] for p in points])
                 visual["trendline"] = {"slope": fit.slope, "intercept": fit.intercept}
         return visual
+
+    def visualize_context(
+        self,
+        role: AnalyticsRole,
+        visual_context: dict[str, Any],
+        *,
+        question: str = "",
+    ) -> dict[str, Any]:
+        """On-demand 'Visualize this': re-runs the turn's governed query and builds the cleanest chart."""
+        tool_name = str(visual_context.get("tool") or "").strip()
+        tool_name = _TOOL_NAMES.get(tool_name, tool_name)
+        args = dict(visual_context.get("args") or {})
+        if not tool_name or tool_name not in _PARAMETERS or tool_name == "attach_visual":
+            raise ValueError("No chartable data available for this answer.")
+        result = self._query(role, tool_name, args)
+        rows = _result_rows(result)
+        if not rows:
+            raise ValueError("No visible rows to visualize under the active role.")
+        short_tool = tool_name.removeprefix("query_").removeprefix("run_")
+        q_low = question.lower()
+
+        # Tailored Layer 1 & Layer 3 charts
+        if short_tool == "workforce_summary":
+            if any(k in q_low for k in ("drp", "deferred", "quit", "attrition", "separation")):
+                mode = "stacked_seps" if "reason" in q_low or "channel" in q_low else "drp_vs_quit"
+            elif any(k in q_low for k in ("span", "manager")):
+                mode = "span"
+            elif any(k in q_low for k in ("hire", "hiring", "backfill")):
+                mode = "hiring"
+            elif any(k in q_low for k in ("shift", "change", "growth", "shrink", "headcount")):
+                mode = "net_change" if any(k in q_low for k in ("shift", "change", "growth", "shrink")) else "drp_vs_quit"
+            else:
+                mode = "drp_vs_quit"
+            spec = {"tool": "workforce_summary", "args": {**args, "chart_mode": mode}, "visual_kind": "chart"}
+            vis = self._build_summary_chart(result, mode, spec)
+            vis["provenance"] = {"cells_suppressed": result.get("cells_suppressed", 0), "pay_redacted": result.get("pay_redacted", False), "engine_layer": result.get("layer")}
+            return vis
+        if short_tool == "monthly_trend":
+            has_multi = any("department_code" in r or "sub_agency_code" in r for r in rows)
+            if has_multi:
+                spec = {
+                    "tool": "monthly_trend",
+                    "args": args,
+                    "visual_kind": "chart",
+                    "render_config": {
+                        "chart_type": "line",
+                        "title": "Monthly Separation Rate Trend",
+                        "x_key": "month_label",
+                        "y_keys": ["monthly_sep_rate_pct"],
+                        "unit": "pct",
+                    },
+                }
+                return self._render(spec, result)
+            spec = {"tool": "monthly_trend", "args": args, "visual_kind": "chart"}
+            return self._build_trend_chart(result, spec)
+        if short_tool == "pay_analysis":
+            return self._build_pay_chart(result, {"tool": "pay_analysis", "args": args, "visual_kind": "chart"})
+        if short_tool == "skills_ai":
+            return self._build_ai_chart(result, {"tool": "skills_ai", "args": args, "visual_kind": "chart"})
+        if short_tool == "fevs_climate":
+            return self._build_fevs_chart(result, {"tool": "fevs_climate", "args": args, "visual_kind": "chart"})
+        if short_tool == "fevs_history":
+            return self._build_fevs_history_chart(result, {"tool": "fevs_history", "args": args, "visual_kind": "chart"})
+        if short_tool == "driver_attribution":
+            return self._build_driver_chart(result, {"tool": "driver_attribution", "args": args, "visual_kind": "chart"})
+        if short_tool == "bureau_diagnostic":
+            return self._build_diagnostic_chart(result, {"tool": "bureau_diagnostic", "args": args, "visual_kind": "chart"})
+        if short_tool == "threshold_analysis":
+            return self._build_threshold_chart(result, {"tool": "threshold_analysis", "args": args, "visual_kind": "chart"})
+        if short_tool == "bureau_scatter":
+            return self._build_scatter_chart(result, {"tool": "bureau_scatter", "args": args, "visual_kind": "chart"})
+        if short_tool == "workforce_cut":
+            if result.get("cut_type") and any("drp_takeup_pct" in r for r in rows):
+                return self._build_cut_attrition_chart(result, {"tool": "workforce_cut", "args": args, "visual_kind": "chart"})
+            return self._build_cut_chart(result, {"tool": "workforce_cut", "args": args, "visual_kind": "chart"})
+        if short_tool == "ai_tasks":
+            spec = {
+                "tool": "ai_tasks",
+                "args": args,
+                "visual_kind": "chart",
+                "render_config": {
+                    "chart_type": "grouped_bar",
+                    "title": "AI Automation vs. Augmentation by Task",
+                    "x_key": "task_statement",
+                    "y_keys": ["automation_pct", "augmentation_pct"],
+                    "unit": "pct",
+                },
+            }
+            return self._render(spec, {**result, "rows": rows[:8]})
+        if short_tool == "restructuring_impact":
+            spec = {
+                "tool": "restructuring_impact",
+                "args": args,
+                "visual_kind": "chart",
+                "render_config": {
+                    "chart_type": "horizontal_bar",
+                    "title": "Restructuring Impact by Bureau",
+                    "x_key": "name",
+                    "y_keys": ["drp_takeup_pct"],
+                    "unit": "pct",
+                },
+            }
+            return self._render(spec, {**result, "rows": rows[:10]})
+
+        # Generic Layer 2 Governed SQL auto-chart
+        fields = list(rows[0])
+        x_key = next((k for k in ("month_label", "period", "name", "department", "sub_agency", "major_function", "category", "cut_value", "department_code") if k in fields), fields[0])
+        num_keys = [k for k in fields if k != x_key and k != "suppressed" and _column_format(k, rows) != "text"]
+        if not num_keys:
+            raise ValueError("No numeric values available to chart.")
+        y_keys = num_keys[:2]
+        chart_type = "line" if x_key in ("month_label", "period", "survey_year") else ("grouped_bar" if len(y_keys) > 1 else "horizontal_bar")
+        spec = {
+            "tool": short_tool,
+            "args": args,
+            "visual_kind": "chart",
+            "render_config": {
+                "chart_type": chart_type,
+                "x_key": x_key,
+                "y_keys": y_keys,
+            },
+        }
+        return self._render(spec, result)
+
+    def export_csv_context(
+        self,
+        role: AnalyticsRole,
+        visual_context: dict[str, Any],
+    ) -> tuple[str, str]:
+        """Re-execute a turn's governed query under the active role and return RFC-4180 CSV."""
+        import csv
+        import io
+
+        tool_name = str(visual_context.get("tool") or "").strip()
+        tool_name = _TOOL_NAMES.get(tool_name, tool_name)
+        args = dict(visual_context.get("args") or {})
+        if not tool_name or tool_name not in _PARAMETERS or tool_name == "attach_visual":
+            raise ValueError("No exportable data available for this answer.")
+        result = self._query(role, tool_name, args)
+        rows = _result_rows(result)
+        if not rows:
+            raise ValueError("No rows available to export.")
+        fields = [k for k in rows[0] if k != "suppressed"]
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([_human_label(k) for k in fields])
+        for row in rows:
+            if row.get("suppressed"):
+                writer.writerow([row.get(k, "") if _column_format(k, rows) == "text" else "Suppressed (<5)" for k in fields])
+            else:
+                writer.writerow(["" if row.get(k) is None else row.get(k) for k in fields])
+        safe_name = re.sub(r"[^a-z0-9]+", "-", tool_name.removeprefix("query_").removeprefix("run_").lower()).strip("-") or "workforce-data"
+        return f"federal-workforce-{safe_name}.csv", buf.getvalue()
 
     def execute_visual_spec(self, role: AnalyticsRole, query_spec: dict[str, Any]) -> dict[str, Any]:
         """Re-execute any pinned chart/table query_spec under the active role for live RBAC refresh."""

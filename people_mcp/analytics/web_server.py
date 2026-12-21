@@ -19,7 +19,7 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -275,6 +275,45 @@ def create_app(
             return JSONResponse({"error": "Conversation not found"}, status_code=404)
         return JSONResponse({"deleted": True, "id": session_id})
 
+    async def visualize_endpoint(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        vctx = body.get("visual_context")
+        if not isinstance(vctx, dict):
+            return JSONResponse({"error": "visual_context is required"}, status_code=400)
+        role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        question = str(body.get("question") or "")
+        try:
+            visual = await run_in_threadpool(analyst.visualize_context, role, vctx, question=question)
+            return JSONResponse({"visual": visual})
+        except AnalyticsAccessDenied as exc:
+            return JSONResponse({"error": str(exc), "access_denied": True}, status_code=403)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def export_csv_endpoint(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        vctx = body.get("visual_context")
+        if not isinstance(vctx, dict):
+            return JSONResponse({"error": "visual_context is required"}, status_code=400)
+        role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        try:
+            filename, csv_text = await run_in_threadpool(analyst.export_csv_context, role, vctx)
+            return Response(
+                content=csv_text,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+        except AnalyticsAccessDenied as exc:
+            return JSONResponse({"error": str(exc), "access_denied": True}, status_code=403)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
     routes = [
         Route("/", index),
         Route("/api/health", health),
@@ -282,6 +321,8 @@ def create_app(
         Route("/api/catalog", catalog),
         Route("/api/budget", budget),
         Route("/api/chat", chat_endpoint, methods=["POST"]),
+        Route("/api/visualize", visualize_endpoint, methods=["POST"]),
+        Route("/api/export-csv", export_csv_endpoint, methods=["POST"]),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/sessions/{session_id}", get_session_endpoint, methods=["GET"]),
         Route("/api/sessions/{session_id}", delete_session_endpoint, methods=["DELETE"]),

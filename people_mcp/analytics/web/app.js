@@ -850,6 +850,84 @@ function appendAssistantTurn(data, question, { when = new Date(), followups = tr
 
   const footer = document.createElement("div");
   footer.className = "turn-footer";
+
+  const visualSlot = document.createElement("div");
+  visualSlot.className = "visual-slot";
+
+  const vctx = data.visual_context || null;
+  if (vctx && !data.access_denied && !cards.some((c) => c.querySelector(".chart-box"))) {
+    const vizBtn = document.createElement("button");
+    vizBtn.type = "button";
+    vizBtn.className = "viz-btn";
+    vizBtn.innerHTML = `${icon("m-pa", "ic")}<span>Visualize this</span>`;
+    vizBtn.addEventListener("click", async () => {
+      vizBtn.disabled = true;
+      vizBtn.querySelector("span").textContent = "Building chart...";
+      try {
+        const res = await fetch("api/visualize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            role_id: state.roleId,
+            question,
+            visual_context: vctx,
+          }),
+        });
+        const payload = await res.json();
+        if (!res.ok || !payload.visual) {
+          throw new Error(payload.error || "Unable to visualize this answer.");
+        }
+        const newCard = createVisualCard(payload.visual, {
+          question,
+          provenance: data.provenance,
+          mode: "chat",
+        });
+        if (newCard) {
+          turn.classList.remove("is-prose-only");
+          visualSlot.appendChild(newCard);
+          vizBtn.remove();
+          newCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      } catch (err) {
+        vizBtn.disabled = false;
+        vizBtn.querySelector("span").textContent = "Visualize this";
+        const note = document.createElement("p");
+        note.className = "viz-err";
+        note.textContent = err.message || "Could not build chart.";
+        visualSlot.appendChild(note);
+      }
+    });
+    footer.appendChild(vizBtn);
+  }
+
+  if (vctx && !data.access_denied) {
+    const csvBtn = document.createElement("button");
+    csvBtn.type = "button";
+    csvBtn.className = "quiet-btn";
+    csvBtn.innerHTML = `${icon("i-save")}<span>CSV</span>`;
+    csvBtn.title = "Download data as CSV";
+    csvBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch("api/export-csv", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role_id: state.roleId, visual_context: vctx }),
+        });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        const cd = res.headers.get("Content-Disposition") || "";
+        const m = cd.match(/filename="([^"]+)"/);
+        a.download = m ? m[1] : "federal-workforce-data.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch {}
+    });
+    footer.appendChild(csvBtn);
+  }
+
   const provBtn = document.createElement("button");
   provBtn.type = "button";
   provBtn.className = "quiet-btn";
@@ -875,7 +953,8 @@ function appendAssistantTurn(data, question, { when = new Date(), followups = tr
 
   els.messages.appendChild(turn);
   // Cards are attached once the turn is in the page, so every chart draws at its real width.
-  cards.forEach((card) => turn.appendChild(card));
+  cards.forEach((card) => visualSlot.appendChild(card));
+  turn.appendChild(visualSlot);
   turn.appendChild(footer);
   if (fWrap) turn.appendChild(fWrap);
   return turn;

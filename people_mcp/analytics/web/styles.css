@@ -295,11 +295,11 @@ svg {
 
 @media (min-width: 1100px) {
   .has-left .edge-grabber-left {
-    left: 310px;
+    left: 304px;
   }
 
   .has-right .edge-grabber-right {
-    right: 310px;
+    right: 304px;
   }
 }
 
@@ -444,9 +444,23 @@ svg {
   margin-bottom: 10px;
 }
 
-.word {
-  font: 500 clamp(32px, 9vw, 42px) / 1.05 var(--font-serif);
+.word-lockup {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.word-eyebrow {
+  font: 400 clamp(17px, 4.4vw, 20px) / 1.2 var(--font-serif);
+  font-style: italic;
+  letter-spacing: -0.005em;
+  color: var(--color-ink);
+}
+
+.word-main {
+  font: 600 clamp(34px, 9.2vw, 48px) / 1.04 var(--font-serif);
   letter-spacing: -0.025em;
+  color: var(--color-ink);
 }
 
 .scope-note {
@@ -651,6 +665,53 @@ svg {
   35% {
     opacity: 1;
   }
+}
+
+.visual-slot {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.visual-slot:empty {
+  display: none;
+}
+
+.viz-err {
+  font-size: 14px;
+  color: var(--color-ochre);
+}
+
+.viz-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 14px 0 11px;
+  border-radius: var(--radius-card);
+  background: var(--color-tint);
+  border: 1px solid rgb(27 77 62 / 0.25);
+  box-shadow: var(--shadow-elev-1);
+  color: var(--color-green);
+  font-weight: 600;
+  font-size: 14.5px;
+  transition: background-color 160ms ease, transform 360ms var(--ease-out);
+}
+
+.viz-btn .ic {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2;
+}
+
+.viz-btn:active:not(:disabled) {
+  transform: scale(0.96);
+  transition-duration: 90ms;
+}
+
+.viz-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .turn-footer {
@@ -1025,9 +1086,9 @@ svg {
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 76px;
+  min-height: 46px;
   max-height: 260px;
-  padding: 8px 6px 10px;
+  padding: 6px 6px 8px;
   border: 0;
   background: transparent;
   font: 400 17.5px/1.48 var(--font-serif);
@@ -1039,6 +1100,7 @@ svg {
 
 .is-rest .composer textarea {
   min-height: 148px;
+  padding: 8px 6px 10px;
 }
 
 .composer textarea::placeholder {
@@ -1554,13 +1616,14 @@ svg {
 
 .side-panel {
   position: fixed;
-  z-index: 35;
-  top: calc(56px + env(safe-area-inset-top, 0px));
-  bottom: 12px;
+  z-index: 42;
+  top: 0;
+  bottom: 0;
   display: flex;
   flex-direction: column;
-  width: min(300px, calc(100vw - 48px));
-  border-radius: 14px;
+  width: min(304px, calc(100vw - 44px));
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   background: var(--color-card);
   box-shadow: var(--shadow-elev-2);
   visibility: hidden;
@@ -1568,13 +1631,17 @@ svg {
 }
 
 .side-left {
-  left: 10px;
-  transform: translateX(calc(-100% - 24px));
+  left: 0;
+  border-radius: 0 16px 16px 0;
+  border-right: 1px solid var(--color-line);
+  transform: translateX(-104%);
 }
 
 .side-right {
-  right: 10px;
-  transform: translateX(calc(100% + 24px));
+  right: 0;
+  border-radius: 16px 0 0 16px;
+  border-left: 1px solid var(--color-line);
+  transform: translateX(104%);
 }
 
 .side-panel.is-open {
@@ -2031,6 +2098,21 @@ svg {
     top: 21%;
   }
 
+  .grabber-tab {
+    width: 18px;
+    height: 60px;
+  }
+
+  .grabber-tab .ic {
+    width: 12px;
+    height: 12px;
+  }
+
+  .is-compact .column {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
   .library-body {
     padding-left: 14px;
     padding-right: 14px;
@@ -2125,63 +2207,37 @@ svg {
     flex: 1 1 100%;
   }
 
-  /* tables become stacked rows: nothing scrolls sideways, nothing is cut off */
+  /* Clean compact horizontally-scrollable table with sticky first column on phone */
   .table-scroll {
-    overflow-x: visible;
-    margin: 0;
-    padding: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 0 -14px;
+    padding: 0 14px;
   }
 
-  .data-table,
-  .data-table tbody,
-  .data-table tr,
+  .data-table {
+    font-size: 14px;
+  }
+
+  .data-table th,
   .data-table td {
-    display: block;
-    width: 100%;
+    padding: 8px 10px;
+    white-space: nowrap;
   }
 
-  .data-table thead {
-    display: none;
-  }
-
-  .data-table tr {
-    padding: 10px 0;
-    border-bottom: 1px solid rgb(214 203 184 / 0.7);
-  }
-
-  .data-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-
-  .data-table td,
-  .data-table td.is-num {
-    display: flex;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 3px 0;
-    border-bottom: 0;
-    text-align: right;
+  .data-table th:first-child,
+  .data-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    max-width: 150px;
     white-space: normal;
-    overflow-wrap: anywhere;
+    background: var(--color-card);
+    box-shadow: 4px 0 8px -4px rgb(72 50 18 / 0.14);
   }
 
-  .data-table td::before {
-    content: attr(data-label);
-    flex: 0 1 55%;
-    font-weight: 500;
-    text-align: left;
-  }
-
-  .data-table td.is-lead {
-    display: block;
-    padding-bottom: 6px;
-    font: 500 19px/1.25 var(--font-serif);
-    text-align: left;
-  }
-
-  .data-table td.is-lead::before,
-  .data-table td.cell-empty::before {
-    content: none;
+  .data-table tbody tr:hover td:first-child {
+    background: var(--color-tint);
   }
 
   /* detail rises as a second sheet of paper, with the edge of a third peeking behind */
