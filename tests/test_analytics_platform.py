@@ -1168,6 +1168,23 @@ def test_registry_drives_expanded_monthly_cuts_and_explicit_window_override(tmp_
     assert any(d["id"] == "supervisor_tier" and d["monthly_attrition_supported"] for d in cat["dimensions"])
 
 
+def test_picker_labels_override_another_selected_window_in_local_chat(tmp_path, monkeypatch):
+    from people_mcp.analytics.registry import TIME_PERIODS
 
-
-
+    analyst = chat.ConversationalAnalyst(
+        PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl"),
+        AnalyticsStore(db_path=tmp_path / "state.sqlite"),
+    )
+    monkeypatch.setattr(analyst, "llm_mode", lambda: "local")
+    for period in TIME_PERIODS:
+        for label in (period.short_label, period.ui_label):
+            result = analyst.answer(
+                message=f"How did headcount change in {label}?",
+                role_id="enterprise_analyst",
+                filters={"window": "3m" if period.id != "3m" else "1m"},
+            )
+            assert result["visual_context"]["args"]["window"] == period.id, label
+    assert chat._extract_entities("in Q1 ’26")["window"] == "2026q1"
+    assert chat._extract_entities("in the last 1 month")["window"] == "1m"
+    for text in ("$1M", "1M employees", "momentum", "2013m"):
+        assert not chat._extract_entities(text)["window_explicit"], text

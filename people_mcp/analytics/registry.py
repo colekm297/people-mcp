@@ -113,7 +113,7 @@ TIME_PERIODS: tuple[TimePeriodSpec, ...] = (
         ui_label="Last month (Sep 2026)",
         aliases=("1m", "mom", "latest", "latest_month"),
         driver_key="1m",
-        phrases=("month over month", "mom", "last month"),
+        phrases=("month over month", "mom", "last month", "1 month", "1-month", "one month"),
     ),
     TimePeriodSpec(
         id="2025q4",

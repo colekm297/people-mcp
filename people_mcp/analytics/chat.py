@@ -171,10 +171,25 @@ def _extract_entities(text: str) -> dict[str, Any]:
         window = "13m"
         window_explicit = True
     else:
+        # A question may repeat either label from the period picker. Match complete
+        # phrases before the single-month fallback (e.g. Sep 2025 to Sep 2026).
+        period_text = " ".join(low.replace("’", "'").split())
         for tp in TIME_PERIODS:
-            if tp.phrases and any(p in low for p in tp.phrases):
-                window = tp.id
-                window_explicit = True
+            terms = (tp.ui_label, tp.short_label, *tp.phrases)
+            for term in terms:
+                if not term:
+                    continue
+                phrase = re.escape(term.lower())
+                if term.endswith("month"):
+                    phrase += "s?"
+                if re.fullmatch(r"\d+m", term.lower()):
+                    # Do not interpret $1M or 1M employees as a time period.
+                    phrase += r"(?!\s+(?:employees|workers|people|dollars)\b)"
+                if re.search(r"(?<![\w$.])" + phrase + r"(?!\w)", period_text):
+                    window = tp.id
+                    window_explicit = True
+                    break
+            if window_explicit:
                 break
         if not window_explicit and any(p in low for p in ("sep 2026", "september 2026")) and not any(p in low for p in ("since ", "from ", "through ")):
             window = "1m"
