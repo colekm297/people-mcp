@@ -197,20 +197,118 @@ svg {
   transition-duration: 90ms;
 }
 
-.edge-btn[aria-expanded="true"] {
+/* Physical side-edge pull-tab grabbers */
+.edge-grabber {
+  position: fixed;
+  z-index: 32;
+  top: 44%;
+  display: flex;
+  align-items: center;
+  width: 44px;
+  height: 84px;
+  padding: 0;
+  transform: translateY(-50%);
+  transition: left 360ms var(--ease-sheet), right 360ms var(--ease-sheet), opacity 220ms ease;
+}
+
+.edge-grabber-left {
+  left: 0;
+  justify-content: flex-start;
+}
+
+.edge-grabber-right {
+  right: 0;
+  justify-content: flex-end;
+}
+
+.grabber-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 24px;
+  height: 68px;
+  background: var(--color-card);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-elev-2);
+  transition: width 200ms var(--ease-out), background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.edge-grabber-left .grabber-tab {
+  border-left: 0;
+  border-radius: 0 14px 14px 0;
+  padding-right: 2px;
+}
+
+.edge-grabber-right .grabber-tab {
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+  padding-left: 2px;
+}
+
+.grabber-pill {
+  width: 3px;
+  height: 24px;
+  border-radius: 99px;
+  background: var(--color-line);
+  transition: background-color 160ms ease;
+}
+
+.grabber-tab .ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.2;
+  color: var(--color-ink);
+  transition: transform 280ms var(--ease-out);
+}
+
+.edge-grabber:active .grabber-tab {
   background: var(--color-tint);
+  transform: scale(0.95);
+}
+
+.edge-grabber[aria-expanded="true"] .grabber-tab {
+  background: var(--color-tint);
+}
+
+.edge-grabber[aria-expanded="true"] .grabber-pill {
+  background: var(--color-green);
+}
+
+.edge-grabber[aria-expanded="true"] .grabber-tab .ic {
   color: var(--color-green);
+  transform: rotate(180deg);
 }
 
 .edge-dot {
   position: absolute;
-  top: 9px;
-  right: 8px;
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--color-ochre);
-  box-shadow: 0 0 0 2px var(--color-paper);
+  box-shadow: 0 0 0 2px var(--color-card);
+}
+
+@media (min-width: 1100px) {
+  .has-left .edge-grabber-left {
+    left: 310px;
+  }
+
+  .has-right .edge-grabber-right {
+    right: 310px;
+  }
+}
+
+@media (max-width: 1099px) {
+  .has-left .edge-grabber-left,
+  .has-right .edge-grabber-right {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .pick {
@@ -909,11 +1007,15 @@ svg {
   flex-direction: column;
   max-width: var(--read);
   margin: 0 auto;
-  padding: 6px 8px 8px;
-  border-radius: 16px;
+  padding: 10px 12px 10px;
+  border-radius: 18px;
   background: var(--color-card);
   box-shadow: var(--shadow-elev-2);
   transition: box-shadow 200ms ease;
+}
+
+.is-rest .composer {
+  padding: 14px 16px 12px;
 }
 
 .composer:focus-within {
@@ -923,12 +1025,12 @@ svg {
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 56px;
-  max-height: 200px;
-  padding: 10px 8px 6px;
+  min-height: 76px;
+  max-height: 260px;
+  padding: 8px 6px 10px;
   border: 0;
   background: transparent;
-  font: 400 18px/1.4 var(--font-serif);
+  font: 400 17.5px/1.48 var(--font-serif);
   letter-spacing: -0.005em;
   resize: none;
   outline: none;
@@ -936,7 +1038,7 @@ svg {
 }
 
 .is-rest .composer textarea {
-  min-height: 84px;
+  min-height: 148px;
 }
 
 .composer textarea::placeholder {
@@ -948,16 +1050,59 @@ svg {
 .composer-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
+  padding-top: 4px;
 }
 
-.composer-row .quiet-btn {
-  padding: 0 10px 0 8px;
-  font-size: 15px;
+.box-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: var(--tap);
+  padding: 0 12px;
+  border-radius: var(--radius-card);
+  background: var(--color-sunken);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-elev-1);
+  color: var(--color-ink);
+  font-weight: 500;
+  font-size: 14.5px;
+  line-height: 1.15;
+  white-space: nowrap;
+  flex: none;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 360ms var(--ease-out);
+}
+
+.box-btn .ic {
+  width: 19px;
+  height: 19px;
+  stroke-width: 1.9;
+  color: var(--color-green);
+  flex: none;
+}
+
+.box-btn:active {
+  background: var(--color-tint);
+  transform: scale(0.96);
+  transition-duration: 90ms;
+}
+
+.library-box-btn {
+  padding: 0 11px 0 10px;
+}
+
+.btn-two-line {
+  display: block;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.12;
+  font-weight: 600;
 }
 
 .row-gap {
   flex: 1;
+  min-width: 4px;
 }
 
 .filter-tags {
@@ -1006,11 +1151,22 @@ svg {
   width: var(--tap);
   height: var(--tap);
   border-radius: var(--radius-card);
-  transition: background-color 160ms ease, transform 420ms var(--ease-out);
+  background: var(--color-sunken);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-elev-1);
+  color: var(--color-ink);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 360ms var(--ease-out);
+}
+
+.mic-btn .ic {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2;
 }
 
 .mic-btn:active {
-  transform: scale(0.94);
+  background: var(--color-tint);
+  transform: scale(0.95);
   transition-duration: 90ms;
 }
 
@@ -1685,25 +1841,51 @@ svg {
   overscroll-behavior: contain;
   display: grid;
   align-content: start;
-  gap: 6px;
-  padding: 2px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  gap: 10px;
+  padding: 4px 18px calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 .lib-prompt {
   position: relative;
   display: grid;
-  gap: 3px;
+  grid-template-columns: minmax(0, 1fr) 22px;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  padding: 12px 14px 13px;
+  padding: 13px 14px 14px 16px;
   border-radius: var(--radius-card);
+  background: var(--color-paper);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-elev-1);
+  text-align: left;
   overflow: hidden;
   isolation: isolate;
-  transition: background-color 160ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 360ms var(--ease-out), box-shadow 160ms ease;
 }
 
-.lib-prompt > span {
+.lib-prompt > * {
   position: relative;
   z-index: 1;
+}
+
+.lib-prompt-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.lib-prompt-go {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--color-green);
+}
+
+.lib-prompt-go .ic {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2;
 }
 
 .lib-title {
@@ -1712,18 +1894,37 @@ svg {
 }
 
 .lib-text {
-  font-size: 15.5px;
+  font-size: 15px;
   line-height: 1.4;
 }
 
 .lib-prompt:active {
   background: var(--color-tint);
+  border-color: var(--color-green);
+  transform: scale(0.985);
+  transition-duration: 90ms;
 }
 
 /* ---------- hover only where there is a mouse ---------- */
 
 @media (hover: hover) and (pointer: fine) {
-  .lib-prompt:hover,
+  .lib-prompt:hover {
+    background: var(--color-tint);
+    border-color: var(--color-green);
+    box-shadow: var(--shadow-elev-2);
+  }
+
+  .box-btn:hover,
+  .mic-btn:not(.is-listening):hover {
+    background: var(--color-tint);
+    border-color: var(--color-green);
+  }
+
+  .edge-grabber:hover .grabber-tab {
+    width: 30px;
+    background: var(--color-tint);
+  }
+
   .session-open:hover {
     background: var(--color-tint);
   }
@@ -1823,7 +2024,16 @@ svg {
 
 
   .is-rest .composer textarea {
-    min-height: 72px;
+    min-height: 140px;
+  }
+
+  .edge-grabber {
+    top: 21%;
+  }
+
+  .library-body {
+    padding-left: 14px;
+    padding-right: 14px;
   }
 
   .library {

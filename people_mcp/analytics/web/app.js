@@ -1254,7 +1254,7 @@ function paintLibrary() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "lib-prompt";
-    b.innerHTML = `<span class="lib-title">${escapeHtml(pr.title)}</span><span class="lib-text">${escapeHtml(pr.prompt)}</span>`;
+    b.innerHTML = `<span class="lib-prompt-copy"><span class="lib-title">${escapeHtml(pr.title)}</span><span class="lib-text">${escapeHtml(pr.prompt)}</span></span><span class="lib-prompt-go" aria-hidden="true">${icon("i-go")}</span>`;
     inkPress(b);
     b.addEventListener("click", () => {
       libraryReturn = null;
@@ -1341,9 +1341,37 @@ function startDictation() {
 function growInput() {
   const el = els.composerInput;
   el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   syncTrayHeight();
 }
+
+/* --- EDGE SWIPE FOR SIDE PANELS --- */
+
+let swipeStart = null;
+document.addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 1) return;
+  const t = e.touches[0];
+  swipeStart = { x: t.clientX, y: t.clientY, w: window.innerWidth };
+}, { passive: true });
+
+document.addEventListener("touchend", (e) => {
+  if (!swipeStart || !e.changedTouches.length) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - swipeStart.x;
+  const dy = t.clientY - swipeStart.y;
+  const { x: startX, w } = swipeStart;
+  swipeStart = null;
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+  const leftOpen = els.historyPanel.classList.contains("is-open");
+  const rightOpen = els.filterPanel.classList.contains("is-open");
+  if (dx > 0) {
+    if (rightOpen) togglePanel("right", false);
+    else if (!leftOpen && startX <= 42) togglePanel("left", true);
+  } else {
+    if (leftOpen) togglePanel("left", false);
+    else if (!rightOpen && startX >= w - 42) togglePanel("right", true);
+  }
+}, { passive: true });
 
 function syncTrayHeight() {
   const h = els.tray.getBoundingClientRect().height;
@@ -1393,18 +1421,16 @@ function resetChat({ keepPanel = false } = {}) {
 }
 
 function fitPlaceholder() {
-  const narrow = window.innerWidth < 640;
   const talking = els.messages.childElementCount > 0;
-  els.composerInput.placeholder = talking
-    ? narrow ? "Ask a follow-up..." : "Ask a follow-up, or anything else..."
-    : "Ask anything about the federal workforce...";
+  els.composerInput.placeholder = talking ? "Ask a follow-up..." : "Ask a question...";
 }
 
 function paintScopeNote() {
+  if (!els.scopeNote) return;
   const role = activeRole();
   els.scopeNote.textContent = !role || role.scope_level === "enterprise"
-    ? "1.18M federal employees across 7 departments"
-    : `Scoped to ${roleScopeName(role)} for this role`;
+    ? ""
+    : `Scoped to ${roleScopeName(role)}`;
 }
 
 async function boot() {
