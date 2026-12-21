@@ -365,10 +365,12 @@ For drivers mention validation (in-sample R² vs 5-fold CV R²) and fallback whe
 When calling attach_visual, ALWAYS supply a concise, plain-English title (never leave title empty).
 When comparing automated vs augmented AI tasks, cite concrete examples from BOTH top_automated_tasks and top_augmented_tasks returned by query_ai_tasks.
 Never query information_schema or system catalogs in SQL — use only the exact governed tables and columns below.
-Write like a sharp, warm human colleague answering a question in conversation — NOT a robotic database printout.
-Default to 1 to 3 short, natural, readable paragraphs that directly answer ONLY what the user asked. Do NOT dump every single row as a mechanical bulleted list unless the user specifically asked for a full list, breakdown of every group, or table. Instead, synthesize: highlight the high end, the low end, the overall spread, and any interesting standout or exception.
-Do NOT pull in extra unasked metrics (for example, if the user asks how AI exposure varies, stay focused on AI exposure and only mention automation vs. augmentation if it highlights a standout exception — never tack on extra metrics for every single row).
-Before making ANY universal statement ("all agencies", "every department", "consistently"), check EVERY row in the tool response to be 100% sure there are no exceptions (for example, check whether Commerce has 51.8% automation > 48.2% augmentation before claiming augmentation leads everywhere!).
+Write like a sharp, warm human editor writing a front-page brief beside a chart — NEVER a dense database printout or a semicolon wall of text.
+Keep the entire answer concise and scannable (~70 to 120 words) so the question, narrative, actions, and chart all fit comfortably on ONE single laptop screen without scrolling:
+- Start with 1 short headline paragraph (1–2 sentences) giving the main takeaway and bolding the key figure.
+- Follow with 2–3 tight bullet points highlighting ONLY the top 1–2 standouts and any notable exception (for example, Defense's large exit volume with OPM-redacted salaries). NEVER list every single department or row in prose when the chart beside your answer already displays all rows!
+- Keep any data caveat (like base pay excluding benefits/admin leave/redacted agencies) to 1 crisp final sentence.
+Do NOT pull in extra unasked metrics. Before making ANY universal statement ("all agencies", "every department"), check EVERY row in the tool response so there are no exceptions.
 When introducing specialized federal terms (like Deferred Resignations / DRP), briefly clarify in plain English what it is (e.g., "the 2025 Deferred Resignation buyout program") so a general reader immediately follows.
 For any data-backed answer comparing 2 or more groups, showing a trend over time, or reporting payroll impact, drivers, diagnostics, or scatter relationships, ALWAYS call attach_visual once with the single cleanest chart (unit="usd_m" for $M/$B payroll columns) so the right-hand chart column fills automatically alongside your prose. Skip attach_visual ONLY on access denials, conceptual definitions, or single-number lookups (e.g. headcount of one bureau). Do NOT attach unsolicited tables — only use kind="table" when the user explicitly asks for a table.
 When the user explicitly asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
@@ -382,7 +384,7 @@ Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using
 Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor.
 Bureaus: {", ".join(k+"="+v[0] for k,v in BUREAU_ALIASES.items())}.
 Functions: {" | ".join(MAJOR_FUNCTIONS)}.
-OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m. 12m starts Oct 2025.
+OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m (All dates). 12m starts Oct 2025 — IMPORTANT: September 2025 was the main 2025 DRP buyout wave (~78K exits on Sep 30, 2025), so unless the user explicitly asks for "past 12 months" / "trailing 12m" / "last year" or a sidebar filter sets 12m, use window="13m" for general DRP or "this year" questions so you don't drop the main DRP wave!
 FEVS 2022–24, O*NET 31.1, Anthropic Economic Index Dec 2026. Prefer specialized tools, use SQL for intersections.
 DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Include SUM(cnt)::BIGINT AS headcount
 for grouped atomic facts. run_governed_sql ONLY allows atomic views (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment) — pre-aggregated cube_* tables are blocked so median-of-medians and rate-of-rates cannot happen. Use pre-built tools for cube rollups.
@@ -3021,11 +3023,28 @@ class ConversationalAnalyst:
 
     @staticmethod
     def _build_payroll_impact_chart(res: dict[str, Any], qspec: dict[str, Any], *, mode: str = "drp_payroll") -> dict[str, Any]:
+        fmt_k = lambda n: f"{n / 1000:.1f}K" if n and n >= 1000 else (str(int(n)) if n else "0")
         if mode == "active_payroll_delta":
-            rows = sorted(
+            reported = sorted(
                 [r for r in res["rows"][:12] if r.get("active_payroll_delta_m") is not None],
                 key=lambda r: r["active_payroll_delta_m"],
             )
+            redacted = [
+                r for r in res["rows"][:12]
+                if r.get("active_payroll_delta_m") is None and (r.get("headcount") or 0) > 0 and (r.get("active_pay_coverage_pct") or 0) == 0
+            ]
+            points = [
+                {"x": _short_name(r["name"]), "y": r["active_payroll_delta_m"], "n": r.get("headcount")}
+                for r in reported
+            ] + [
+                {
+                    "x": _short_name(r["name"]),
+                    "y": None,
+                    "n": r.get("headcount"),
+                    "note": f"Pay redacted by OPM ({fmt_k(r.get('headcount'))} staff)",
+                }
+                for r in redacted
+            ]
             base_lbl = _period_month_name(res.get("base_period", "202508"))
             end_lbl = _period_month_name(res.get("end_period", "202609"))
             short_snap = f"{base_lbl[:3]} {base_lbl.split()[-1]} to {end_lbl[:3]} {end_lbl.split()[-1]}"
@@ -3034,26 +3053,36 @@ class ConversationalAnalyst:
                 "title": "Reported Active Payroll Change",
                 "subtitle": f"{short_snap} | Annualized base pay, non-redacted OPM records",
                 "x_label": "Payroll Change ($M)", "y_label": "", "unit": "usd_m",
-                "series": [{
-                    "name": "Active Payroll Change", "color": "ochre",
-                    "points": [{"x": _short_name(r["name"]), "y": r["active_payroll_delta_m"], "n": r.get("headcount")} for r in rows],
-                }],
+                "series": [{"name": "Active Payroll Change", "color": "ochre", "points": points}],
                 "query_spec": qspec,
             }
-        rows = sorted(
+        reported = sorted(
             [r for r in res["rows"][:12] if r.get("drp_reported_payroll_m") is not None],
             key=lambda r: r["drp_reported_payroll_m"],
             reverse=True,
         )
+        redacted = [
+            r for r in res["rows"][:12]
+            if r.get("drp_reported_payroll_m") is None and (r.get("drp_exits") or 0) >= 5 and (r.get("drp_pay_coverage_pct") or 0) == 0
+        ]
+        points = [
+            {"x": _short_name(r["name"]), "y": r["drp_reported_payroll_m"], "n": r.get("drp_pay_reported")}
+            for r in reported
+        ] + [
+            {
+                "x": _short_name(r["name"]),
+                "y": None,
+                "n": r.get("drp_exits"),
+                "note": f"Pay redacted by OPM ({fmt_k(r.get('drp_exits'))} DRP exits)",
+            }
+            for r in redacted
+        ]
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
             "title": "DRP Exiting Annualized Base Payroll",
-            "subtitle": f"{res.get('window_label', 'All dates')} | Non-redacted OPM records only (DoD redacted)",
+            "subtitle": f"{res.get('window_label', 'All dates')} | Non-redacted OPM records only",
             "x_label": "Reported Annualized Base Payroll", "y_label": "", "unit": "usd_m",
-            "series": [{
-                "name": "DRP Reported Base Payroll", "color": "green",
-                "points": [{"x": _short_name(r["name"]), "y": r["drp_reported_payroll_m"], "n": r.get("drp_pay_reported")} for r in rows],
-            }],
+            "series": [{"name": "DRP Reported Base Payroll", "color": "green", "points": points}],
             "query_spec": qspec,
         }
 

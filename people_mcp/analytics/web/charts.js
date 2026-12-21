@@ -418,84 +418,104 @@ function rowLayout(labels, W, narrow, leftPad, size = 13) {
 }
 
 function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
-  // One bar per row, or a tight group of bars per row when there are several series (DRP vs. core quits).
+  // One full-width editorial ranked bar per row, or a tight group of bars per row for multi-series.
   const series = spec.series;
   const n = series.length;
   const pts = series[0].points;
-  const narrow = W < 520;
-  const leftPad = narrow ? 4 : Math.round(Math.min(230, Math.max(150, W * 0.3)));
-  const rightPad = 62;
-  const botPad = 28;
-  const barH = n > 1 ? (narrow ? 13 : 15) : narrow ? 16 : 18;
-  const gap = 3;
+  const narrow = W < 500;
+  const singleRanked = n === 1;
+  const labelSize = narrow ? 14 : 15;
+  const lineH = narrow ? 17 : 19;
+  const maxMeasured = Math.max(...pts.map((p) => textWidth(p.x, labelSize, 400)), 80);
+  const leftPad = narrow ? 4 : Math.round(Math.min(200, Math.max(122, Math.min(maxMeasured + 18, W * 0.28))));
+  const rightPad = singleRanked ? (narrow ? 68 : 76) : 64;
+  const botPad = singleRanked ? 12 : 28;
+  const barH = n > 1 ? (narrow ? 13 : 16) : narrow ? 18 : 24;
+  const gap = 4;
   const blockH = n * barH + (n - 1) * gap;
   const labelW = narrow ? W - 8 : leftPad - 14;
-  let cursor = 8;
+  let cursor = 6;
   const rows = pts.map((p) => {
-    const lines = wrapText(p.x, labelW, 13, 400);
-    const rowH = narrow ? lines.length * 16 + blockH + 18 : Math.max(36, lines.length * 16 + 14, blockH + 18);
+    const lines = wrapText(p.x, labelW, labelSize, 400);
+    const rowH = narrow
+      ? lines.length * lineH + blockH + 18
+      : Math.max(singleRanked ? 46 : 40, lines.length * lineH + 16, blockH + 18);
     const row = { lines, y: cursor, rowH };
     cursor += rowH;
     return row;
   });
   const height = cursor + botPad;
-  const plotW = W - leftPad - rightPad;
-  const allVals = series.flatMap((s) => s.points.map((p) => Number(p.y) || 0));
-  // Bars grow from zero either way, so losses draw as real bars instead of slivers.
-  const lo = Math.min(0, ...allVals);
-  const hi = Math.max(0, ...allVals);
+  const plotW = Math.max(80, W - leftPad - rightPad);
+  const allVals = series.flatMap((s) => s.points.filter((p) => p.y !== null && p.y !== undefined).map((p) => Number(p.y) || 0));
+  const lo = allVals.length ? Math.min(0, ...allVals) : 0;
+  const hi = allVals.length ? Math.max(0, ...allVals) : 1;
   const span = Math.max(hi - lo, 1e-6);
   const zeroX = leftPad + (-lo / span) * plotW;
   const svg = newSvg(spec, W, height);
   const gridBottom = height - botPad;
-  const peakIdx = pts.reduce((best, p, i) => (Math.abs(Number(p.y) || 0) > Math.abs(Number(pts[best].y) || 0) ? i : best), 0);
+  const peakIdx = pts.reduce((best, p, i) => {
+    const cur = p.y === null || p.y === undefined ? -1 : Math.abs(Number(p.y) || 0);
+    const prev = pts[best]?.y === null || pts[best]?.y === undefined ? -1 : Math.abs(Number(pts[best].y) || 0);
+    return cur > prev ? i : best;
+  }, 0);
 
-  const ticks = lo < 0 && hi > 0 ? [lo, 0, hi] : lo < 0 ? [lo, lo / 2, 0] : [0, hi / 2, hi];
-  ticks.forEach((v, i) => {
-    const x = leftPad + ((v - lo) / span) * plotW;
-    svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: gridBottom, stroke: v === 0 && lo < 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": v === 0 && lo < 0 ? 1.2 : 1 }));
-    svg.appendChild(
-      el("text", { x, y: height - 8, "text-anchor": i === 0 ? "start" : i === 2 ? "end" : "middle", fill: PALETTE.ink, "font-size": 12 }, formatValue(v, spec.unit))
-    );
-  });
+  if (!singleRanked) {
+    const ticks = lo < 0 && hi > 0 ? [lo, 0, hi] : lo < 0 ? [lo, lo / 2, 0] : [0, hi / 2, hi];
+    ticks.forEach((v, i) => {
+      const x = leftPad + ((v - lo) / span) * plotW;
+      svg.appendChild(el("line", { x1: x, y1: 4, x2: x, y2: gridBottom, stroke: v === 0 && lo < 0 ? PALETTE.ink : PALETTE.grid, "stroke-width": v === 0 && lo < 0 ? 1.2 : 1 }));
+      svg.appendChild(
+        el("text", { x, y: height - 8, "text-anchor": i === 0 ? "start" : i === 2 ? "end" : "middle", fill: PALETTE.ink, "font-size": 12 }, formatValue(v, spec.unit))
+      );
+    });
+  }
 
   pts.forEach((p, idx) => {
     const r = rows[idx];
     let top;
     if (narrow) {
-      addText(svg, 4, r.y + 14, r.lines, halo({ fill: PALETTE.ink, "font-size": 13, "font-weight": 400 }), 16);
-      top = r.y + r.lines.length * 16 + 4;
+      addText(svg, 4, r.y + 15, r.lines, halo({ fill: PALETTE.ink, "font-size": labelSize, "font-weight": 400 }), lineH);
+      top = r.y + r.lines.length * lineH + 5;
     } else {
       const mid = r.y + r.rowH / 2;
-      addText(svg, leftPad - 10, mid - ((r.lines.length - 1) * 16) / 2 + 4.5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": 13, "font-weight": 400 }), 16);
+      addText(svg, leftPad - 12, mid - ((r.lines.length - 1) * lineH) / 2 + 5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": labelSize, "font-weight": 400 }), lineH);
       top = mid - blockH / 2;
     }
     series.forEach((s, si) => {
       const pt = s.points[idx] || {};
       const barY = top + si * (barH + gap);
-      const textY = barY + barH - (n > 1 ? 3 : 4);
+      const textY = barY + barH / 2 + 5;
+      if (singleRanked) {
+        svg.appendChild(el("rect", { x: leftPad, y: barY, width: plotW, height: barH, rx: 2, fill: PALETTE.grid }));
+      }
       if (pt.y === null || pt.y === undefined) {
-        svg.appendChild(el("text", { x: zeroX + 6, y: textY, fill: PALETTE.ink, "font-size": 12 }, "Suppressed (n < 5)"));
+        const noteText = pt.note || "Suppressed (n < 5)";
+        svg.appendChild(el("text", { x: leftPad + 10, y: textY, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, noteText));
         return;
       }
       const val = Number(pt.y) || 0;
       const neg = val < 0;
-      const barW = Math.max(2, (Math.abs(val) / span) * plotW);
+      const barW = Math.max(3, (Math.abs(val) / span) * plotW);
       const barX = neg ? zeroX - barW : zeroX;
-      const isLead = n === 1 && idx === peakIdx && pts.length > 2;
+      const isLead = singleRanked && idx === peakIdx && pts.length > 2;
       const barFill = isLead ? PALETTE.ochre : colors[si];
       svg.appendChild(el("rect", { class: neg ? "mk-bar mk-neg" : "mk-bar", style: lag(idx), x: barX, y: barY, width: barW, height: barH, rx: 2, fill: barFill }));
       const label = formatValue(val, spec.unit);
-      const size = n > 1 ? 12 : 13;
-      // a loss keeps its number on the empty side of zero, clear of the row names
-      const labelX = neg ? zeroX + 6 : zeroX + barW + 6;
-      svg.appendChild(el("text", { class: "mk-fade", style: lag(idx), x: labelX, y: textY, fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": size, "font-weight": 600 }, label));
+      if (singleRanked) {
+        svg.appendChild(
+          el("text", { class: "mk-fade", style: lag(idx), x: W - 2, y: textY, "text-anchor": "end", fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": narrow ? 14 : 15, "font-weight": 600 }, label)
+        );
+      } else {
+        const labelX = neg ? zeroX + 6 : zeroX + barW + 6;
+        svg.appendChild(el("text", { class: "mk-fade", style: lag(idx), x: labelX, y: textY, fill: PALETTE.ink, "font-size": 12, "font-weight": 600 }, label));
+      }
     });
     const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
     bindTooltip(hit, tooltipEl, [
       `<strong>${esc(p.x)}</strong>`,
       ...series.map((s) => {
         const pt = s.points[idx] || {};
+        if (pt.y === null || pt.y === undefined) return `${esc(s.name)}: ${esc(pt.note || "Suppressed (n < 5)")}`;
         const cnt = pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
         return `${esc(s.name)}: ${formatTooltipValue(pt.y, spec.unit)}${cnt}`;
       }),
@@ -512,48 +532,70 @@ function buildDivergingChart(spec, tooltipEl, W) {
   const s = spec.series[0];
   const pts = s.points;
   const hasAnyCi = pts.some((p) => p.meta && p.meta.ci_low != null && p.meta.ci_high != null);
-  const allNeg = pts.length > 1 && !hasAnyCi && pts.every((p) => Number(p.y) <= 0);
-  const allPos = pts.length > 1 && !hasAnyCi && pts.every((p) => Number(p.y) >= 0);
+  const nonNullPts = pts.filter((p) => p.y !== null && p.y !== undefined);
+  const allNeg = nonNullPts.length > 1 && !hasAnyCi && nonNullPts.every((p) => Number(p.y) <= 0);
+  const allPos = nonNullPts.length > 1 && !hasAnyCi && nonNullPts.every((p) => Number(p.y) >= 0);
 
   // When every bar shares one sign (e.g., all departments contracted), render clean full-width
   // ranked bars like The Federal Brief with the standout lead bar in vermilion and others in navy.
   if (allNeg || allPos) {
     const narrow = W < 500;
-    const labelCol = narrow ? 0 : Math.round(Math.min(240, Math.max(150, W * 0.34)));
-    const rightPad = 68;
+    const labelSize = narrow ? 14 : 15;
+    const lineH = narrow ? 17 : 19;
+    const maxMeasured = Math.max(...pts.map((p) => textWidth(p.x, labelSize, 400)), 80);
+    const labelCol = narrow ? 0 : Math.round(Math.min(200, Math.max(122, Math.min(maxMeasured + 18, W * 0.28))));
+    const rightPad = narrow ? 68 : 76;
     const plotL = labelCol + (narrow ? 4 : 8);
     const plotW = Math.max(80, W - plotL - rightPad);
-    const botPad = 14;
-    const rows = rowLayout(pts.map((p) => p.x), W, narrow, labelCol || 4, 14);
-    const height = rows.length ? rows[rows.length - 1].y + rows[rows.length - 1].rowH + botPad : 40;
-    const maxAbs = Math.max(...pts.map((p) => Math.abs(Number(p.y) || 0)), 1e-6);
-    const leadIdx = pts.reduce((best, p, i) => (Math.abs(Number(p.y) || 0) > Math.abs(Number(pts[best].y) || 0) ? i : best), 0);
+    const botPad = 12;
+    const barH = narrow ? 18 : 24;
+    let cursor = 6;
+    const rows = pts.map((p) => {
+      const lines = wrapText(p.x, narrow ? W - 8 : labelCol - 14, labelSize, 400);
+      const rowH = narrow ? lines.length * lineH + barH + 18 : Math.max(46, lines.length * lineH + 16, barH + 18);
+      const row = { lines, y: cursor, rowH };
+      cursor += rowH;
+      return row;
+    });
+    const height = cursor + botPad;
+    const maxAbs = Math.max(...nonNullPts.map((p) => Math.abs(Number(p.y) || 0)), 1e-6);
+    const leadIdx = pts.reduce((best, p, i) => {
+      const cur = p.y === null || p.y === undefined ? -1 : Math.abs(Number(p.y) || 0);
+      const prev = pts[best]?.y === null || pts[best]?.y === undefined ? -1 : Math.abs(Number(pts[best].y) || 0);
+      return cur > prev ? i : best;
+    }, 0);
     const svg = newSvg(spec, W, height);
 
     pts.forEach((p, idx) => {
       const r = rows[idx];
-      const val = Number(p.y) || 0;
-      const barH = narrow ? 12 : 14;
       let barY;
       if (narrow) {
-        addText(svg, 4, r.y + 14, r.lines, halo({ fill: PALETTE.ink, "font-size": 14, "font-weight": 400 }), 17);
-        barY = r.y + r.lines.length * 17 + 4;
+        addText(svg, 4, r.y + 15, r.lines, halo({ fill: PALETTE.ink, "font-size": labelSize, "font-weight": 400 }), lineH);
+        barY = r.y + r.lines.length * lineH + 5;
       } else {
         const mid = r.y + r.rowH / 2;
-        addText(svg, labelCol - 10, mid - ((r.lines.length - 1) * 17) / 2 + 5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": 14, "font-weight": 400 }), 17);
+        addText(svg, labelCol - 10, mid - ((r.lines.length - 1) * lineH) / 2 + 5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": labelSize, "font-weight": 400 }), lineH);
         barY = mid - barH / 2;
       }
-      const barW = Math.max(3, (Math.abs(val) / maxAbs) * plotW);
-      const isLead = idx === leadIdx;
-      svg.appendChild(el("rect", { x: plotL, y: barY, width: plotW, height: barH, rx: 1, fill: PALETTE.grid }));
-      svg.appendChild(el("rect", { class: "mk-bar", style: lag(idx), x: plotL, y: barY, width: barW, height: barH, rx: 1, fill: isLead ? PALETTE.ochre : PALETTE.green }));
-      svg.appendChild(
-        el("text", { class: "mk-fade", style: lag(idx), x: W - 4, y: barY + barH - 2, "text-anchor": "end", fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": 14, "font-weight": 600 }, signed(val, spec.unit))
-      );
+      const textY = barY + barH / 2 + 5;
+      svg.appendChild(el("rect", { x: plotL, y: barY, width: plotW, height: barH, rx: 2, fill: PALETTE.grid }));
+      if (p.y === null || p.y === undefined) {
+        svg.appendChild(el("text", { x: plotL + 10, y: textY, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, p.note || "Suppressed (n < 5)"));
+      } else {
+        const val = Number(p.y) || 0;
+        const barW = Math.max(3, (Math.abs(val) / maxAbs) * plotW);
+        const isLead = idx === leadIdx;
+        svg.appendChild(el("rect", { class: "mk-bar", style: lag(idx), x: plotL, y: barY, width: barW, height: barH, rx: 2, fill: isLead ? PALETTE.ochre : PALETTE.green }));
+        svg.appendChild(
+          el("text", { class: "mk-fade", style: lag(idx), x: W - 2, y: textY, "text-anchor": "end", fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": narrow ? 14 : 15, "font-weight": 600 }, signed(val, spec.unit))
+        );
+      }
       const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
       bindTooltip(hit, tooltipEl, [
         `<strong>${esc(p.x)}</strong>`,
-        `${esc(s.name)}: ${signed(val, spec.unit, formatTooltipValue)}${p.n != null ? ` (n = ${Number(p.n).toLocaleString()})` : ""}`,
+        p.y === null || p.y === undefined
+          ? `${esc(s.name)}: ${esc(p.note || "Suppressed (n < 5)")}`
+          : `${esc(s.name)}: ${signed(Number(p.y) || 0, spec.unit, formatTooltipValue)}${p.n != null ? ` (n = ${Number(p.n).toLocaleString()})` : ""}`,
       ]);
       svg.appendChild(hit);
     });

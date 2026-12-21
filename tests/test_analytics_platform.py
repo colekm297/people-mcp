@@ -1267,7 +1267,8 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert safe_vis["title"] == "DRP Exiting Annualized Base Payroll"
     pts = safe_vis["series"][0]["points"]
     assert pts[0]["x"] == "Treasury" and abs(pts[0]["y"] - 1461.5) < 0.5
-    assert all(p["x"] != "Defense" for p in pts)
+    dod_pt = next((p for p in pts if p["x"] == "Defense"), None)
+    assert dod_pt is not None and dod_pt["y"] is None and "redacted" in dod_pt.get("note", "").lower()
 
     # 6. Guard: Gemini visual titles claiming "savings" are replaced by canonical honest title
     savings_spec = {
