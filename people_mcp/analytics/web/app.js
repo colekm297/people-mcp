@@ -31,6 +31,10 @@ const els = {
   viewDashboard: $("view-dashboard"),
   chatContext: $("chat-context"),
   ctxNewBtn: $("ctx-new-btn"),
+  turnPager: $("turn-pager"),
+  turnPrev: $("turn-prev"),
+  turnNext: $("turn-next"),
+  turnCount: $("turn-count"),
   roleSelect: $("role-select"),
   roleFull: $("role-full"),
   roleShort: $("role-short"),
@@ -1127,7 +1131,51 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
   if (!turn.parentNode) els.messages.appendChild(turn);
   // Cards are attached once the turn is in the page, so every chart draws at its real width.
   cards.forEach((card) => visualSlot.appendChild(card));
+  syncTurnPager();
   return turn;
+}
+
+let activeTurnIdx = 0;
+
+function conversationTurns() {
+  return Array.from(els.messages.querySelectorAll(":scope > .brief-turn"));
+}
+
+function syncTurnPager() {
+  if (!els.turnPager) return;
+  const turns = conversationTurns();
+  const total = turns.length;
+  els.turnPager.hidden = total < 2;
+  if (total < 2) {
+    activeTurnIdx = 0;
+    return;
+  }
+  const anchor = window.matchMedia("(min-width: 1021px)").matches ? 168 : 112;
+  let best = 0;
+  let bestDist = Infinity;
+  turns.forEach((t, idx) => {
+    const d = Math.abs(t.getBoundingClientRect().top - anchor);
+    if (d < bestDist) {
+      bestDist = d;
+      best = idx;
+    }
+  });
+  activeTurnIdx = best;
+  els.turnCount.textContent = `${activeTurnIdx + 1} / ${total}`;
+  els.turnPrev.disabled = activeTurnIdx <= 0;
+  els.turnNext.disabled = activeTurnIdx >= total - 1;
+}
+
+function jumpToTurn(delta) {
+  const turns = conversationTurns();
+  if (turns.length < 2) return;
+  const targetIdx = Math.max(0, Math.min(turns.length - 1, activeTurnIdx + delta));
+  activeTurnIdx = targetIdx;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  turns[targetIdx].scrollIntoView({ block: "start", behavior: reduce ? "instant" : "smooth" });
+  els.turnCount.textContent = `${targetIdx + 1} / ${turns.length}`;
+  els.turnPrev.disabled = targetIdx <= 0;
+  els.turnNext.disabled = targetIdx >= turns.length - 1;
 }
 
 function clearFollowups() {
@@ -1755,6 +1803,7 @@ function resetChat({ keepPanel = false } = {}) {
   state.sessionId = null;
   state.history = [];
   els.messages.innerHTML = "";
+  syncTurnPager();
   if (!keepPanel && overlayPanels()) closePanels();
   switchTab("chat");
   renderSessions();
@@ -1804,6 +1853,8 @@ async function boot() {
   els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
   if (els.brandBtn) els.brandBtn.addEventListener("click", () => resetChat());
   if (els.ctxNewBtn) els.ctxNewBtn.addEventListener("click", () => resetChat());
+  if (els.turnPrev) els.turnPrev.addEventListener("click", () => jumpToTurn(-1));
+  if (els.turnNext) els.turnNext.addEventListener("click", () => jumpToTurn(1));
   els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
   els.newChatBtn.addEventListener("click", () => resetChat());
   els.libraryBtn.addEventListener("click", () => openLibrary(els.libraryBtn));
@@ -1891,6 +1942,14 @@ async function boot() {
   els.drawerClose.addEventListener("click", closeDrawer);
   els.drawerScrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && state.tab === "chat") {
+      const turns = conversationTurns();
+      if (turns.length >= 2) {
+        e.preventDefault();
+        jumpToTurn(e.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
+    }
     if (e.key !== "Escape") return;
     if (els.library.classList.contains("is-open")) {
       if (document.activeElement === els.librarySearch && els.librarySearch.value) {
@@ -1902,8 +1961,17 @@ async function boot() {
     else if (els.historyPanel.classList.contains("is-open") || els.filterPanel.classList.contains("is-open")) closePanels();
   });
 
-  // the control row gets a soft shadow once the page scrolls under it
-  const onScroll = () => els.bar.classList.toggle("is-stuck", window.scrollY > 4);
+  // the control row gets a soft shadow once the page scrolls under it, and the turn flipper tracks the current brief
+  let pagerRaf = 0;
+  const onScroll = () => {
+    els.bar.classList.toggle("is-stuck", window.scrollY > 4);
+    if (!pagerRaf) {
+      pagerRaf = requestAnimationFrame(() => {
+        pagerRaf = 0;
+        syncTurnPager();
+      });
+    }
+  };
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", () => {
     fitPlaceholder();

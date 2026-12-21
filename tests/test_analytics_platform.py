@@ -893,7 +893,8 @@ def test_local_headcount_overview_is_narrative_first_with_exact_numbers(tmp_path
     assert "10.6%" in md
     assert "83,886" in md
     assert "24.3%" in md
-    assert res["visuals"] == []
+    assert len(res["visuals"]) == 1
+    assert res["visuals"][0]["kind"] == "chart"
     assert res["visual_context"] is not None
     assert res["provenance"].get("formulas_and_terms")
 
@@ -951,7 +952,8 @@ def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupport
     assert "June 2026" in md and "September 2026" in md
     assert "August 2025" not in md and "1,180,033" not in md
     assert "Deferred Resignation" not in md
-    assert body["visuals"] == []
+    assert len(body["visuals"]) == 1
+    assert body["visuals"][0]["kind"] == "chart"
     vctx = body["visual_context"]
     assert vctx["args"]["window"] == "3m"
     assert vctx["args"]["departments"] == ["TR"]
@@ -1188,3 +1190,83 @@ def test_picker_labels_override_another_selected_window_in_local_chat(tmp_path, 
     assert chat._extract_entities("in the last 1 month")["window"] == "1m"
     for text in ("$1M", "1M employees", "momentum", "2013m"):
         assert not chat._extract_entities(text)["window_explicit"], text
+
+
+def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    state_db = tmp_path / "state.sqlite"
+    app = create_app(db_path=DEFAULT_ANALYTICS_DB, state_db_path=state_db, audit_path=tmp_path / "audit.jsonl")
+    client = TestClient(app)
+
+    # 1. Direct engine verification against raw OPM atomic data
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    ent_role = get_role("enterprise_analyst")
+    res = engine.query_payroll_impact(ent_role, group_by="department", window="13m")
+    tot = res["totals"]
+    assert tot["drp_exits"] == 94317
+    assert tot["drp_pay_reported"] == 37852
+    assert abs(tot["drp_reported_payroll_m"] - 3784.0) < 5.0
+    assert tot["drp_median_pay"] == 90067.0
+    assert tot["sep_median_pay"] == 87420.0
+    assert tot["hire_median_pay"] == 48005.0
+    by_code = {r["code"]: r for r in res["rows"]}
+    assert by_code["TR"]["drp_pay_reported"] == 16748
+    assert abs(by_code["TR"]["drp_reported_payroll_m"] - 1461.5) < 0.5
+    assert abs(by_code["TR"]["active_payroll_delta_m"] - (-1742.2)) < 0.5
+    assert by_code["DOD"]["drp_reported_payroll_m"] is None
+
+    # 2. Pay RBAC denies Manager (NOAA) with zero dollar leakage
+    noaa_role = get_role("noaa_manager")
+    with pytest.raises(AnalyticsAccessDenied):
+        engine.query_payroll_impact(noaa_role, group_by="department", window="13m")
+
+    # 3. Chat question returns exact DRP payroll figures + automatic usd_m chart + caveats
+    r = client.post(
+        "/api/chat",
+        json={"message": "How much money do the DRP exits typically save?", "role_id": "enterprise_analyst"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert not body["access_denied"]
+    assert "$3.78B" in body["answer_markdown"]
+    assert "$1.46B" in body["answer_markdown"]
+    assert "administrative leave" in body["answer_markdown"].lower()
+    assert len(body["visuals"]) == 1
+    vis = body["visuals"][0]
+    assert vis["kind"] == "chart" and vis["unit"] == "usd_m"
+    assert vis["query_spec"]["tool"] == "payroll_impact"
+
+    # 4. Pinning & refreshing under noaa_manager blocks & redacts payroll impact chart
+    rp = client.post(
+        "/api/pins",
+        json={
+            "visual": vis,
+            "role_id": "enterprise_analyst",
+            "question": "How much money do the DRP exits typically save?",
+            "provenance": body["provenance"],
+        },
+    )
+    assert rp.status_code == 201
+    rr = client.post("/api/pins/refresh", json={"role_id": "noaa_manager"})
+    assert rr.status_code == 200
+    pins = rr.json()["pins"]
+    assert len(pins) == 1
+    assert pins[0]["access_denied"] is True
+    assert not pins[0]["visual"].get("series")
+
+    # 5. Guard: attach_visual on payroll_impact without y_keys (or with headcount + unit=usd_m) must NEVER plot headcount as $B
+    analyst = chat.ConversationalAnalyst(engine, AnalyticsStore(db_path=tmp_path / "state2.sqlite"))
+    bad_spec = {
+        "tool": "payroll_impact",
+        "args": {"group_by": "department", "window": "13m"},
+        "visual_kind": "chart",
+        "render_config": {"chart_type": "horizontal_bar", "unit": "usd_m"},
+    }
+    safe_vis = analyst._render(bad_spec, res)
+    assert safe_vis["unit"] == "usd_m"
+    assert safe_vis["title"] == "DRP Exiting Annualized Base Payroll"
+    pts = safe_vis["series"][0]["points"]
+    assert pts[0]["x"] == "Treasury" and abs(pts[0]["y"] - 1461.5) < 0.5
+    assert all(p["x"] != "Defense" for p in pts)
+
+

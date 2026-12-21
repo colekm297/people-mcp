@@ -113,6 +113,12 @@ DATA_CAVEATS: dict[str, str] = {
         "Every query enforces deterministic n < 5 primary and secondary small-cell suppression so small groups "
         "cannot be identified or reconstructed by subtracting from totals."
     ),
+    "drp_payroll_caveat": (
+        "Payroll impact figures measure annualized base + locality pay from non-redacted OPM records only. "
+        "They do NOT include federal benefits (FERS, FEHB, TSP matching — typically ~30–35% on top of base pay) "
+        "and do NOT subtract short-term paid administrative leave paid to Deferred Resignation (DRP) participants "
+        "prior to their final separation date, nor do they estimate redacted DoD or DHS salaries."
+    ),
 }
 
 METRIC_CATALOG: list[dict[str, Any]] = [
@@ -612,6 +618,8 @@ def get_relevant_caveats(
     if not depts or ("DOD" in depts) or ("HS" in depts):
         if "pay" in ds_lower or "comp" in ds_lower or "opm" in ds_lower:
             out.append(DATA_CAVEATS["dod_dhs_pay_redaction"])
+    if "payroll_impact" in ds_lower:
+        out.append(DATA_CAVEATS["drp_payroll_caveat"])
     if "fevs" in ds_lower or "driver" in ds_lower:
         out.append(DATA_CAVEATS["fevs_2024_final_baseline"])
     if "momentum" in ds_lower or "2022" in ds_lower:
@@ -685,6 +693,8 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "id": "compensation_progression",
         "label": "Pay",
         "prompts": [
+            {"title": "DRP buyout payroll impact", "prompt": "How much annualized payroll left through Deferred Resignation (DRP) buyouts across departments, and how does exiting pay compare to new hires?"},
+            {"title": "Active payroll shift", "prompt": "How did total reported active payroll change across departments from August 2025 to September 2026?"},
             {"title": "Pay across Commerce bureaus", "prompt": "Compare median pay, 90th percentile pay, and P90/P25 spread across Commerce bureaus like USPTO, NOAA, NIST, and Census."},
             {"title": "Pay by major function", "prompt": "Compare median annual pay across the 12 major functions (noting departments with public pay reporting)."},
             {"title": "Supervisor pay premium", "prompt": "Where is the pay gap between supervisors and individual contributors widest?"},
@@ -770,6 +780,11 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
         "meaning": "Distribution of annualized base + locality pay (25th percentile, median, 75th, and 90th percentile) across employees with publicly reported pay. OPM redacts public salary records for 100% of Defense civilians and ~77% of Homeland Security staff.",
         "formula": "Median = 50th percentile of reported annual pay | P90/P25 Spread = 90th Percentile Pay ÷ 25th Percentile Pay",
     },
+    "payroll_impact": {
+        "term": "DRP & Workforce Payroll Impact (Reported Base Pay)",
+        "meaning": "Annualized base + locality salary leaving via Deferred Resignation (DRP) buyouts and all separations compared against incoming new-hire annualized pay and snapshot-to-snapshot active payroll. Covers non-redacted OPM salaries only (excludes benefits and short-term DRP administrative-leave payout costs).",
+        "formula": "DRP Reported Payroll ($M) = Sum of annual_pay across non-redacted DRP exits ÷ 1,000,000 | Net Payroll Flow = Exiting Payroll − New-Hire Payroll",
+    },
     "fevs_climate": {
         "term": "Employee Engagement & Climate (OPM FEVS)",
         "meaning": "Official survey-weighted percent-positive scores from the 2022–2024 Federal Employee Viewpoint Survey across 86 matched federal bureaus (engagement, leadership trust, supervisor effectiveness, workload, pay satisfaction, and leave intent).",
@@ -817,6 +832,8 @@ def get_formulas_for_turn(
         keys.append("ai_exposure")
         if any(w in low for w in ("automation", "augmentation", "automate", "augment")):
             keys.append("ai_automation_augmentation")
+    if "query_payroll_impact" in tset or any(w in low for w in ("payroll", "cost saving", "save", "buyout cost", "budget")):
+        keys.append("payroll_impact")
     if "query_pay_analysis" in tset or "median pay" in low or "salary" in low:
         keys.append("pay_benchmarks")
     if "query_fevs_climate" in tset or "query_fevs_history" in tset or "fevs" in low or "engagement" in low:

@@ -535,6 +535,232 @@ class PeopleAnalyticsEngine:
             "caveats": get_relevant_caveats(["opm", "pay"], depts),
         }
 
+    def query_payroll_impact(
+        self,
+        role: AnalyticsRole,
+        *,
+        group_by: str = "department",  # department | sub_agency | major_function
+        window: str = "13m",
+        start_period: str | None = None,
+        end_period: str | None = None,
+        department_codes: list[str] | None = None,
+        sub_agency_codes: list[str] | None = None,
+        major_functions: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Annualized base payroll impact of DRP buyouts, total exits vs. hires, and active payroll shifts."""
+        try:
+            check_pay_access(role)
+        except AnalyticsAccessDenied as exc:
+            self._audit(role, "query_payroll_impact", {"group_by": group_by, "window": window}, "deny", reason=str(exc))
+            raise
+
+        base_p, dyn_s, dyn_e, w_label = resolve_window(window, start_period, end_period)
+        where_sql, params, depts = self.resolve_org_filters(
+            role, department_codes=department_codes, sub_agency_codes=sub_agency_codes
+        )
+        if major_functions:
+            ph = ", ".join("?" for _ in major_functions)
+            where_sql += f" AND major_function IN ({ph})"
+            params.extend(major_functions)
+
+        if group_by == "sub_agency":
+            code_col, name_expr = "sub_agency_code", "ARG_MAX(sub_agency, period)"
+            cube_tbl = "cube_monthly_org_function" if major_functions else "cube_monthly_org"
+        elif group_by == "major_function":
+            code_col, name_expr = "major_function", "major_function"
+            cube_tbl = "cube_monthly_org_function"
+        else:
+            group_by = "department"
+            code_col, name_expr = "department_code", "MAX(department)"
+            cube_tbl = "cube_monthly_org_function" if major_functions else "cube_monthly_org"
+
+        sql = f"""
+            WITH sep AS (
+                SELECT
+                    {code_col} AS code,
+                    {name_expr} AS name,
+                    SUM(cnt)::BIGINT AS total_seps,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS sep_pay_reported,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS sep_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL), 0) AS sep_median_pay,
+                    SUM(CASE WHEN drp_indicator = 'Y' THEN cnt ELSE 0 END)::BIGINT AS drp_exits,
+                    SUM(CASE WHEN drp_indicator = 'Y' AND annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS drp_pay_reported,
+                    SUM(CASE WHEN drp_indicator = 'Y' AND annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS drp_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE drp_indicator = 'Y' AND annual_pay IS NOT NULL), 0) AS drp_median_pay,
+                    ROUND(AVG(annual_pay) FILTER (WHERE drp_indicator = 'Y' AND annual_pay IS NOT NULL), 0) AS drp_mean_pay
+                FROM separations
+                WHERE {where_sql} AND period BETWEEN ? AND ?
+                GROUP BY {code_col}
+            ),
+            acc AS (
+                SELECT
+                    {code_col} AS code,
+                    {name_expr} AS name,
+                    SUM(cnt)::BIGINT AS total_hires,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS hire_pay_reported,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS hire_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL), 0) AS hire_median_pay
+                FROM accessions
+                WHERE {where_sql} AND period BETWEEN ? AND ?
+                GROUP BY {code_col}
+            ),
+            snap AS (
+                SELECT
+                    {code_col} AS code,
+                    {name_expr} AS name,
+                    SUM(CASE WHEN period = ? THEN headcount ELSE 0 END)::BIGINT AS hc_start,
+                    SUM(CASE WHEN period = ? THEN headcount ELSE 0 END)::BIGINT AS hc_end,
+                    SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS pay_hc_start,
+                    SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS pay_hc_end,
+                    SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) AS payroll_start,
+                    SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) AS payroll_end
+                FROM {cube_tbl}
+                WHERE {where_sql} AND period IN (?, ?)
+                GROUP BY {code_col}
+            ),
+            keys AS (
+                SELECT code, name FROM snap
+                UNION
+                SELECT code, name FROM sep
+                UNION
+                SELECT code, name FROM acc
+            ),
+            dedup AS (
+                SELECT code, MAX(name) AS name FROM keys GROUP BY code
+            )
+            SELECT
+                d.code,
+                d.name,
+                COALESCE(snap.hc_end, 0)::BIGINT AS headcount,
+                COALESCE(sep.drp_exits, 0)::BIGINT AS drp_exits,
+                COALESCE(sep.drp_pay_reported, 0)::BIGINT AS drp_pay_reported,
+                ROUND(100.0 * COALESCE(sep.drp_pay_reported, 0) / NULLIF(COALESCE(sep.drp_exits, 0), 0), 1) AS drp_pay_coverage_pct,
+                CASE WHEN COALESCE(sep.drp_pay_reported, 0) > 0 THEN ROUND(sep.drp_payroll / 1e6, 1) ELSE NULL END AS drp_reported_payroll_m,
+                sep.drp_median_pay,
+                sep.drp_mean_pay,
+                COALESCE(sep.total_seps, 0)::BIGINT AS total_seps,
+                CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 THEN ROUND(sep.sep_payroll / 1e6, 1) ELSE NULL END AS sep_reported_payroll_m,
+                sep.sep_median_pay,
+                COALESCE(acc.total_hires, 0)::BIGINT AS total_hires,
+                CASE WHEN COALESCE(acc.hire_pay_reported, 0) > 0 THEN ROUND(acc.hire_payroll / 1e6, 1) ELSE NULL END AS hire_reported_payroll_m,
+                acc.hire_median_pay,
+                CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 OR COALESCE(acc.hire_pay_reported, 0) > 0
+                     THEN ROUND((COALESCE(sep.sep_payroll, 0) - COALESCE(acc.hire_payroll, 0)) / 1e6, 1)
+                     ELSE NULL END AS net_flow_payroll_m,
+                CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 THEN ROUND(snap.payroll_start / 1e6, 1) ELSE NULL END AS active_payroll_start_m,
+                CASE WHEN COALESCE(snap.pay_hc_end, 0) > 0 THEN ROUND(snap.payroll_end / 1e6, 1) ELSE NULL END AS active_payroll_end_m,
+                CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 AND COALESCE(snap.pay_hc_end, 0) > 0
+                     THEN ROUND((snap.payroll_end - snap.payroll_start) / 1e6, 1)
+                     ELSE NULL END AS active_payroll_delta_m,
+                ROUND(100.0 * COALESCE(snap.pay_hc_end, 0) / NULLIF(COALESCE(snap.hc_end, 0), 0), 1) AS active_pay_coverage_pct
+            FROM dedup d
+            LEFT JOIN snap ON d.code = snap.code
+            LEFT JOIN sep ON d.code = sep.code
+            LEFT JOIN acc ON d.code = acc.code
+            WHERE COALESCE(snap.hc_end, 0) > 0 OR COALESCE(sep.total_seps, 0) > 0
+            ORDER BY drp_reported_payroll_m DESC NULLS LAST, drp_exits DESC, d.code ASC
+            LIMIT {int(limit)}
+        """
+        full_params = [
+            *params, dyn_s, dyn_e,
+            *params, dyn_s, dyn_e,
+            base_p, dyn_e, base_p, dyn_e, base_p, dyn_e,
+            *params, base_p, dyn_e,
+        ]
+        totals_sql = f"""
+            WITH sep AS (
+                SELECT
+                    SUM(cnt)::BIGINT AS total_seps,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS sep_pay_reported,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS sep_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL), 0) AS sep_median_pay,
+                    SUM(CASE WHEN drp_indicator = 'Y' THEN cnt ELSE 0 END)::BIGINT AS drp_exits,
+                    SUM(CASE WHEN drp_indicator = 'Y' AND annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS drp_pay_reported,
+                    SUM(CASE WHEN drp_indicator = 'Y' AND annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS drp_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE drp_indicator = 'Y' AND annual_pay IS NOT NULL), 0) AS drp_median_pay,
+                    ROUND(AVG(annual_pay) FILTER (WHERE drp_indicator = 'Y' AND annual_pay IS NOT NULL), 0) AS drp_mean_pay
+                FROM separations
+                WHERE {where_sql} AND period BETWEEN ? AND ?
+            ),
+            acc AS (
+                SELECT
+                    SUM(cnt)::BIGINT AS total_hires,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END)::BIGINT AS hire_pay_reported,
+                    SUM(CASE WHEN annual_pay IS NOT NULL THEN annual_pay * cnt ELSE 0 END) AS hire_payroll,
+                    ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL), 0) AS hire_median_pay
+                FROM accessions
+                WHERE {where_sql} AND period BETWEEN ? AND ?
+            ),
+            snap AS (
+                SELECT
+                    SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS pay_hc_start,
+                    SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS pay_hc_end,
+                    SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) AS payroll_start,
+                    SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) AS payroll_end
+                FROM {cube_tbl}
+                WHERE {where_sql} AND period IN (?, ?)
+            )
+            SELECT
+                COALESCE(sep.drp_exits, 0)::BIGINT AS drp_exits,
+                COALESCE(sep.drp_pay_reported, 0)::BIGINT AS drp_pay_reported,
+                ROUND(100.0 * COALESCE(sep.drp_pay_reported, 0) / NULLIF(COALESCE(sep.drp_exits, 0), 0), 1) AS drp_pay_coverage_pct,
+                CASE WHEN COALESCE(sep.drp_pay_reported, 0) > 0 THEN ROUND(sep.drp_payroll / 1e6, 1) ELSE NULL END AS drp_reported_payroll_m,
+                sep.drp_median_pay,
+                sep.drp_mean_pay,
+                COALESCE(sep.total_seps, 0)::BIGINT AS total_seps,
+                CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 THEN ROUND(sep.sep_payroll / 1e6, 1) ELSE NULL END AS sep_reported_payroll_m,
+                sep.sep_median_pay,
+                COALESCE(acc.total_hires, 0)::BIGINT AS total_hires,
+                CASE WHEN COALESCE(acc.hire_pay_reported, 0) > 0 THEN ROUND(acc.hire_payroll / 1e6, 1) ELSE NULL END AS hire_reported_payroll_m,
+                acc.hire_median_pay,
+                CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 OR COALESCE(acc.hire_pay_reported, 0) > 0
+                     THEN ROUND((COALESCE(sep.sep_payroll, 0) - COALESCE(acc.hire_payroll, 0)) / 1e6, 1)
+                     ELSE NULL END AS net_flow_payroll_m,
+                CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 AND COALESCE(snap.pay_hc_end, 0) > 0
+                     THEN ROUND((snap.payroll_end - snap.payroll_start) / 1e6, 1)
+                     ELSE NULL END AS active_payroll_delta_m
+            FROM sep, acc, snap
+        """
+        totals_params = [
+            *params, dyn_s, dyn_e,
+            *params, dyn_s, dyn_e,
+            base_p, dyn_e, base_p, dyn_e,
+            *params, base_p, dyn_e,
+        ]
+        with self._connect() as con:
+            cur = con.execute(sql, full_params)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+            t_cur = con.execute(totals_sql, totals_params)
+            t_cols = [d[0] for d in t_cur.description]
+            t_row = t_cur.fetchone()
+            totals = dict(zip(t_cols, t_row)) if t_row else {}
+
+        suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        self._audit(
+            role,
+            "query_payroll_impact",
+            {"group_by": group_by, "window": window, "departments": department_codes},
+            "allow",
+            {"rows": len(rows), "suppressed": suppressed},
+        )
+        return {
+            "layer": "Layer 1 Atomic Payroll + Snapshot Cube",
+            "group_by": group_by,
+            "window": window,
+            "window_label": w_label,
+            "base_period": base_p,
+            "start_period": dyn_s,
+            "end_period": dyn_e,
+            "totals": totals,
+            "rows": rows,
+            "cells_suppressed": suppressed,
+            "pay_redacted": False,
+            "datasets": [f"OPM Federal Workforce Data ({w_label})"],
+            "caveats": get_relevant_caveats(["opm", "pay", "drp", "payroll_impact"], depts),
+        }
+
     def query_skills_ai(
         self,
         role: AnalyticsRole,

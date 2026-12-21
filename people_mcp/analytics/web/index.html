@@ -78,6 +78,15 @@
           <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>
           <span>New chat</span>
         </button>
+        <div class="turn-pager" id="turn-pager" aria-label="Flip between questions" hidden>
+          <button type="button" class="pager-btn" id="turn-prev" aria-label="Previous question" title="Previous question (Alt + Up)">
+            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-up"/></svg>
+          </button>
+          <span class="pager-count" id="turn-count">1 / 1</span>
+          <button type="button" class="pager-btn" id="turn-next" aria-label="Next question" title="Next question (Alt + Down)">
+            <svg class="ic ic-sm" aria-hidden="true"><use href="#i-down"/></svg>
+          </button>
+        </div>
         <div class="picks picks-ctx" id="picks-ctx">
           <label class="pick" title="Who you are asking as">
             <svg class="ic" aria-hidden="true"><use href="#i-role"/></svg>

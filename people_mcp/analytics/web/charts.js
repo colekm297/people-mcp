@@ -69,6 +69,11 @@ export function formatValue(val, unit) {
   const num = Number(val);
   const sign = num < 0 ? "-" : "";
   const abs = Math.abs(num);
+  if (unit === "usd_m") {
+    if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(2)}B`;
+    if (abs >= 100) return `${sign}$${Math.round(abs)}M`;
+    return `${sign}$${abs.toFixed(1)}M`;
+  }
   if (unit === "usd") {
     if (abs >= 1000) return `${sign}$${Math.round(abs / 1000)}K`;
     return `${sign}$${Math.round(abs).toLocaleString()}`;
@@ -88,6 +93,10 @@ function formatTooltipValue(val, unit) {
   const num = Number(val);
   const sign = num < 0 ? "-" : "";
   const abs = Math.abs(num);
+  if (unit === "usd_m") {
+    if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(2)}B`;
+    return `${sign}$${abs.toFixed(1)}M`;
+  }
   if (unit === "usd") return `${sign}$${Math.round(abs).toLocaleString()}`;
   if (unit === "pct") return noNegZero(`${num.toFixed(2)}%`);
   if (unit === "ratio") return noNegZero(`${num.toFixed(2)}x`);
