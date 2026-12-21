@@ -51,7 +51,9 @@ def create_app(
             "employees_start": info.get("employees_start", 0),
             "employees_latest": info.get("employees_latest", 0),
             "fevs_responses": info.get("fevs_2024_respondents", 0),
+            "fevs_2022_2024_responses": info.get("fevs_2022_2024_respondents", 0),
             "fevs_matched_bureaus": info.get("fevs_matched_subagencies", 0),
+            "ai_task_profiles": info.get("ai_task_profiles", 0),
             "llm_mode": analyst.llm_mode(),
             "budget": store.get_budget_status(),
         })
@@ -92,8 +94,90 @@ def create_app(
         except Exception as exc:
             return JSONResponse({"error": f"Query execution error: {exc}"}, status_code=500)
 
-    async def list_pins(_request: Request):
-        return JSONResponse({"pins": store.list_pins()})
+    def _stripped_pin(pin: dict[str, Any], *, role_id: str, reason: str) -> dict[str, Any]:
+        """Fail-closed pin payload: strips all cached series/rows/provenance on denial or error."""
+        vis = pin.get("visual") or {}
+        safe_vis = {
+            "id": vis.get("id"),
+            "kind": vis.get("kind", pin.get("visual_kind")),
+            "chart_type": vis.get("chart_type"),
+            "title": vis.get("title") or pin.get("title"),
+            "subtitle": vis.get("subtitle") or "",
+        }
+        return {
+            "id": pin["id"],
+            "created_at": pin["created_at"],
+            "pinned_role_id": pin["pinned_role_id"],
+            "question": pin["question"],
+            "visual_kind": pin["visual_kind"],
+            "title": pin["title"],
+            "position": pin["position"],
+            "visual": safe_vis,
+            "provenance": {"role_scope": role_id, "engine_layer": "Deterministic RBAC Policy Gate"},
+            "access_denied": True,
+            "access_denied_reason": reason,
+            "refreshed_for_role": role_id,
+        }
+
+    def _refresh_pins_for_role(role_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        role = get_role(role_id)
+        pins = store.list_pins()
+        refreshed: list[dict[str, Any]] = []
+        for pin in pins:
+            qspec = (pin.get("visual") or {}).get("query_spec")
+            if not qspec:
+                if role.id != pin.get("pinned_role_id") and role.scope_level != "enterprise":
+                    refreshed.append(
+                        _stripped_pin(
+                            pin,
+                            role_id=role.id,
+                            reason="This static pinned visual cannot be re-verified under your restricted role.",
+                        )
+                    )
+                else:
+                    refreshed.append({**pin, "access_denied": False, "access_denied_reason": None, "refreshed_for_role": role.id})
+                continue
+            try:
+                new_vis = analyst.execute_visual_spec(role, qspec)
+                refreshed.append({
+                    **pin,
+                    "visual": new_vis,
+                    "access_denied": False,
+                    "access_denied_reason": None,
+                    "refreshed_for_role": role.id,
+                })
+            except AnalyticsAccessDenied as exc:
+                refreshed.append(_stripped_pin(pin, role_id=role.id, reason=str(exc)))
+            except Exception:
+                # Fail closed: never return cached data from a broader role if live refresh fails
+                refreshed.append(
+                    _stripped_pin(
+                        pin,
+                        role_id=role.id,
+                        reason="Unable to re-verify this pinned visual under your current role.",
+                    )
+                )
+        return role.as_dict(), refreshed
+
+    async def list_pins(request: Request):
+        role_id = request.query_params.get("role_id")
+        if role_id:
+            role_dict, refreshed = _refresh_pins_for_role(role_id)
+            return JSONResponse({"role": role_dict, "pins": refreshed})
+        # Without role_id, return safe pin metadata only (no cached series/rows!)
+        safe_list = [
+            {
+                "id": p["id"],
+                "created_at": p["created_at"],
+                "pinned_role_id": p["pinned_role_id"],
+                "question": p["question"],
+                "visual_kind": p["visual_kind"],
+                "title": p["title"],
+                "position": p["position"],
+            }
+            for p in store.list_pins()
+        ]
+        return JSONResponse({"pins": safe_list})
 
     async def create_pin(request: Request):
         try:
@@ -124,33 +208,19 @@ def create_app(
             body = await request.json()
         except Exception:
             body = {}
-        role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
-        pins = store.list_pins()
-        refreshed: list[dict[str, Any]] = []
-        for pin in pins:
-            qspec = (pin.get("visual") or {}).get("query_spec")
-            if not qspec:
-                refreshed.append({**pin, "access_denied": False, "access_denied_reason": None})
-                continue
-            try:
-                new_vis = analyst.execute_visual_spec(role, qspec)
-                refreshed.append({
-                    **pin,
-                    "visual": new_vis,
-                    "access_denied": False,
-                    "access_denied_reason": None,
-                    "refreshed_for_role": role.id,
-                })
-            except AnalyticsAccessDenied as exc:
-                refreshed.append({
-                    **pin,
-                    "access_denied": True,
-                    "access_denied_reason": str(exc),
-                    "refreshed_for_role": role.id,
-                })
-            except Exception:
-                refreshed.append({**pin, "access_denied": False, "access_denied_reason": None})
-        return JSONResponse({"role": role.as_dict(), "pins": refreshed})
+        role_dict, refreshed = _refresh_pins_for_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        return JSONResponse({"role": role_dict, "pins": refreshed})
+
+    async def reorder_pins(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        pin_ids = body.get("pin_ids")
+        if not isinstance(pin_ids, list):
+            return JSONResponse({"error": "pin_ids list is required"}, status_code=400)
+        store.reorder_pins([str(x) for x in pin_ids])
+        return JSONResponse({"ok": True, "pin_ids": [p["id"] for p in store.list_pins()]})
 
     routes = [
         Route("/", index),
@@ -162,6 +232,7 @@ def create_app(
         Route("/api/pins", list_pins, methods=["GET"]),
         Route("/api/pins", create_pin, methods=["POST"]),
         Route("/api/pins/refresh", refresh_pins, methods=["POST"]),
+        Route("/api/pins/reorder", reorder_pins, methods=["POST"]),
         Route("/api/pins/{pin_id:str}", remove_pin, methods=["DELETE"]),
         Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
     ]

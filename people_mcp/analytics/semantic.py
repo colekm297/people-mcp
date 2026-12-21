@@ -86,6 +86,28 @@ DATA_CAVEATS: dict[str, str] = {
         "join to federal job series via the official EEOC OPM-to-SOC crosswalk plus post-2022 series (Data Science, Wildland Fire), "
         "with minor/major SOC group rollups where EEOC specifies broad codes."
     ),
+    "fevs_momentum_2022_2024": (
+        "Climate momentum is the change in a bureau's OPM FEVS score between the 2022 and 2024 surveys (2023 adds the "
+        "department and agency trend lines). Only bureaus that match exactly across survey years carry a momentum score, "
+        "and momentum describes the climate trajectory before the 2025 restructuring, not what changed during it."
+    ),
+    "ai_automation_vs_augmentation": (
+        "Automation share is the part of an occupation's observed Claude task usage where the AI performs the task directly; "
+        "augmentation share is where it works alongside the person (Anthropic Economic Index, Dec 2026). Both describe how "
+        "AI is used on a role's tasks today, not whether jobs will be replaced, and they reach federal series through the "
+        "EEOC OPM-to-SOC crosswalk."
+    ),
+    "model_validation_honesty": (
+        "Driver models are fit on a few dozen to ~87 bureaus. Every model reports in-sample R-squared next to a 5-fold "
+        "out-of-sample R-squared (averaged over 5 seeded reshuffles), and every driver carries a deterministic 200-draw "
+        "bootstrap 95% interval. When the out-of-sample number is near zero or negative, the drivers describe patterns in "
+        "this window and must not be used as a forecast. Ridge shrinks estimates toward zero, so intervals are conservative."
+    ),
+    "bureau_diagnostics_association": (
+        "Bureau residuals and threshold bins are associations across bureaus, not causal effects, and a bin holds only a "
+        "handful of bureaus. A large residual means the model's factors do not explain that bureau, which often points to "
+        "mission, workforce-mix or DRP-targeting facts outside the data."
+    ),
     "small_cell_suppression": (
         "Every query enforces deterministic n < 5 primary and secondary small-cell suppression so small groups "
         "cannot be identified or reconstructed by subtracting from totals."
@@ -319,6 +341,14 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "caveats": ["soc_crosswalk_precision"],
             },
             {
+                "id": "ai_automation_vs_augmentation",
+                "name": "Task-Level AI Automation vs. Augmentation",
+                "source": "Anthropic Economic Index (Dec 2026) + EEOC Crosswalk + OPM",
+                "definition": "For each occupation's most-penetrated tasks, the share of observed AI usage that automates the task versus augments the person doing it, rolled up to bureau and function by headcount. High automation share with high exposure marks roles where work is being absorbed by AI; high augmentation share marks roles where AI is a copilot.",
+                "denominator": "Employees mapped via EEOC OPM-to-SOC crosswalk",
+                "caveats": ["ai_automation_vs_augmentation", "soc_crosswalk_precision"],
+            },
+            {
                 "id": "ai_exposed_attrition_gap",
                 "name": "AI-Exposed Attrition & Hiring Gap",
                 "source": "OPM Dynamics + Anthropic Economic Index",
@@ -331,7 +361,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
     {
         "id": "engagement_culture",
         "name": "Engagement, Leadership & Culture",
-        "description": "Official POSTWT-weighted 2024 OPM Federal Employee Viewpoint Survey indices joined across 86 matched bureaus.",
+        "description": "Official POSTWT-weighted OPM Federal Employee Viewpoint Survey indices: 2024 levels joined across 86 exactly matched bureaus, plus the 2022 → 2023 → 2024 climate trajectory.",
         "metrics": [
             {
                 "id": "employee_engagement_index",
@@ -366,6 +396,14 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "caveats": ["fevs_2024_final_baseline"],
             },
             {
+                "id": "fevs_climate_momentum",
+                "name": "3-Year Climate Momentum (FEVS 2022 → 2023 → 2024)",
+                "source": "OPM FEVS 2022, 2023 & 2024 (Weighted)",
+                "definition": "Change from 2022 to 2024 in engagement (EEI), leadership trust, workload sustainability and intent to leave, per exact-matched bureau, with 2022 → 2023 → 2024 trend lines at department and agency level. Shows whether a bureau was already deteriorating before the 2025 restructuring.",
+                "denominator": "Weighted valid survey respondents (% positive), percentage-point change",
+                "caveats": ["fevs_momentum_2022_2024", "fevs_2024_final_baseline"],
+            },
+            {
                 "id": "stated_intent_to_leave",
                 "name": "Stated Intent to Leave",
                 "source": "OPM FEVS 2024 (Weighted)",
@@ -392,9 +430,33 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "id": "climate_attrition_drivers",
                 "name": "Hierarchical Climate-to-Attrition Driver Model",
                 "source": "OPM FEVS 2024 + OPM Dynamics + O*NET + Anthropic AI Index",
-                "definition": "Headcount-weighted Ridge regression estimating how 2024 climate factors and workforce structure predict 2025–2026 voluntary quits and DRP exits, with transparent fallback to parent department or enterprise when a cut is too small.",
-                "denominator": "Matched bureaus (minimum 10 units & 100 avg employees per bureau)",
-                "caveats": ["fevs_2024_final_baseline", "drp_accounting"],
+                "definition": "Headcount-weighted Ridge regression estimating how 2024 climate levels, 2022 → 2024 climate momentum and workforce structure predict 2025–2026 voluntary quits and DRP exits. Runs at Enterprise, Department, or Executive-Function level (bureau x function cells), reports bootstrap 95% intervals and out-of-sample R-squared, and falls back transparently to the parent group when a cut is too small.",
+                "denominator": "Matched bureaus (minimum 10 units & 100 avg employees per bureau; 12 cells & 35 avg employees per function cell)",
+                "caveats": ["fevs_2024_final_baseline", "fevs_momentum_2022_2024", "drp_accounting", "model_validation_honesty"],
+            },
+            {
+                "id": "driver_model_validation",
+                "name": "Out-of-Sample Validation & Bootstrap 95% Intervals",
+                "source": "OPM FEVS + OPM Dynamics (model diagnostics)",
+                "definition": "5-fold cross-validated R-squared (shown next to in-sample R-squared with a Strong / Moderate / Weak / Not-predictive tier) and 200-draw deterministic bootstrap 95% confidence intervals on each driver's effect in outcome percentage points per standard deviation. A driver whose interval crosses zero is a hint, not a finding.",
+                "denominator": "Matched bureaus in the fitted model",
+                "caveats": ["model_validation_honesty"],
+            },
+            {
+                "id": "bureau_outlier_diagnostics",
+                "name": "Bureau Outlier Diagnostics & Residual Decomposition",
+                "source": "OPM FEVS + OPM Dynamics + O*NET + Anthropic AI Index",
+                "definition": "For one bureau: actual versus Enterprise-model expected rate, the residual in percentage points, its percentile among all matched bureaus, and a factor-by-factor split (coefficient x bureau z-score x outcome SD) of which factors push it above or below the federal benchmark, each paired with a playbook.",
+                "denominator": "Matched bureaus in the Enterprise model",
+                "caveats": ["bureau_diagnostics_association", "model_validation_honesty"],
+            },
+            {
+                "id": "non_linear_threshold_analysis",
+                "name": "Non-Linear Threshold Analysis",
+                "source": "OPM FEVS + OPM Dynamics + O*NET + Anthropic AI Index",
+                "definition": "Bureaus ranked on one driver (workload sustainability, supervisor effectiveness, span of control, AI task exposure, automation share) and cut into equal-headcount bins, showing the pooled attrition and DRP rate per bin so real inflection points and thresholds appear instead of an averaged straight line.",
+                "denominator": "Headcount-weighted matched bureaus per bin",
+                "caveats": ["bureau_diagnostics_association"],
             },
             {
                 "id": "talent_drain_index",
@@ -442,6 +504,29 @@ DRIVER_PLAYBOOKS: dict[str, list[str]] = {
         "Treat 2024 intent-to-leave hotspots as an early-warning watchlist: run immediate stay interviews with critical STEM and GS-14/15 holders.",
         "Separate internal federal transfer intent (fixable via internal mobility) from external exit intent (driven by pay, workload, or mission burnout).",
     ],
+    "eei_delta_22_24": [
+        "Treat a falling 2022 → 2024 engagement trend as a lead indicator: the climate was already eroding before restructuring, so pair stay interviews with visible fixes to the top two engagement items.",
+        "Where engagement rose through 2024, protect what worked (manager cadence, recognition, clear priorities) from being disrupted by consolidation.",
+    ],
+    "leaders_delta_22_24": [
+        "In bureaus where senior-leadership trust slid 2022 → 2024, rebuild credibility before the next change announcement: plain explanations of decisions, named owners and dates for commitments, and follow-through reports.",
+        "Use skip-level sessions to hear why trust moved, and publish what leadership changed in response within 30 days.",
+    ],
+    "workload_delta_22_24": [
+        "Where workload sustainability was already declining 2022 → 2024, DRP and attrition exits will compound it: re-scope or retire work before redistributing it to remaining staff.",
+        "Add surge capacity (details, term hires, contractors for peaks) in units with a declining workload trend and high exit exposure.",
+    ],
+    "intent_delta_22_24": [
+        "A rising 2022 → 2024 intent-to-leave trend marks a bureau that was drifting toward exit before 2025: prioritize stay interviews for critical-skill and senior-band staff there first.",
+        "Split rising intent into leave-government versus transfer, and answer transfer intent with internal mobility and detail opportunities.",
+    ],
+    "avg_automation_pct": [
+        "Where observed AI use mostly automates tasks, redesign the role around the remaining judgment work and tell staff what the new job is before they infer it.",
+        "Pair automation-heavy functions with reskilling pathways into the adjacent roles where AI is augmenting rather than absorbing work.",
+    ],
+    "avg_augmentation_pct": [
+        "Where AI mostly augments the person, invest in tooling, prompt practice and review norms so productivity gains show up as capacity rather than as unmanaged workload.",
+    ],
     "span_of_control": [
         "Rebalance spans after restructuring exits: consolidate overly narrow layers (<4:1) and relieve stretched operational spans (>14:1).",
         "Pair high-span field managers with dedicated team leads or administrative coordinators.",
@@ -473,6 +558,26 @@ SUGGESTED_PROMPTS: list[dict[str, str]] = [
     {
         "label": "2024 climate drivers of 2025–2026 attrition",
         "prompt": "How did 2024 leadership trust, supervisor effectiveness, and workload predict 2025–2026 voluntary attrition?",
+    },
+    {
+        "label": "Climate momentum 2022 → 2024",
+        "prompt": "Which bureaus' engagement, leadership trust and workload scores were already falling from 2022 to 2024, and did they lose more people in 2025–2026?",
+    },
+    {
+        "label": "Why is this bureau an outlier?",
+        "prompt": "Why is the Census Bureau's voluntary attrition above or below what the model expects, and which factors push it up or down?",
+    },
+    {
+        "label": "Where does workload become a breaking point?",
+        "prompt": "At what workload sustainability level does voluntary attrition jump? Show it in equal-headcount bins.",
+    },
+    {
+        "label": "AI automation vs. augmentation",
+        "prompt": "Which functions have the highest AI task automation share versus augmentation share, and how do their attrition and hiring compare?",
+    },
+    {
+        "label": "How much can we trust the driver model?",
+        "prompt": "How well does the driver model predict attrition for bureaus it hasn't seen, and which drivers have 95% intervals that exclude zero?",
     },
     {
         "label": "AI task exposure & pay by function",
@@ -508,6 +613,14 @@ def get_relevant_caveats(
             out.append(DATA_CAVEATS["dod_dhs_pay_redaction"])
     if "fevs" in ds_lower or "driver" in ds_lower:
         out.append(DATA_CAVEATS["fevs_2024_final_baseline"])
+    if "momentum" in ds_lower or "2022" in ds_lower:
+        out.append(DATA_CAVEATS["fevs_momentum_2022_2024"])
+    if "driver" in ds_lower or "diagnos" in ds_lower or "threshold" in ds_lower:
+        out.append(DATA_CAVEATS["model_validation_honesty"])
+    if "diagnos" in ds_lower or "threshold" in ds_lower or "outlier" in ds_lower:
+        out.append(DATA_CAVEATS["bureau_diagnostics_association"])
+    if "automation" in ds_lower or "augmentation" in ds_lower:
+        out.append(DATA_CAVEATS["ai_automation_vs_augmentation"])
     if "o*net" in ds_lower or "onet" in ds_lower or "anthropic" in ds_lower or "ai" in ds_lower:
         out.append(DATA_CAVEATS["soc_crosswalk_precision"])
     if include_suppression:

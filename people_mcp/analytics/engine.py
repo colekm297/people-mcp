@@ -191,15 +191,17 @@ class PeopleAnalyticsEngine:
             where_sql += f" AND major_function IN ({ph})"
             params.extend(major_functions)
 
-        # Group column mapping
+        # Group strictly by canonical code and take latest label via ARG_MAX so mid-year renames
+        # (like DD16 Department of Defense -> Department of War Education Activity) never split a bureau.
         gb_map = {
-            "department": ("department_code AS code", "department AS name"),
-            "agency": ("agency_code AS code", "agency AS name"),
-            "sub_agency": ("sub_agency_code AS code", "sub_agency AS name"),
-            "major_function": ("major_function AS code", "major_function AS name"),
+            "department": ("department_code", "ARG_MAX(department, period)"),
+            "agency": ("agency_code", "ARG_MAX(agency, period)"),
+            "sub_agency": ("sub_agency_code", "ARG_MAX(sub_agency, period)"),
+            "major_function": ("major_function", "major_function"),
         }
-        gb_cols = gb_map.get(group_by, gb_map["department"])
-        gb_exprs = [c.split(" AS ")[0] for c in gb_cols]
+        code_expr, name_expr = gb_map.get(group_by, gb_map["department"])
+        gb_cols = (f"{code_expr} AS code", f"{name_expr} AS name")
+        gb_exprs = [code_expr]
 
         pay_cols_sql = ""
         if role.can_see_pay and include_pay:
@@ -267,7 +269,7 @@ class PeopleAnalyticsEngine:
                     WHERE {where_sql}
                       AND period BETWEEN ? AND ?
                 ) t
-                GROUP BY {gb_exprs[0]}, {gb_exprs[1]}
+                GROUP BY {gb_exprs[0]}
             )
             SELECT
                 code, name, hc_start, headcount,
@@ -571,6 +573,10 @@ class PeopleAnalyticsEngine:
                     SUM(hc_end)::BIGINT AS headcount,
                     ROUND(100.0 * SUM(COALESCE(observed_ai_exposure, 0) * hc_end)
                           / NULLIF(SUM(CASE WHEN observed_ai_exposure IS NOT NULL THEN hc_end ELSE 0 END), 0), 1) AS ai_exposure_pct,
+                    ROUND(SUM(COALESCE(automation_share_pct, 0) * hc_end)
+                          / NULLIF(SUM(CASE WHEN automation_share_pct IS NOT NULL THEN hc_end ELSE 0 END), 0), 1) AS automation_share_pct,
+                    ROUND(SUM(COALESCE(augmentation_share_pct, 0) * hc_end)
+                          / NULLIF(SUM(CASE WHEN augmentation_share_pct IS NOT NULL THEN hc_end ELSE 0 END), 0), 1) AS augmentation_share_pct,
                     ROUND(100.0 * SUM(CASE WHEN COALESCE(observed_ai_exposure, -1) >= 0.40 THEN hc_end ELSE 0 END)
                           / NULLIF(SUM(hc_end), 0), 1) AS high_ai_share_pct,
                     ROUND(SUM(COALESCE(job_zone, 0) * hc_end)
@@ -802,7 +808,7 @@ class PeopleAnalyticsEngine:
         sql = f"""
             WITH b AS (
                 SELECT
-                    department_code, sub_agency_code AS code, sub_agency AS name,
+                    department_code, sub_agency_code AS code, ARG_MAX(sub_agency, period) AS name,
                     SUM(CASE WHEN period = '202508' THEN headcount ELSE 0 END)::BIGINT AS hc_start,
                     SUM(CASE WHEN period = '202609' THEN headcount ELSE 0 END)::BIGINT AS headcount,
                     SUM(CASE WHEN period BETWEEN '202509' AND '202609' THEN hires_total ELSE 0 END)::BIGINT AS hires,
@@ -815,7 +821,7 @@ class PeopleAnalyticsEngine:
                     SUM(CASE WHEN period BETWEEN '202509' AND '202609' THEN seps_senior_band ELSE 0 END)::DOUBLE / NULLIF(SUM(CASE WHEN period BETWEEN '202509' AND '202609' THEN seps_total ELSE 0 END), 0) AS senior_sep_share
                 FROM cube_monthly_org
                 WHERE {where_sql}
-                GROUP BY 1, 2, 3
+                GROUP BY department_code, sub_agency_code
                 HAVING SUM(CASE WHEN period = '202508' THEN headcount ELSE 0 END) >= 250
             )
             SELECT
@@ -879,6 +885,7 @@ class PeopleAnalyticsEngine:
         quarter: str = "full_window",
         department_code: str | None = None,
         sub_agency_code: str | None = None,
+        major_function: str | None = None,
     ) -> dict[str, Any]:
         """Quarterly hierarchical driver attribution with transparent parent fallback."""
         with self._connect() as con:
@@ -902,6 +909,7 @@ class PeopleAnalyticsEngine:
                 quarter=quarter,
                 department_code=effective_dept,
                 sub_agency_code=effective_sub,
+                major_function=major_function,
             )
 
         self._audit(
@@ -920,6 +928,302 @@ class PeopleAnalyticsEngine:
                 "O*NET 31.1",
                 "Anthropic Economic Index (Dec 2026)",
             ],
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
+        }
+
+    def query_fevs_history(
+        self,
+        role: AnalyticsRole,
+        *,
+        department_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Return 3-year weighted OPM FEVS history (2022, 2023, 2024) by department."""
+        _where, _params, depts = self.resolve_org_filters(role, department_codes=department_codes)
+        effective_depts = department_codes or (depts if role.scope_level == "sub_agency_code" else None)
+        d_where = (
+            "WHERE h.department_code IN (" + ", ".join("?" for _ in effective_depts) + ")"
+            if effective_depts
+            else ""
+        )
+        sql = f"""
+            SELECT
+                h.survey_year,
+                h.department_code AS code,
+                COALESCE(o.department, h.department_code) AS name,
+                h.fevs_respondents,
+                h.eei_overall, h.eei_leaders_lead, h.eei_supervisors, h.eei_intrinsic_work,
+                h.global_satisfaction, h.pay_satisfaction, h.workload_reasonable,
+                h.innovation_climate, h.learning_development, h.intent_to_leave_pct
+            FROM fevs_history_department h
+            LEFT JOIN (SELECT DISTINCT department_code, department FROM orgs) o USING (department_code)
+            {d_where}
+            ORDER BY h.survey_year ASC, h.eei_overall DESC
+        """
+        with self._connect() as con:
+            cur = con.execute(sql, effective_depts or [])
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+        self._audit(role, "query_fevs_history", {"departments": effective_depts}, "allow", {"rows": len(rows)})
+        return {
+            "layer": "Layer 1 Pre-Aggregated Cube",
+            "rows": rows,
+            "cells_suppressed": 0,
+            "pay_redacted": False,
+            "datasets": ["OPM Federal Employee Viewpoint Survey (2022, 2023, 2024 Weighted)"],
+            "caveats": get_relevant_caveats(["fevs"], depts),
+        }
+
+    def query_ai_tasks(
+        self,
+        role: AnalyticsRole,
+        *,
+        major_functions: list[str] | None = None,
+        department_codes: list[str] | None = None,
+        sub_agency_codes: list[str] | None = None,
+        limit: int = 18,
+    ) -> dict[str, Any]:
+        """Task-level AI penetration & Automation vs. Augmentation split (Anthropic Economic Index)."""
+        where_sql, params, depts = self.resolve_org_filters(
+            role, department_codes=department_codes, sub_agency_codes=sub_agency_codes
+        )
+        if major_functions:
+            ph = ", ".join("?" for _ in major_functions)
+            where_sql += f" AND s.major_function IN ({ph})"
+            params.extend(major_functions)
+
+        sql = f"""
+            WITH scoped_series AS (
+                SELECT occupational_series_code, MAX(occupational_series) AS series_name,
+                       MAX(major_function) AS major_function, SUM(hc_end)::BIGINT AS headcount
+                FROM cube_subfunction_skills s
+                WHERE {where_sql}
+                GROUP BY 1
+                HAVING SUM(hc_end) >= 25
+            )
+            SELECT
+                ss.major_function,
+                ss.occupational_series_code AS series_code,
+                ss.series_name,
+                ss.headcount,
+                t.task_statement,
+                t.task_penetration_pct,
+                t.automation_pct,
+                t.augmentation_pct
+            FROM scoped_series ss
+            JOIN occupation_ai_tasks t USING (occupational_series_code)
+            WHERE t.task_penetration_pct IS NOT NULL AND t.task_penetration_pct > 0
+            ORDER BY t.task_penetration_pct DESC, ss.headcount DESC
+            LIMIT {int(limit)}
+        """
+        with self._connect() as con:
+            cur = con.execute(sql, params)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+        suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        self._audit(role, "query_ai_tasks", {"functions": major_functions}, "allow", {"rows": len(rows)})
+        return {
+            "layer": "Layer 1 Pre-Aggregated Cube",
+            "rows": rows,
+            "cells_suppressed": suppressed,
+            "pay_redacted": False,
+            "datasets": [
+                "OPM Federal Workforce Data (Sep 2026)",
+                "O*NET 31.1 Task Statements",
+                "Anthropic Economic Index (Dec 2026 Task Penetration & Automation/Augmentation)",
+            ],
+            "caveats": get_relevant_caveats(["opm", "ai"], depts),
+        }
+
+    def query_monthly_cut_attrition(
+        self,
+        role: AnalyticsRole,
+        *,
+        cut_type: str = "seniority_tier",  # seniority_tier | tenure_band | stem_occupation_type | ai_exposure_tier
+        window: str = "13m",
+        start_period: str | None = None,
+        end_period: str | None = None,
+        department_codes: list[str] | None = None,
+        sub_agency_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Arbitrary time-window attrition, DRP, and hiring rates across seniority, tenure, STEM, or AI tier."""
+        if cut_type not in ("seniority_tier", "tenure_band", "stem_occupation_type", "ai_exposure_tier"):
+            cut_type = "seniority_tier"
+        base_p, dyn_s, dyn_e, w_label = resolve_window(window, start_period, end_period)
+        where_sql, params, depts = self.resolve_org_filters(
+            role, department_codes=department_codes, sub_agency_codes=sub_agency_codes
+        )
+        pay_sql = (
+            "ROUND(SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) / NULLIF(SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END), 0), 0) AS avg_annual_pay,"
+            if role.can_see_pay
+            else ""
+        )
+        sql = f"""
+            WITH agg AS (
+                SELECT
+                    cut_value AS name,
+                    SUM(CASE WHEN period = ? THEN headcount ELSE 0 END)::BIGINT AS hc_start,
+                    SUM(CASE WHEN period = ? THEN headcount ELSE 0 END)::BIGINT AS headcount,
+                    {pay_sql}
+                    SUM(CASE WHEN period BETWEEN ? AND ? THEN hires_total ELSE 0 END)::BIGINT AS hires,
+                    SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_total ELSE 0 END)::BIGINT AS separations,
+                    SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_core_vol_quit ELSE 0 END)::BIGINT AS core_vol_quits,
+                    SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_drp ELSE 0 END)::BIGINT AS drp_exits
+                FROM cube_monthly_cuts
+                WHERE cut_type = ? AND {where_sql} AND period BETWEEN ? AND ?
+                GROUP BY 1
+            )
+            SELECT
+                name, hc_start, headcount,
+                ROUND(100.0 * (headcount - hc_start) / NULLIF(hc_start, 0), 1) AS net_change_pct,
+                {"avg_annual_pay," if role.can_see_pay else ""}
+                hires, separations, core_vol_quits, drp_exits,
+                ROUND(100.0 * hires / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS hiring_rate_pct,
+                ROUND(100.0 * core_vol_quits / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS core_vol_attrition_pct,
+                ROUND(100.0 * drp_exits / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS drp_takeup_pct,
+                ROUND(hires::DOUBLE / NULLIF(separations, 0), 2) AS backfill_ratio
+            FROM agg
+            WHERE headcount > 0
+            ORDER BY headcount DESC
+        """
+        q_params: list[Any] = [base_p, dyn_e]
+        if role.can_see_pay:
+            q_params.extend([dyn_e, dyn_e])
+        q_params.extend([dyn_s, dyn_e, dyn_s, dyn_e, dyn_s, dyn_e, dyn_s, dyn_e, cut_type, *params, base_p, dyn_e])
+
+        with self._connect() as con:
+            cur = con.execute(sql, q_params)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+        suppressed, pay_redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        self._audit(role, "query_monthly_cut_attrition", {"cut_type": cut_type, "window": window}, "allow", {"rows": len(rows), "suppressed": suppressed})
+        return {
+            "layer": "Layer 1 Pre-Aggregated Cube",
+            "cut_type": cut_type,
+            "window_label": w_label,
+            "rows": rows,
+            "cells_suppressed": suppressed,
+            "pay_redacted": pay_redacted,
+            "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
+            "caveats": get_relevant_caveats(["opm", "drp", "ai"], depts),
+        }
+
+    def query_bureau_scatter(
+        self,
+        role: AnalyticsRole,
+        *,
+        x_metric: str = "eei_leaders_lead",
+        y_metric: str = "core_vol_attrition_pct",
+        department_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Cross-bureau scatter dataset (86 matched bureaus) with OLS trendline & correlation."""
+        where_sql, params, depts = self.resolve_org_filters(role, department_codes=department_codes)
+        x_allowed = {
+            "eei_leaders_lead": ("f.eei_leaders_lead", "2024 Senior Leadership Trust (% Positive)"),
+            "eei_supervisors": ("f.eei_supervisors", "2024 Supervisor Effectiveness (% Positive)"),
+            "eei_overall": ("f.eei_overall", "2024 Employee Engagement Index (% Positive)"),
+            "workload_reasonable": ("f.workload_reasonable", "2024 Reasonable Workload (% Positive)"),
+            "pay_satisfaction": ("f.pay_satisfaction", "2024 Pay Satisfaction (% Positive)"),
+            "intent_to_leave_pct": ("f.intent_to_leave_pct", "2024 Stated Intent to Leave (%)"),
+            "ai_exposure_pct": ("ROUND(100.0 * SUM(o.ai_exposure_sum) / NULLIF(SUM(o.ai_exposure_n), 0), 1)", "Observed AI Task Exposure (%)"),
+            "span_of_control": ("ROUND(AVG(o.span_of_control), 2)", "Manager Span of Control (ICs/Manager)"),
+        }
+        y_allowed = {
+            "core_vol_attrition_pct": ("ROUND(100.0 * SUM(CASE WHEN o.period BETWEEN '202509' AND '202609' THEN o.seps_core_vol_quit ELSE 0 END) / NULLIF(AVG(o.headcount), 0), 2)", "2025–2026 Core Voluntary Attrition (%)"),
+            "drp_takeup_pct": ("ROUND(100.0 * SUM(CASE WHEN o.period BETWEEN '202509' AND '202609' THEN o.seps_drp ELSE 0 END) / NULLIF(AVG(o.headcount), 0), 2)", "2025–2026 Deferred Resignation Rate (%)"),
+            "net_change_pct": ("ROUND(100.0 * (MAX(CASE WHEN o.period='202609' THEN o.headcount END) - MAX(CASE WHEN o.period='202508' THEN o.headcount END)) / NULLIF(MAX(CASE WHEN o.period='202508' THEN o.headcount END), 0), 1)", "14-Month Net Headcount Change (%)"),
+        }
+        x_expr, x_label = x_allowed.get(x_metric, x_allowed["eei_leaders_lead"])
+        y_expr, y_label = y_allowed.get(y_metric, y_allowed["core_vol_attrition_pct"])
+
+        sql = f"""
+            SELECT
+                o.sub_agency_code AS code,
+                ARG_MAX(o.sub_agency, o.period) AS name,
+                o.department_code,
+                ROUND(AVG(o.headcount), 0)::BIGINT AS headcount,
+                {x_expr} AS x_val,
+                {y_expr} AS y_val
+            FROM cube_monthly_org o
+            JOIN fevs_subagency f USING (sub_agency_code)
+            WHERE {where_sql.replace('sub_agency_code', 'o.sub_agency_code').replace('department_code', 'o.department_code')}
+              AND f.fevs_match_level = 'sub_agency'
+              AND f.fevs_respondents >= 30
+            GROUP BY o.sub_agency_code, o.department_code,
+                     f.eei_leaders_lead, f.eei_supervisors, f.eei_overall,
+                     f.workload_reasonable, f.pay_satisfaction, f.intent_to_leave_pct
+            HAVING AVG(o.headcount) >= 100
+        """
+        with self._connect() as con:
+            cur = con.execute(sql, params)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+        pts = [r for r in rows if r["x_val"] is not None and r["y_val"] is not None]
+        trendline = None
+        if len(pts) >= 5:
+            import numpy as np
+            xs = np.array([float(r["x_val"]) for r in pts])
+            ys = np.array([float(r["y_val"]) for r in pts])
+            if np.std(xs) > 1e-6 and np.std(ys) > 1e-6:
+                slope, intercept = np.polyfit(xs, ys, 1)
+                r_val = float(np.corrcoef(xs, ys)[0, 1])
+                trendline = {"slope": round(float(slope), 4), "intercept": round(float(intercept), 4), "r": round(r_val, 3)}
+
+        self._audit(role, "query_bureau_scatter", {"x": x_metric, "y": y_metric}, "allow", {"rows": len(pts)})
+        return {
+            "layer": "Layer 1 Pre-Aggregated Cube",
+            "x_label": x_label,
+            "y_label": y_label,
+            "rows": pts,
+            "trendline": trendline,
+            "cells_suppressed": 0,
+            "pay_redacted": False,
+            "datasets": ["OPM FEVS 2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai"], depts),
+        }
+
+    def run_bureau_diagnostic(
+        self,
+        role: AnalyticsRole,
+        sub_agency_code: str,
+        *,
+        outcome: str = "core_voluntary_attrition_rate",
+        quarter: str = "full_window",
+    ) -> dict[str, Any]:
+        """Actual vs. predicted outcome & factor-by-factor residual decomposition for one bureau."""
+        from .drivers import diagnose_bureau
+        with self._connect() as con:
+            s2d = self._sub_to_dept(con)
+            check_org_scope(role, sub_agency_codes=[sub_agency_code], sub_to_dept=s2d)
+            res = diagnose_bureau(con, sub_agency_code, outcome=outcome, quarter=quarter)
+        self._audit(role, "run_bureau_diagnostic", {"sub_agency_code": sub_agency_code, "outcome": outcome}, "allow", {"rows": 1})
+        return {
+            "layer": "Layer 3 Bureau Outlier Diagnostic",
+            **res,
+            "datasets": ["OPM FEVS 2022–2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "O*NET 31.1", "Anthropic Economic Index (Dec 2026)"],
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
+        }
+
+    def run_threshold_analysis(
+        self,
+        role: AnalyticsRole,
+        *,
+        predictor: str = "workload_reasonable",
+        outcome: str = "core_voluntary_attrition_rate",
+        quarter: str = "full_window",
+    ) -> dict[str, Any]:
+        """Non-linear quartile/bin inflection analysis across matched federal bureaus."""
+        from .drivers import compute_threshold_curve
+        with self._connect() as con:
+            res = compute_threshold_curve(con, predictor=predictor, outcome=outcome, quarter=quarter)
+        self._audit(role, "run_threshold_analysis", {"predictor": predictor, "outcome": outcome}, "allow", {"rows": len(res.get("bins", []))})
+        return {
+            "layer": "Layer 3 Non-Linear Threshold Analysis",
+            **res,
+            "datasets": ["OPM FEVS 2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
             "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
         }
 

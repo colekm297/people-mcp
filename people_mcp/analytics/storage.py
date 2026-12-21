@@ -131,7 +131,22 @@ class AnalyticsStore:
 
     def reorder_pins(self, pin_ids: list[str]) -> None:
         with self._connect() as con:
-            for idx, pid in enumerate(pin_ids):
+            existing = [
+                r["id"]
+                for r in con.execute("SELECT id FROM pins ORDER BY position ASC, created_at DESC").fetchall()
+            ]
+            existing_set = set(existing)
+            ordered: list[str] = []
+            seen: set[str] = set()
+            for pid in pin_ids:
+                if pid in existing_set and pid not in seen:
+                    ordered.append(pid)
+                    seen.add(pid)
+            for pid in existing:
+                if pid not in seen:
+                    ordered.append(pid)
+                    seen.add(pid)
+            for idx, pid in enumerate(ordered):
                 con.execute("UPDATE pins SET position = ? WHERE id = ?", (idx, pid))
 
     @staticmethod

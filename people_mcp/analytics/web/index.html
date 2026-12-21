@@ -4,32 +4,32 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>People Analytics</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b4d3e'/%3E%3Cpath d='M8 22V14M16 22V9M24 22V17' stroke='%23faf7f0' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="static/styles.css" />
 </head>
 <body>
   <header class="topbar" role="banner">
     <div class="topbar-inner">
-      <div class="topbar-left">
-        <a href="#chat" class="brand" id="brand-link">People Analytics</a>
-        <nav class="tabs" aria-label="Workspace views">
-          <button type="button" class="tab-btn is-active" data-tab="chat" aria-selected="true">Chat</button>
-          <button type="button" class="tab-btn" data-tab="dashboard" aria-selected="false">
-            Dashboard <span class="tab-count" id="pin-count" hidden>0</span>
-          </button>
-        </nav>
-      </div>
-      <div class="topbar-right">
-        <label class="role-control" for="role-select">
-          <span class="role-label">Role</span>
-          <select id="role-select" aria-label="Active access role">
-            <option value="enterprise_analyst">Enterprise Analyst</option>
-            <option value="census_hrbp">HRBP (Census)</option>
-            <option value="noaa_manager">Manager (NOAA)</option>
-          </select>
-        </label>
+      <a href="#chat" class="brand" id="brand-link">People Analytics</a>
+      <nav class="tabs" aria-label="Workspace views">
+        <button type="button" class="tab-btn is-active" data-tab="chat" aria-selected="true">Chat</button>
+        <button type="button" class="tab-btn" data-tab="dashboard" aria-selected="false">
+          Dashboard <span class="tab-count" id="pin-count" hidden>0</span>
+        </button>
+      </nav>
+      <label class="role-control" for="role-select">
+        <span class="role-label">Role</span>
+        <select id="role-select" aria-label="Active access role">
+          <option value="enterprise_analyst">Enterprise Analyst</option>
+          <option value="census_hrbp">HRBP (Census)</option>
+          <option value="noaa_manager">Manager (NOAA)</option>
+        </select>
+      </label>
+      <div class="topbar-actions">
+        <button type="button" class="btn-subtle" id="metrics-btn" aria-haspopup="dialog">Metrics</button>
         <button type="button" class="btn-subtle" id="new-chat-btn">New chat</button>
       </div>
     </div>
@@ -69,6 +69,7 @@
           <h1 class="dashboard-title">Pinned Dashboard</h1>
           <div class="dashboard-scope" id="dashboard-scope"></div>
         </div>
+        <p class="gov-bar" id="dashboard-gov" hidden></p>
         <div class="dashboard-empty" id="dashboard-empty">
           <p>No charts or tables pinned yet. Ask a question in Chat and pin any visual or table to track it here.</p>
           <button type="button" class="btn-primary" id="goto-chat-btn">Go to Chat</button>
@@ -82,7 +83,7 @@
   <div class="drawer-scrim" id="drawer-scrim" hidden></div>
   <aside class="drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
     <div class="drawer-head">
-      <h2 class="drawer-title" id="drawer-title">How this was calculated</h2>
+      <h2 class="drawer-title" id="drawer-title">Metrics</h2>
       <button type="button" class="btn-subtle" id="drawer-close" aria-label="Close details">Close</button>
     </div>
     <div class="drawer-body" id="drawer-body"></div>

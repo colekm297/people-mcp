@@ -102,17 +102,20 @@ ALLOWED_SQL_VIEWS: dict[str, tuple[str, tuple[str, ...]]] = {
         ("pay_sum", "pay_median", "pay_p25", "pay_p75", "pay_p90", "sup_pay_median", "ic_pay_median"),
     ),
     "v_cube_monthly_org_function": ("cube_monthly_org_function", ("pay_sum", "pay_median")),
+    "v_cube_monthly_cuts": ("cube_monthly_cuts", ("pay_sum",)),
     "v_cube_snapshot_cuts": ("cube_snapshot_cuts", ("pay_sum", "pay_median")),
     "v_fevs_subagency": ("fevs_subagency", ()),
+    "v_fevs_history": ("fevs_history_department", ()),
     "v_skills_ai": ("cube_subfunction_skills", ("pay_sum", "pay_median")),
+    "v_ai_tasks": ("occupation_ai_tasks", ()),
 }
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b("
     r"insert|update|delete|drop|create|alter|truncate|replace|merge|attach|detach|"
-    r"copy|export|import|pragma|call|execute|prepare|install|load|set|reset|"
+    r"copy|export|import|pragma|call|execute|prepare|install|load|set|reset|union|"
     r"read_parquet|read_csv|read_csv_auto|read_json|glob|parquet_scan|"
-    r"duckdb_|sqlite_|information_schema|pg_catalog|current_setting"
+    r"duckdb_|sqlite_|information_schema|pg_catalog|current_setting|temp\.|main\.|memory\."
     r")\b",
     re.IGNORECASE,
 )
@@ -208,16 +211,29 @@ def apply_disclosure_controls(
 
     suppressed = 0
     if rows:
+        all_keys = list(rows[0].keys())
         ck = count_key
         if ck is None:
-            for cand in rows[0].keys():
-                if cand.lower() in _COUNT_COL_NAMES:
+            for cand in all_keys:
+                low_c = cand.lower()
+                if low_c in _COUNT_COL_NAMES or any(tok in low_c for tok in ("count", "headcount", "employees", "people", "workers", "seps", "hires", "exits", "respondents")):
                     ck = cand
                     break
-        if ck and ck in rows[0]:
+        if ck is None:
+            # Fallback: find any non-negative integer column across all rows (catches arbitrary COUNT(*) aliases)
+            for cand in all_keys:
+                non_null = [r.get(cand) for r in rows if r.get(cand) is not None]
+                if non_null and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in non_null):
+                    ck = cand
+                    break
+        if ck and ck in all_keys:
+            # Scan ALL rows (not just row 0) so null-first numeric dependent columns are never missed
             dep = tuple(
-                k for k in rows[0].keys()
-                if k != ck and isinstance(rows[0].get(k), (int, float))
+                k for k in all_keys
+                if k != ck and any(
+                    isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)
+                    for r in rows
+                )
             )
             suppressed = suppress_small_cells(rows, ck, dep, min_cell=MIN_CELL)
     return suppressed, pay_redacted
@@ -239,9 +255,16 @@ def validate_readonly_sql(sql: str) -> str:
     if m:
         raise AnalyticsAccessDenied(f"Forbidden SQL operation or function: {m.group(1)}")
 
+    # Block quoted or schema-qualified table identifiers (e.g. "employment_latest", main.employment_latest)
+    if re.search(r"\b(?:from|join)\s+[\"`\[]", low) or re.search(r"\b(?:from|join)\s+[a-zA-Z_][a-zA-Z0-9_]*\.", low):
+        raise AnalyticsAccessDenied("Quoted or schema-qualified table references are not permitted.")
+
     # Verify every FROM/JOIN table identifier is either a whitelisted view or a CTE defined in the query
     cte_names = set(re.findall(r"(?:with|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+as\s*\(", low))
     referenced = set(re.findall(r"\b(?:from|join)\s+([a-zA-Z_][a-zA-Z0-9_]*)", low))
+    # Also reject comma-joins (FROM v_emp_latest, employment_latest)
+    if re.search(r"\bfrom\s+[a-zA-Z_][a-zA-Z0-9_]*(?:\s+(?:as\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s*,", low):
+        raise AnalyticsAccessDenied("Comma-separated FROM joins are not permitted; use explicit JOIN syntax.")
     illegal = [t for t in referenced if t not in ALLOWED_SQL_VIEWS and t not in cte_names]
     if illegal:
         raise AnalyticsAccessDenied(
@@ -272,8 +295,15 @@ def _build_scoped_cte_preamble(
             else:
                 proj.append(c)
         where_sql, w_params = scope_sql_where(role)
-        ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE {where_sql})")
-        params.extend(w_params)
+        # Tables without sub_agency_code (like v_fevs_history or v_ai_tasks) stay read-only safe
+        if "sub_agency_code" not in cols:
+            if role.scope_level == "sub_agency_code" and "department_code" in cols:
+                ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE department_code = 'CM')")
+            else:
+                ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table})")
+        else:
+            ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE {where_sql})")
+            params.extend(w_params)
     return ",\n".join(ctes), params
 
 

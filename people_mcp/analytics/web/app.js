@@ -8,6 +8,8 @@ const state = {
   history: [],
   pins: [],
   pinnedVisualIds: new Map(), // visualId -> pinId
+  catalog: null,
+  orderNote: "",
   busy: false,
 };
 
@@ -17,6 +19,7 @@ const els = {
   viewDashboard: document.getElementById("view-dashboard"),
   roleSelect: document.getElementById("role-select"),
   newChatBtn: document.getElementById("new-chat-btn"),
+  metricsBtn: document.getElementById("metrics-btn"),
   brandLink: document.getElementById("brand-link"),
   emptyState: document.getElementById("empty-state"),
   promptList: document.getElementById("prompt-list"),
@@ -27,11 +30,13 @@ const els = {
   sendBtn: document.getElementById("send-btn"),
   pinCount: document.getElementById("pin-count"),
   dashboardScope: document.getElementById("dashboard-scope"),
+  dashboardGov: document.getElementById("dashboard-gov"),
   dashboardEmpty: document.getElementById("dashboard-empty"),
   dashboardGrid: document.getElementById("dashboard-grid"),
   gotoChatBtn: document.getElementById("goto-chat-btn"),
   drawer: document.getElementById("detail-drawer"),
   drawerScrim: document.getElementById("drawer-scrim"),
+  drawerTitle: document.getElementById("drawer-title"),
   drawerBody: document.getElementById("drawer-body"),
   drawerClose: document.getElementById("drawer-close"),
   tooltip: document.getElementById("chart-tooltip"),
@@ -49,39 +54,51 @@ function escapeHtml(str) {
 
 function inlineMd(text) {
   let out = escapeHtml(text);
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   out = out.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/\*(.+?)\*/g, "<em>$1</em>");
+  out = out.replace(/(^|[^*\w])\*(?!\s)([^*]+?)\*(?!\w)/g, "$1<em>$2</em>");
+  out = out.replace(/(^|[^\w])_(?!\s)([^_]+?)_(?!\w)/g, "$1<em>$2</em>");
   return out;
 }
 
 function renderMarkdown(md) {
   const lines = String(md || "").split("\n");
   const html = [];
-  let inList = false;
+  let list = null; // "ul" | "ol"
+  const closeList = () => {
+    if (list) html.push(`</${list}>`);
+    list = null;
+  };
+  const openList = (kind) => {
+    if (list === kind) return;
+    closeList();
+    html.push(`<${kind}>`);
+    list = kind;
+  };
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) {
-      if (inList) {
-        html.push("</ul>");
-        inList = false;
-      }
+      closeList();
       continue;
     }
-    if (line.startsWith("- ") || line.startsWith("* ")) {
-      if (!inList) {
-        html.push("<ul>");
-        inList = true;
-      }
-      html.push(`<li>${inlineMd(line.slice(2))}</li>`);
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    const bullet = line.match(/^[-*\u2022]\s+(.+)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.+)$/);
+    if (heading) {
+      closeList();
+      html.push(`<h4 class="prose-h">${inlineMd(heading[1].replace(/\s*#+\s*$/, ""))}</h4>`);
+    } else if (bullet) {
+      openList("ul");
+      html.push(`<li>${inlineMd(bullet[1])}</li>`);
+    } else if (numbered) {
+      openList("ol");
+      html.push(`<li>${inlineMd(numbered[1])}</li>`);
     } else {
-      if (inList) {
-        html.push("</ul>");
-        inList = false;
-      }
+      closeList();
       html.push(`<p>${inlineMd(line)}</p>`);
     }
   }
-  if (inList) html.push("</ul>");
+  closeList();
   return html.join("");
 }
 
@@ -89,7 +106,7 @@ function renderMarkdown(md) {
 
 function formatCell(val, fmt) {
   if (val === "REDACTED") return { text: "REDACTED", cls: "cell-redacted" };
-  if (val === null || val === undefined) return { text: "—", cls: "cell-suppressed" };
+  if (val === null || val === undefined) return { text: "n/a", cls: "cell-suppressed" };
   if (fmt === "int") return { text: Math.round(Number(val)).toLocaleString(), cls: "" };
   if (fmt === "usd") return { text: `$${Math.round(Number(val)).toLocaleString()}`, cls: "" };
   if (fmt === "pct") return { text: `${Number(val).toFixed(1)}%`, cls: "" };
@@ -117,46 +134,127 @@ function downloadCsv(visual) {
   URL.revokeObjectURL(a.href);
 }
 
+function cellText(row, col) {
+  const { text } = formatCell(row[col.key], col.format);
+  return row.suppressed && col.format !== "text" && row[col.key] === null ? "Suppressed (n < 5)" : text;
+}
+
 function buildSortableTable(container, visual) {
   const cols = visual.columns || [];
-  let rows = [...(visual.rows || [])];
+  const allRows = [...(visual.rows || [])];
+  const filterable = allRows.length > 8;
   let sortCol = null;
   let sortAsc = false;
+  let query = "";
+
+  container.innerHTML = "";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = `table-toolbar${filterable ? " has-filter" : ""}`;
+  let countEl = null;
+  if (filterable) {
+    const input = document.createElement("input");
+    input.type = "search";
+    input.className = "table-filter";
+    input.placeholder = "Filter rows...";
+    input.setAttribute("aria-label", "Filter rows");
+    input.autocomplete = "off";
+    input.addEventListener("input", () => {
+      query = input.value.trim().toLowerCase();
+      paint();
+    });
+    toolbar.appendChild(input);
+    countEl = document.createElement("span");
+    countEl.className = "table-count";
+    countEl.setAttribute("aria-live", "polite");
+    toolbar.appendChild(countEl);
+  }
+
+  // Phone only: header cells are hidden there, so sorting moves into a select.
+  const sortSelect = document.createElement("select");
+  sortSelect.className = "table-sort";
+  sortSelect.setAttribute("aria-label", "Sort rows");
+  sortSelect.innerHTML = `<option value="">Sort: original order</option>`;
+  cols.forEach((col, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = `Sort: ${col.label}`;
+    sortSelect.appendChild(opt);
+  });
+  sortSelect.addEventListener("change", () => {
+    if (sortSelect.value === "") {
+      sortCol = null;
+    } else {
+      const col = cols[Number(sortSelect.value)];
+      sortCol = col.key;
+      sortAsc = col.format === "text";
+    }
+    paint();
+  });
+  toolbar.appendChild(sortSelect);
+  container.appendChild(toolbar);
 
   const scroll = document.createElement("div");
   scroll.className = "table-scroll";
   const table = document.createElement("table");
   table.className = "data-table";
   scroll.appendChild(table);
-  container.innerHTML = "";
   container.appendChild(scroll);
 
+  function compare(col) {
+    return (a, b) => {
+      const av = a[col.key];
+      const bv = b[col.key];
+      if (av === bv) return 0;
+      if (av === null || av === undefined || av === "REDACTED") return 1;
+      if (bv === null || bv === undefined || bv === "REDACTED") return -1;
+      if (col.format === "text") return sortAsc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
+      return sortAsc ? Number(av) - Number(bv) : Number(bv) - Number(av);
+    };
+  }
+
+  function visibleRows() {
+    let rows = allRows;
+    if (query) {
+      const tokens = query.split(/\s+/).filter(Boolean);
+      rows = rows.filter((row) => {
+        const hay = cols.map((c) => `${cellText(row, c)} ${row[c.key] ?? ""}`).join(" ").toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+    }
+    const col = cols.find((c) => c.key === sortCol);
+    return col ? [...rows].sort(compare(col)) : rows;
+  }
+
+  function toggleSort(col) {
+    if (sortCol === col.key) sortAsc = !sortAsc;
+    else {
+      sortCol = col.key;
+      sortAsc = col.format === "text";
+    }
+    sortSelect.value = String(cols.indexOf(col));
+    paint();
+  }
+
   function paint() {
+    const rows = visibleRows();
+    if (countEl) countEl.textContent = query ? `${rows.length} of ${allRows.length} rows` : `${allRows.length} rows`;
     table.innerHTML = "";
     const thead = document.createElement("thead");
     const trHead = document.createElement("tr");
     cols.forEach((col) => {
       const th = document.createElement("th");
-      const isNum = col.format !== "text";
-      if (isNum) th.classList.add("is-num");
+      if (col.format !== "text") th.classList.add("is-num");
       const arrow = sortCol === col.key ? (sortAsc ? " ↑" : " ↓") : "";
       th.textContent = `${col.label}${arrow}`;
-      th.addEventListener("click", () => {
-        if (sortCol === col.key) sortAsc = !sortAsc;
-        else {
-          sortCol = col.key;
-          sortAsc = col.format === "text";
+      th.tabIndex = 0;
+      th.setAttribute("aria-sort", sortCol === col.key ? (sortAsc ? "ascending" : "descending") : "none");
+      th.addEventListener("click", () => toggleSort(col));
+      th.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggleSort(col);
         }
-        rows.sort((a, b) => {
-          const av = a[col.key];
-          const bv = b[col.key];
-          if (av === bv) return 0;
-          if (av === null || av === undefined || av === "REDACTED") return 1;
-          if (bv === null || bv === undefined || bv === "REDACTED") return -1;
-          if (col.format === "text") return sortAsc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
-          return sortAsc ? Number(av) - Number(bv) : Number(bv) - Number(av);
-        });
-        paint();
       });
       trHead.appendChild(th);
     });
@@ -164,13 +262,24 @@ function buildSortableTable(container, visual) {
     table.appendChild(thead);
 
     const tbody = document.createElement("tbody");
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = Math.max(cols.length, 1);
+      td.className = "cell-empty";
+      td.textContent = "No rows match that filter.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
     rows.forEach((row) => {
       const tr = document.createElement("tr");
-      cols.forEach((col) => {
+      cols.forEach((col, ci) => {
         const td = document.createElement("td");
         if (col.format !== "text") td.classList.add("is-num");
-        const { text, cls } = formatCell(row[col.key], col.format);
-        td.textContent = row.suppressed && col.format !== "text" && row[col.key] === null ? "Suppressed (<5)" : text;
+        if (ci === 0) td.classList.add("is-lead");
+        td.dataset.label = col.label;
+        const { cls } = formatCell(row[col.key], col.format);
+        td.textContent = cellText(row, col);
         if (cls) td.classList.add(cls);
         tr.appendChild(td);
       });
@@ -183,7 +292,9 @@ function buildSortableTable(container, visual) {
 
 /* --- VISUAL CARD RENDERING (Charts & Tables ONLY get Pin button) --- */
 
-function createVisualCard(visual, { question = "", provenance = {}, mode = "chat", pinId = null, accessDenied = false, accessDeniedReason = null }) {
+function createVisualCard(visual, { question = "", provenance = {}, mode = "chat", pinId = null, accessDenied = false, accessDeniedReason = null, reorder = null }) {
+  // Only charts and tables become cards (and are pinnable). Anything else is prose.
+  if (!visual || (visual.kind !== "chart" && visual.kind !== "table")) return null;
   const card = document.createElement("div");
   card.className = "visual-card";
   if (mode === "dashboard" && visual.kind === "table") {
@@ -250,6 +361,27 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
     });
     actions.appendChild(pinBtn);
   } else if (mode === "dashboard" && pinId) {
+    if (reorder && reorder.total > 1) {
+      const group = document.createElement("div");
+      group.className = "reorder";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Reorder pin");
+      [
+        ["Up", -1, reorder.index === 0],
+        ["Down", 1, reorder.index === reorder.total - 1],
+      ].forEach(([label, delta, disabled]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn-pin";
+        b.textContent = label;
+        b.disabled = disabled;
+        b.setAttribute("aria-label", `Move pin ${label.toLowerCase()}`);
+        b.addEventListener("click", () => reorder.onMove(delta));
+        group.appendChild(b);
+      });
+      actions.appendChild(group);
+    }
+
     const detBtn = document.createElement("button");
     detBtn.type = "button";
     detBtn.className = "btn-pin";
@@ -292,6 +424,83 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
 
 /* --- DETAIL DRAWER (R3 / R39) --- */
 
+function showDrawer(title) {
+  els.drawerTitle.textContent = title;
+  els.drawerBody.scrollTop = 0;
+  els.drawerScrim.hidden = false;
+  els.drawer.hidden = false;
+  els.drawerClose.focus();
+}
+
+function openMetricsDrawer() {
+  const cat = state.catalog;
+  els.drawerBody.innerHTML = "";
+  if (!cat || !(cat.categories || []).length) {
+    const p = document.createElement("p");
+    p.textContent = "The metric catalog is not available right now.";
+    els.drawerBody.appendChild(p);
+    showDrawer("Metrics");
+    return;
+  }
+  const caveats = cat.caveats || {};
+  (cat.categories || []).forEach((c) => {
+    const section = document.createElement("section");
+    section.className = "cat-section";
+    const h = document.createElement("h3");
+    h.className = "cat-name";
+    h.textContent = c.name;
+    section.appendChild(h);
+    if (c.description) {
+      const d = document.createElement("p");
+      d.className = "cat-desc";
+      d.textContent = c.description;
+      section.appendChild(d);
+    }
+    (c.metrics || []).forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "metric-row";
+      const name = document.createElement("p");
+      name.className = "metric-name";
+      name.textContent = m.name;
+      row.appendChild(name);
+      const def = document.createElement("p");
+      def.textContent = m.definition || "";
+      row.appendChild(def);
+      const facts = [
+        ["Denominator", m.denominator],
+        ["Source", m.source],
+      ];
+      (m.caveats || []).forEach((id) => {
+        if (caveats[id]) facts.push(["Caveat", caveats[id]]);
+      });
+      facts.forEach(([label, text]) => {
+        if (!text) return;
+        const f = document.createElement("p");
+        f.className = "metric-fact";
+        const b = document.createElement("strong");
+        b.textContent = `${label}: `;
+        f.appendChild(b);
+        f.appendChild(document.createTextNode(text));
+        row.appendChild(f);
+      });
+      const ask = document.createElement("button");
+      ask.type = "button";
+      ask.className = "link-btn";
+      ask.textContent = "Ask about this";
+      ask.setAttribute("aria-label", `Ask about ${m.name}`);
+      ask.addEventListener("click", () => {
+        closeProvenanceDrawer();
+        switchTab("chat");
+        sendMessage(`Tell me about ${m.name}`);
+      });
+      row.appendChild(ask);
+      section.appendChild(row);
+    });
+    els.drawerBody.appendChild(section);
+  });
+  showDrawer("Metrics");
+}
+
 function openProvenanceDrawer(prov) {
   const p = prov || {};
   const datasets = (p.datasets || []).map((d) => `<li>${escapeHtml(d)}</li>`).join("");
@@ -318,9 +527,7 @@ function openProvenanceDrawer(prov) {
     ${p.sql_preview ? `<div class="detail-section"><h3>Execution Summary</h3><div class="detail-box">${escapeHtml(p.sql_preview)}</div></div>` : ""}
     ${caveats ? `<div class="detail-section"><h3>Known Data Caveats</h3><ul>${caveats}</ul></div>` : ""}
   `;
-  els.drawerScrim.hidden = false;
-  els.drawer.hidden = false;
-  els.drawerClose.focus();
+  showDrawer("How this was calculated");
 }
 
 function closeProvenanceDrawer() {
@@ -357,30 +564,45 @@ async function refreshPinCount() {
   els.pinCount.hidden = state.pins.length === 0;
 }
 
-async function loadAndRenderDashboard() {
-  const activeRole = state.roles.find((r) => r.id === state.roleId);
-  els.dashboardScope.textContent = activeRole ? `${activeRole.label} | ${activeRole.scope_summary}` : "";
-  els.dashboardGrid.innerHTML = "";
+let dashboardToken = 0;
 
-  const res = await fetch("api/pins/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role_id: state.roleId }),
-  });
-  if (!res.ok) return;
-  const data = await res.json();
-  const pins = data.pins || [];
-  state.pins = pins;
-  els.pinCount.textContent = String(pins.length);
-  els.pinCount.hidden = pins.length === 0;
+function activeRole() {
+  return state.roles.find((r) => r.id === state.roleId) || null;
+}
 
-  if (!pins.length) {
-    els.dashboardEmpty.hidden = false;
+function roleScopeName(role) {
+  const m = /\(([^)]+)\)/.exec((role && role.short_label) || "");
+  return m ? m[1] : (role && role.short_label) || "";
+}
+
+function renderGovernance() {
+  const pins = state.pins;
+  const role = activeRole();
+  if (!pins.length || !role) {
+    els.dashboardGov.hidden = true;
+    els.dashboardGov.textContent = "";
     return;
   }
-  els.dashboardEmpty.hidden = true;
+  const n = pins.length;
+  const parts = [`${n} pinned ${n === 1 ? "item" : "items"} under ${role.short_label}`];
+  const denied = pins.filter((p) => p.access_denied);
+  const payBlocked = denied.filter((p) => /pay|compensation|salary/i.test(p.access_denied_reason || "")).length;
+  const scopeBlocked = denied.length - payBlocked;
+  const rescoped = pins.filter((p) => !p.access_denied && p.pinned_role_id && p.pinned_role_id !== state.roleId).length;
+  if (role.id !== "enterprise_analyst" && rescoped) parts.push(`${rescoped} re-scoped to ${roleScopeName(role)}`);
+  if (payBlocked) parts.push(`${payBlocked} blocked by pay policy`);
+  if (scopeBlocked) parts.push(`${scopeBlocked} blocked by access scope`);
+  if (state.orderNote) parts.push(state.orderNote);
+  els.dashboardGov.textContent = parts.join(" | ");
+  els.dashboardGov.hidden = false;
+}
 
-  pins.forEach((pin) => {
+function renderDashboardPins() {
+  const pins = state.pins;
+  els.dashboardGrid.innerHTML = "";
+  els.dashboardEmpty.hidden = pins.length > 0;
+  renderGovernance();
+  pins.forEach((pin, index) => {
     const card = createVisualCard(pin.visual, {
       question: pin.question,
       provenance: pin.provenance,
@@ -388,9 +610,59 @@ async function loadAndRenderDashboard() {
       pinId: pin.id,
       accessDenied: Boolean(pin.access_denied),
       accessDeniedReason: pin.access_denied_reason,
+      reorder: { index, total: pins.length, onMove: (delta) => movePin(pin.id, delta) },
     });
+    if (!card) return;
+    card.dataset.pinId = pin.id;
     els.dashboardGrid.appendChild(card);
   });
+}
+
+async function movePin(pinId, delta) {
+  const i = state.pins.findIndex((p) => p.id === pinId);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= state.pins.length) return;
+  [state.pins[i], state.pins[j]] = [state.pins[j], state.pins[i]];
+  state.orderNote = "";
+  renderDashboardPins();
+  const moved = els.dashboardGrid.querySelector(`[data-pin-id="${CSS.escape(pinId)}"]`);
+  if (moved) {
+    const buttons = Array.from(moved.querySelectorAll(".reorder button"));
+    const target = buttons[delta < 0 ? 0 : 1];
+    (target && !target.disabled ? target : buttons.find((b) => !b.disabled))?.focus();
+    moved.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  try {
+    const res = await fetch("api/pins/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin_ids: state.pins.map((p) => p.id) }),
+    });
+    if (!res.ok) state.orderNote = "Order not saved";
+  } catch {
+    state.orderNote = "Order not saved";
+  }
+  renderGovernance();
+}
+
+async function loadAndRenderDashboard() {
+  const token = ++dashboardToken;
+  const role = activeRole();
+  els.dashboardScope.textContent = role ? `${role.label} | ${role.scope_summary}` : "";
+
+  const res = await fetch("api/pins/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role_id: state.roleId }),
+  });
+  if (!res.ok || token !== dashboardToken) return;
+  const data = await res.json();
+  if (token !== dashboardToken) return;
+  state.pins = data.pins || [];
+  state.orderNote = "";
+  els.pinCount.textContent = String(state.pins.length);
+  els.pinCount.hidden = state.pins.length === 0;
+  renderDashboardPins();
 }
 
 /* --- CHAT FLOW --- */
@@ -409,7 +681,7 @@ async function sendMessage(text) {
 
   const loading = document.createElement("div");
   loading.className = "turn-loading";
-  loading.textContent = "Querying OPM, FEVS, and O*NET cubes...";
+  loading.textContent = "Querying OPM, FEVS and O*NET cubes";
   els.messages.appendChild(loading);
   window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
 
@@ -421,7 +693,7 @@ async function sendMessage(text) {
         message: msg,
         role_id: state.roleId,
         session_id: state.sessionId,
-        history: state.history.slice(-6),
+        history: state.history.slice(-8),
       }),
     });
     const data = await res.json();
@@ -442,20 +714,26 @@ async function sendMessage(text) {
     const turn = document.createElement("article");
     turn.className = "turn-assistant";
 
-    const prose = document.createElement("div");
-    prose.className = data.access_denied ? "access-notice" : "turn-prose";
-    prose.innerHTML = renderMarkdown(data.answer_markdown);
-    turn.appendChild(prose);
+    if (String(data.answer_markdown || "").trim()) {
+      const prose = document.createElement("div");
+      prose.className = data.access_denied ? "access-notice" : "turn-prose";
+      prose.innerHTML = renderMarkdown(data.answer_markdown);
+      turn.appendChild(prose);
+    }
 
+    // Charts and tables become cards; a reply with none is plain prose with no empty gap.
+    let cardCount = 0;
     (data.visuals || []).forEach((vis) => {
-      turn.appendChild(
-        createVisualCard(vis, {
-          question: msg,
-          provenance: data.provenance,
-          mode: "chat",
-        })
-      );
+      const card = createVisualCard(vis, {
+        question: msg,
+        provenance: data.provenance,
+        mode: "chat",
+      });
+      if (!card) return;
+      cardCount += 1;
+      turn.appendChild(card);
     });
+    if (cardCount === 0) turn.classList.add("is-prose-only");
 
     const footer = document.createElement("div");
     footer.className = "turn-footer";
@@ -490,7 +768,7 @@ async function sendMessage(text) {
     }
 
     els.messages.appendChild(turn);
-    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+    turn.scrollIntoView({ block: "start", behavior: "smooth" });
   } catch (err) {
     loading.remove();
     const errDiv = document.createElement("div");
@@ -552,8 +830,9 @@ async function boot() {
 
   if (catRes.ok) {
     const cData = await catRes.json();
+    state.catalog = cData;
     els.promptList.innerHTML = "";
-    (cData.suggested_prompts || []).forEach((item) => {
+    (cData.suggested_prompts || []).slice(0, 6).forEach((item) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "prompt-row";
@@ -573,6 +852,7 @@ async function boot() {
   });
   els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
   els.newChatBtn.addEventListener("click", resetChat);
+  els.metricsBtn.addEventListener("click", openMetricsDrawer);
 
   els.roleSelect.addEventListener("change", () => {
     state.roleId = els.roleSelect.value;
