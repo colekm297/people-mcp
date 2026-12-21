@@ -1,28 +1,29 @@
 /**
- * SVG chart renderer in the house palette: green and slate carry series, ochre marks the one value to look at.
+ * SVG chart renderer in The Federal Brief civic palette: deep federal navy and steel blue
+ * carry series, vermilion highlights the lead finding.
  * Types: horizontal_bar (and bar), grouped_bar, stacked_bar, line, diverging, scatter.
  * Every chart redraws at the real container width (ResizeObserver), so type is always
  * true pixel size and labels wrap instead of clipping. Weights used: 400 and 600 only.
  */
 
 const PALETTE = {
-  green: "#1b4d3e",
-  slate: "#46617a",
-  ochre: "#bc7e2e",
-  ink: "#1c1a17",
-  paper: "#faf7f0",
-  card: "#fffefb",
-  line: "#d6cbb8",
-  soft: "#acb7c1",
-  grid: "#e6ddcd",
-  wash: "#e9c27a",
-  sage: "#cfe0d6",
-  onGreen: "#f3f1ea",
+  green: "#142e49",
+  slate: "#2f5d8c",
+  ochre: "#b23120",
+  ink: "#142e49",
+  paper: "#faf8f1",
+  card: "#fffef9",
+  line: "#c5ced8",
+  soft: "#7d9cb8",
+  grid: "#e2e8ef",
+  wash: "#d7e3ef",
+  sage: "#4d78a3",
+  onGreen: "#ffffff",
 };
 
 // Order used when a series has no (or a repeated) color.
-const SERIES_ORDER = [PALETTE.green, PALETTE.ochre, PALETTE.slate, PALETTE.soft, PALETTE.wash, PALETTE.sage];
-const LIGHT_FILLS = new Set([PALETTE.soft, PALETTE.wash, PALETTE.sage, PALETTE.ochre]);
+const SERIES_ORDER = [PALETTE.green, PALETTE.ochre, PALETTE.slate, PALETTE.soft, PALETTE.sage, PALETTE.wash];
+const LIGHT_FILLS = new Set([PALETTE.soft, PALETTE.wash]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -308,14 +309,19 @@ export function renderChart(container, spec, tooltipEl, { animate = true } = {})
   const legend = document.createElement("div");
   legend.className = "chart-legend";
   if (type === "diverging") {
-    legendItem(legend, swatch(PALETTE.ochre), "Increases / Positive");
-    legendItem(legend, swatch(PALETTE.green), "Reduces / Negative");
-    if (series[0].points.some((p) => p.meta && p.meta.ci_low != null && p.meta.ci_high != null)) {
-      legendItem(
-        legend,
-        `<svg class="legend-ci" width="22" height="12" viewBox="0 0 22 12" aria-hidden="true"><path d="M2 1v10M20 1v10M2 6h18" stroke="${PALETTE.ink}" stroke-width="1.4" fill="none"/></svg>`,
-        "95% confidence interval"
-      );
+    const pts = series[0].points || [];
+    const hasCi = pts.some((p) => p.meta && p.meta.ci_low != null && p.meta.ci_high != null);
+    const sameSign = pts.length > 1 && !hasCi && (pts.every((p) => Number(p.y) <= 0) || pts.every((p) => Number(p.y) >= 0));
+    if (!sameSign) {
+      legendItem(legend, swatch(PALETTE.ochre), "Increases / Positive");
+      legendItem(legend, swatch(PALETTE.green), "Reduces / Negative");
+      if (hasCi) {
+        legendItem(
+          legend,
+          `<svg class="legend-ci" width="22" height="12" viewBox="0 0 22 12" aria-hidden="true"><path d="M2 1v10M20 1v10M2 6h18" stroke="${PALETTE.ink}" stroke-width="1.4" fill="none"/></svg>`,
+          "95% confidence interval"
+        );
+      }
     }
   } else if (type === "scatter") {
     const pts = series[0].points;
@@ -467,13 +473,14 @@ function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
       const neg = val < 0;
       const barW = Math.max(2, (Math.abs(val) / span) * plotW);
       const barX = neg ? zeroX - barW : zeroX;
-      svg.appendChild(el("rect", { class: neg ? "mk-bar mk-neg" : "mk-bar", style: lag(idx), x: barX, y: barY, width: barW, height: barH, rx: 3, fill: colors[si] }));
+      const isLead = n === 1 && idx === peakIdx && pts.length > 2;
+      const barFill = isLead ? PALETTE.ochre : colors[si];
+      svg.appendChild(el("rect", { class: neg ? "mk-bar mk-neg" : "mk-bar", style: lag(idx), x: barX, y: barY, width: barW, height: barH, rx: 2, fill: barFill }));
       const label = formatValue(val, spec.unit);
       const size = n > 1 ? 12 : 13;
       // a loss keeps its number on the empty side of zero, clear of the row names
       const labelX = neg ? zeroX + 6 : zeroX + barW + 6;
-      svg.appendChild(el("text", { class: "mk-fade", style: lag(idx), x: labelX, y: textY, fill: PALETTE.ink, "font-size": size, "font-weight": 600 }, label));
-      if (si === 0 && idx === peakIdx && pts.length > 2) lookHere(svg, labelX - 2, barY + barH + 2, textWidth(label, size, 600) + 5);
+      svg.appendChild(el("text", { class: "mk-fade", style: lag(idx), x: labelX, y: textY, fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": size, "font-weight": 600 }, label));
     });
     const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
     bindTooltip(hit, tooltipEl, [
@@ -495,6 +502,55 @@ function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
 function buildDivergingChart(spec, tooltipEl, W) {
   const s = spec.series[0];
   const pts = s.points;
+  const hasAnyCi = pts.some((p) => p.meta && p.meta.ci_low != null && p.meta.ci_high != null);
+  const allNeg = pts.length > 1 && !hasAnyCi && pts.every((p) => Number(p.y) <= 0);
+  const allPos = pts.length > 1 && !hasAnyCi && pts.every((p) => Number(p.y) >= 0);
+
+  // When every bar shares one sign (e.g., all departments contracted), render clean full-width
+  // ranked bars like The Federal Brief with the standout lead bar in vermilion and others in navy.
+  if (allNeg || allPos) {
+    const narrow = W < 500;
+    const labelCol = narrow ? 0 : Math.round(Math.min(240, Math.max(150, W * 0.34)));
+    const rightPad = 68;
+    const plotL = labelCol + (narrow ? 4 : 8);
+    const plotW = Math.max(80, W - plotL - rightPad);
+    const botPad = 14;
+    const rows = rowLayout(pts.map((p) => p.x), W, narrow, labelCol || 4, 14);
+    const height = rows.length ? rows[rows.length - 1].y + rows[rows.length - 1].rowH + botPad : 40;
+    const maxAbs = Math.max(...pts.map((p) => Math.abs(Number(p.y) || 0)), 1e-6);
+    const leadIdx = pts.reduce((best, p, i) => (Math.abs(Number(p.y) || 0) > Math.abs(Number(pts[best].y) || 0) ? i : best), 0);
+    const svg = newSvg(spec, W, height);
+
+    pts.forEach((p, idx) => {
+      const r = rows[idx];
+      const val = Number(p.y) || 0;
+      const barH = narrow ? 12 : 14;
+      let barY;
+      if (narrow) {
+        addText(svg, 4, r.y + 14, r.lines, halo({ fill: PALETTE.ink, "font-size": 14, "font-weight": 400 }), 17);
+        barY = r.y + r.lines.length * 17 + 4;
+      } else {
+        const mid = r.y + r.rowH / 2;
+        addText(svg, labelCol - 10, mid - ((r.lines.length - 1) * 17) / 2 + 5, r.lines, halo({ "text-anchor": "end", fill: PALETTE.ink, "font-size": 14, "font-weight": 400 }), 17);
+        barY = mid - barH / 2;
+      }
+      const barW = Math.max(3, (Math.abs(val) / maxAbs) * plotW);
+      const isLead = idx === leadIdx;
+      svg.appendChild(el("rect", { x: plotL, y: barY, width: plotW, height: barH, rx: 1, fill: PALETTE.grid }));
+      svg.appendChild(el("rect", { class: "mk-bar", style: lag(idx), x: plotL, y: barY, width: barW, height: barH, rx: 1, fill: isLead ? PALETTE.ochre : PALETTE.green }));
+      svg.appendChild(
+        el("text", { class: "mk-fade", style: lag(idx), x: W - 4, y: barY + barH - 2, "text-anchor": "end", fill: isLead ? PALETTE.ochre : PALETTE.ink, "font-size": 14, "font-weight": 600 }, signed(val, spec.unit))
+      );
+      const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
+      bindTooltip(hit, tooltipEl, [
+        `<strong>${esc(p.x)}</strong>`,
+        `${esc(s.name)}: ${signed(val, spec.unit, formatTooltipValue)}${p.n != null ? ` (n = ${Number(p.n).toLocaleString()})` : ""}`,
+      ]);
+      svg.appendChild(hit);
+    });
+    return svg;
+  }
+
   const narrow = W < 520;
   const labelCol = narrow ? 0 : Math.round(Math.min(260, Math.max(170, W * 0.32)));
   const sidePad = 58; // room for the value labels on each end

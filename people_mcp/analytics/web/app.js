@@ -24,17 +24,26 @@ const $ = (id) => document.getElementById(id);
 const els = {
   body: document.body,
   bar: $("bar"),
+  brandBtn: $("brand-btn"),
   seg: $("seg"),
   tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
   viewChat: $("view-chat"),
   viewDashboard: $("view-dashboard"),
+  chatContext: $("chat-context"),
+  ctxNewBtn: $("ctx-new-btn"),
   roleSelect: $("role-select"),
   roleFull: $("role-full"),
   roleShort: $("role-short"),
+  ctxRoleSelect: $("ctx-role-select"),
+  ctxRoleFull: $("ctx-role-full"),
+  ctxRoleShort: $("ctx-role-short"),
   windowPick: $("window-pick"),
   windowSelect: $("window-select"),
   windowShort: $("window-short"),
-  scopeNote: $("scope-note"),
+  ctxWindowPick: $("ctx-window-pick"),
+  ctxWindowSelect: $("ctx-window-select"),
+  ctxWindowShort: $("ctx-window-short"),
+  capitolArt: $("capitol-art"),
   emptyState: $("empty-state"),
   messages: $("messages"),
   tray: $("tray"),
@@ -83,6 +92,80 @@ const els = {
   drawerClose: $("drawer-close"),
   tooltip: $("chart-tooltip"),
 };
+
+/* Engraved US Capitol dome + vermilion sun illustration (deterministic seed). */
+function capitolEngraving() {
+  let seed = 80431;
+  const random = () => {
+    seed = (1664525 * seed + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const times = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join("");
+  const c = "#142f4b";
+  const p = "#faf8f1";
+  const b = "#91aabe";
+  const shade = "url(#etch)";
+  const texture = '<filter id="print"><feTurbulence type="fractalNoise" baseFrequency=".64" numOctaves="3" stitchTiles="stitch"/></filter>';
+  const rect = (x, y, w, h, f = p, s = c) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}" stroke="${s}"/>`;
+  const line = (x1, y1, x2, y2, col = c) => `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${col}"/>`;
+  const col = (x, y, h, w) =>
+    `<g transform="translate(${x} ${y})">${rect(-w * 0.44, 6, w * 0.88, h - 12)}${rect(0, 6, w * 0.44, h - 12, shade)}${rect(-w * 0.74, 0, w * 1.48, 3)}${rect(-w * 0.63, 3, w * 1.26, 3)}${rect(-w * 0.6, h - 6, w * 1.2, 3)}${rect(-w * 0.76, h - 3, w * 1.52, 3)}${line(-w * 0.21, 8, -w * 0.21, h - 7)}</g>`;
+  const ledge = (x, y, w) =>
+    `${rect(x, y, w, 3)}${rect(x + 2, y + 3, w - 4, 3, c)}${rect(x + 4, y + 6, w - 8, 4)}${times(Math.floor(w / 6) - 1, (i) => rect(x + 4 + i * 6, y + 6, 2, 3, c, "none"))}`;
+  const wing = (x, y, w, n) =>
+    `<g transform="translate(${x} ${y})">${rect(0, 0, w, 146)}${rect(0, 15, w, 65, shade)}${times(n, (i) => `${rect(9 + (i * (w - 16)) / n, 21, 9, 18, c)}${rect(9 + (i * (w - 16)) / n, 47, 9, 25, c)}${rect(9 + (i * (w - 16)) / n, 92, 10, 23, c)}${col(6 + (i * (w - 16)) / n, 10, 67, 5)}`)}${ledge(-2, -1, w + 4)}${ledge(-1, 77, w + 2)}${rect(2, -10, w - 4, 8)}${times(n * 2, (i) => rect(4 + (i * (w - 6)) / (n * 2), -8, 3, 5, c, "none"))}</g>`;
+  const tree = (x, y, r) =>
+    `<g transform="translate(${x} ${y})">${times(42, () => {
+      const a = random() * 6.28;
+      const t = Math.sqrt(random());
+      const cx = t * Math.cos(a) * r;
+      const cy = t * Math.sin(a) * r * 0.74;
+      return `<circle cx="${cx}" cy="${cy}" r="${r * (0.12 + random() * 0.23)}" fill="${c}"/>`;
+    })}${times(94, () => {
+      const tx = random() * r * 1.85 - r * 0.95;
+      const ty = random() * r * 0.75 - r * 0.75 + ((tx * tx) / r) * 0.31;
+      return line(tx, ty, tx - 2, ty + random() * 4, b);
+    })}</g>`;
+
+  return `<svg viewBox="0 0 720 560" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>${texture}<pattern id="etch" patternUnits="userSpaceOnUse" width="3.1" height="3.1" patternTransform="rotate(31)"><rect width="3.1" height="3.1" fill="${p}"/><rect width="1.55" height="3.1" fill="${c}"/></pattern><clipPath id="dome"><path d="M263 268Q267 159 360 136Q453 159 457 268Z"/></clipPath></defs>
+<circle cx="470" cy="226" r="173" fill="#de5338"/>
+<g fill="none" stroke="${p}" stroke-width="1.2">${times(66, (i) => line(298, 224 + i * 2.6, 645, 224 + i * 2.6, p))}</g>
+<g fill="${p}" stroke="${c}" stroke-width="1.2" stroke-linejoin="round">
+${times(5, (i) => {
+  const x = [54, 496, 137, 476, 15][i];
+  const y = [220, 191, 290, 303, 352][i];
+  const s = [1, 0.93, 0.65, 1.23, 0.85][i];
+  return `<g transform="translate(${x} ${y}) scale(${s})"><path d="M0 0h190M16 -5h158M36 -10q13 -6 30 -5q21 -23 46 -7q25 -3 29 6q11 -1 17 6Z" stroke="${b}"/>${times(8, (j) => line(16 + random() * 127, 5 + j * 3, 176 + random() * 34, 5 + j * 3, b))}</g>`;
+})}
+<g stroke-width="2" fill="none">${[[122, 135, 1.3], [175, 108, 0.9], [206, 140, 0.75], [603, 83, 1.1], [643, 104, 0.7]].map(([x, y, s]) => `<path transform="translate(${x} ${y}) scale(${s})" d="M-10 -4Q-3 -4 0 1Q4 -6 13 -7"/>`).join("")}</g>
+<path d="M353 92l-3 -13 7 -20 -3 -10 6 -7 6 8 -2 12 7 22 -4 8Z" fill="${c}"/>
+${rect(349, 87, 22, 7)}${ledge(342, 94, 36)}${rect(346, 104, 28, 29, c)}${times(5, (i) => rect(347 + 6 * i, 103, 2, 25, p, "none"))}${ledge(338, 129, 44)}
+<g clip-path="url(#dome)"><rect x="261" y="135" width="200" height="136" fill="${p}"/><path d="M371 135Q410 172 380 268H465V135" fill="${shade}"/>
+${times(36, (i) => line(260, 143 + i * 3.5, 458, 143 + i * 3.5, i % 3 ? b : c))}
+${times(23, (i) => {
+  const d = (i - 11) / 11;
+  return `<path d="M${360 + 16 * d} 137Q${360 + 94 * d} 172 ${360 + 98 * d} 269" stroke-width="3.8" stroke="${p}" fill="none"/><path d="M${360 + 16 * d} 137Q${360 + 94 * d} 172 ${360 + 98 * d} 269" fill="none"/>`;
+})}</g>
+<path d="M263 266Q267 159 360 136Q453 159 457 266" fill="none" stroke-width="2"/>
+${ledge(319, 150, 82)}${ledge(279, 210, 162)}${rect(275, 219, 170, 31, shade)}${times(13, (i) => rect(281 + i * 12.6, 224, 6, 16, c) + rect(282 + i * 12.6, 226, 2, 12, p, "none"))}${ledge(263, 246, 194)}
+${rect(264, 256, 192, 65, c)}${times(17, (i) => col(268 + (184 * (1 - Math.cos((i * Math.PI) / 16))) / 2, 257, 55, 7))}${ledge(250, 312, 220)}${rect(258, 322, 204, 64, shade)}${times(15, (i) => rect(265 + 13 * i, 328, 7, 19, c))}
+${wing(46, 375, 176, 8)}${wing(501, 375, 176, 8)}${wing(164, 355, 391, 17)}
+${rect(230, 368, 260, 99, c)}${times(12, (i) => col(241 + i * 21.6, 377, 90, 12))}
+<path d="M211 371L360 306L509 371Z" stroke-width="2"/><path d="M225 368L360 313L495 368Z" fill="${shade}"/><path d="M245 363L360 320L475 363Z"/>
+${times(17, (i) => {
+  const x = 272 + i * 11;
+  const y = 355 - (8 - Math.abs(i - 8)) * 3.4;
+  return `<circle cx="${x}" cy="${y}" r="2.5"/><path d="M${x - 5} 361l5 ${y - 361} 6 ${361 - y}Z" fill="${c}"/>`;
+})}
+${ledge(213, 370, 294)}${ledge(216, 466, 288)}
+${times(10, (i) => rect(231 - i * 4, 476 + i * 3, 258 + i * 8, 3))}
+${[[-2, 464, 60], [50, 445, 62], [123, 464, 52], [166, 480, 48], [643, 446, 67], [698, 472, 52], [578, 462, 46], [530, 487, 37]].map((a) => tree(...a)).join("")}
+${rect(0, 504, 720, 6, c)}${times(28, (i) => {
+  const x = random() * 640;
+  return line(x, 514 + random() * 28, x + random() * 77, 514 + (i % 7) * 3, b);
+})}
+</g><rect width="720" height="554" filter="url(#print)" opacity=".11" style="mix-blend-mode:multiply"/></svg>`;
+}
 
 const icon = (name, cls = "ic") => `<svg class="${cls}" aria-hidden="true"><use href="#${name}"/></svg>`;
 
@@ -494,6 +577,12 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
   card.appendChild(body);
   if (visual.kind === "chart") renderChart(body, visual, els.tooltip, { animate });
   else buildSortableTable(body, visual);
+
+  const src = document.createElement("p");
+  src.className = "visual-source";
+  const ds = Array.isArray(provenance?.datasets) && provenance.datasets.length ? provenance.datasets[0] : "U.S. Office of Personnel Management";
+  src.textContent = `Source: ${ds}`;
+  card.appendChild(src);
   return card;
 }
 
@@ -532,26 +621,27 @@ function openMetricsDrawer(trigger) {
   }
   const caveats = cat.caveats || {};
   (cat.categories || []).forEach((c) => {
-    const section = document.createElement("section");
-    section.className = "cat-section";
+    const sectionEl = document.createElement("section");
+    sectionEl.className = "metric-cat";
     const h = document.createElement("h3");
-    h.className = "cat-name";
+    h.className = "metric-cat-head";
     h.textContent = c.name;
-    section.appendChild(h);
+    sectionEl.appendChild(h);
     if (c.description) {
       const d = document.createElement("p");
-      d.className = "cat-desc";
+      d.className = "metric-def";
       d.textContent = c.description;
-      section.appendChild(d);
+      sectionEl.appendChild(d);
     }
     (c.metrics || []).forEach((m) => {
       const row = document.createElement("div");
-      row.className = "metric-row";
+      row.className = "metric-item";
       const name = document.createElement("p");
       name.className = "metric-name";
       name.textContent = m.name;
       row.appendChild(name);
       const def = document.createElement("p");
+      def.className = "metric-def";
       def.textContent = m.definition || "";
       row.appendChild(def);
       const facts = [
@@ -564,7 +654,7 @@ function openMetricsDrawer(trigger) {
       facts.forEach(([label, text]) => {
         if (!text) return;
         const f = document.createElement("p");
-        f.className = "metric-fact";
+        f.className = "metric-meta";
         const b = document.createElement("strong");
         b.textContent = `${label}: `;
         f.appendChild(b);
@@ -573,8 +663,8 @@ function openMetricsDrawer(trigger) {
       });
       const ask = document.createElement("button");
       ask.type = "button";
-      ask.className = "link-btn";
-      ask.innerHTML = `${icon("i-ask")}<span>Ask about this</span>`;
+      ask.className = "metric-ask";
+      ask.innerHTML = `${icon("i-go", "ic ic-sm")}<span>Ask about this</span>`;
       ask.setAttribute("aria-label", `Ask about ${m.name}`);
       ask.addEventListener("click", () => {
         drawerReturn = null;
@@ -583,9 +673,9 @@ function openMetricsDrawer(trigger) {
         sendMessage(`Tell me about ${m.name}`);
       });
       row.appendChild(ask);
-      section.appendChild(row);
+      sectionEl.appendChild(row);
     });
-    els.drawerBody.appendChild(section);
+    els.drawerBody.appendChild(sectionEl);
   });
   showDrawer("Metrics", trigger);
 }
@@ -607,14 +697,14 @@ function openProvenanceDrawer(prov, trigger, args = {}) {
   if (formulas.length) {
     const cards = formulas
       .map(
-        (f) => `<div class="formula-item">
+        (f) => `<div class="formula-card">
           <div class="formula-term">${escapeHtml(f.term)}</div>
           <p class="formula-meaning">${escapeHtml(f.meaning)}</p>
-          <div class="formula-eq">${escapeHtml(f.formula)}</div>
+          <div class="formula-math">${escapeHtml(f.formula)}</div>
         </div>`
       )
       .join("");
-    parts.push(section("Formulas & definitions", cards));
+    parts.push(section("Formulas & definitions", `<div class="formula-list">${cards}</div>`));
   }
 
   // Use the saved query for this answer, even if the sidebar has since changed.
@@ -730,9 +820,14 @@ function shortRoleName(role) {
 function paintRole() {
   const role = activeRole();
   if (!role) return;
-  els.roleFull.textContent = role.short_label;
-  els.roleShort.textContent = shortRoleName(role);
-  placeSeg();
+  const full = role.short_label || role.label;
+  const short = shortRoleName(role);
+  if (els.roleSelect) els.roleSelect.value = state.roleId;
+  if (els.ctxRoleSelect) els.ctxRoleSelect.value = state.roleId;
+  if (els.roleFull) els.roleFull.textContent = full;
+  if (els.roleShort) els.roleShort.textContent = short;
+  if (els.ctxRoleFull) els.ctxRoleFull.textContent = full;
+  if (els.ctxRoleShort) els.ctxRoleShort.textContent = short;
 }
 
 function renderGovernance() {
@@ -833,16 +928,16 @@ async function loadAndRenderDashboard() {
 
 /* --- CHAT FLOW --- */
 
-/* The wait: three hand-drawn bars breathe beside the real elapsed seconds count (R17: no synthetic stage guesses). */
+/* The wait: three civic bars breathe beside the real elapsed seconds count (R17: no synthetic stage guesses). */
 function thinkingNode() {
   const node = document.createElement("div");
   node.className = "turn-loading";
   node.setAttribute("role", "status");
   node.innerHTML = `<svg class="eq" viewBox="0 0 28 24" aria-hidden="true">
-      <path class="eq-bar" d="M4.2 21.4V9.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v11.8" fill="#cfe0d6" stroke="#1b4d3e"/>
-      <path class="eq-bar" d="M11.8 21.4V4.4c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v17" fill="#e9c27a" stroke="#bc7e2e"/>
-      <path class="eq-bar" d="M19.4 21.4v-7.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v7.6" fill="#d5dfe6" stroke="#46617a"/>
-      <path d="M2.4 21.6c7.8-.3 15.6-.3 23.4.1" fill="none" stroke="#1c1a17"/>
+      <path class="eq-bar" d="M4.2 21.4V9.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v11.8" fill="#142e49" stroke="#142e49"/>
+      <path class="eq-bar" d="M11.8 21.4V4.4c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v17" fill="#b23120" stroke="#b23120"/>
+      <path class="eq-bar" d="M19.4 21.4v-7.6c0-.9.6-1.5 1.5-1.5h1.6c.9 0 1.5.6 1.5 1.5v7.6" fill="#2f5d8c" stroke="#2f5d8c"/>
+      <path d="M2.4 21.6c7.8-.3 15.6-.3 23.4.1" fill="none" stroke="#142e49" stroke-width="1.4"/>
     </svg><span class="stage-slot"><span class="stage">Checking federal records</span></span><span class="secs"></span>`;
   const secs = node.querySelector(".secs");
   const started = performance.now();
@@ -868,19 +963,34 @@ function userNode(text) {
   return div;
 }
 
-/* One answer, live or restored from history: prose, chart and table cards, the calculation link, follow-ups. */
-function appendAssistantTurn(data, question, { followups = true } = {}) {
-  const turn = document.createElement("article");
-  turn.className = "turn-assistant";
+/* One editorial Q&A turn (live or restored): left narrative column + right graphic column when visuals exist. */
+function appendAssistantTurn(data, question, { followups = true, turnEl = null } = {}) {
+  const turn = turnEl || document.createElement("article");
+  turn.className = "brief-turn";
+
+  let narrative = turn.querySelector(".turn-narrative");
+  if (!narrative) {
+    narrative = document.createElement("div");
+    narrative.className = "turn-narrative";
+    if (question) narrative.appendChild(userNode(question));
+    turn.appendChild(narrative);
+  }
+
+  let visualSlot = turn.querySelector(".visual-slot");
+  if (!visualSlot) {
+    visualSlot = document.createElement("div");
+    visualSlot.className = "visual-slot";
+    turn.appendChild(visualSlot);
+  }
 
   if (String(data.answer_markdown || "").trim()) {
     if (data.access_denied) {
-      turn.appendChild(noticeNode(data.answer_markdown));
+      narrative.appendChild(noticeNode(data.answer_markdown));
     } else {
       const prose = document.createElement("div");
       prose.className = "turn-prose";
       prose.innerHTML = renderMarkdown(data.answer_markdown);
-      turn.appendChild(prose);
+      narrative.appendChild(prose);
     }
   }
 
@@ -888,13 +998,10 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
   const cards = visuals
     .map((vis) => createVisualCard(vis, { question, provenance: data.provenance, mode: "chat" }))
     .filter(Boolean);
-  if (!cards.length) turn.classList.add("is-prose-only");
+  if (cards.length) turn.classList.add("has-visual");
 
   const footer = document.createElement("div");
   footer.className = "turn-footer";
-
-  const visualSlot = document.createElement("div");
-  visualSlot.className = "visual-slot";
 
   const vctx = data.visual_context || null;
   const hasChart = visuals.some((v) => v && v.kind === "chart");
@@ -902,7 +1009,7 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
     const vizBtn = document.createElement("button");
     vizBtn.type = "button";
     vizBtn.className = "viz-btn";
-    vizBtn.innerHTML = `${icon("m-pa", "ic")}<span>Visualize this</span>`;
+    vizBtn.innerHTML = `${icon("i-chart")}<span>Visualize this</span>`;
     vizBtn.addEventListener("click", async () => {
       vizBtn.disabled = true;
       vizBtn.querySelector("span").textContent = "Building chart...";
@@ -922,13 +1029,14 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
         if (!res.ok || !payload.visual) {
           throw new Error(payload.error || "Unable to visualize this answer.");
         }
+        // Activate 2-column layout BEFORE appending so the chart measures its exact column width.
+        turn.classList.add("has-visual");
         const newCard = createVisualCard(payload.visual, {
           question,
           provenance: data.provenance,
           mode: "chat",
         });
         if (newCard) {
-          turn.classList.remove("is-prose-only");
           visualSlot.appendChild(newCard);
           vizBtn.remove();
           newCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -939,7 +1047,7 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
         const note = document.createElement("p");
         note.className = "viz-err";
         note.textContent = err.message || "Could not build chart.";
-        visualSlot.appendChild(note);
+        narrative.appendChild(note);
       }
     });
     footer.appendChild(vizBtn);
@@ -976,14 +1084,15 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
   const provBtn = document.createElement("button");
   provBtn.type = "button";
   provBtn.className = "quiet-btn";
-  provBtn.innerHTML = `${icon("i-ledger")}<span>How this was calculated</span>`;
+  provBtn.innerHTML = `${icon("i-info")}<span>How this was calculated</span>`;
   provBtn.addEventListener("click", () => openProvenanceDrawer(data.provenance, provBtn, data.visual_context?.args));
   footer.appendChild(provBtn);
 
-  let fWrap = null;
+  narrative.appendChild(footer);
+
   const asks = followups ? (data.followups || []).filter((f) => String(f || "").trim()).slice(0, 3) : [];
   if (asks.length) {
-    fWrap = document.createElement("div");
+    const fWrap = document.createElement("div");
     fWrap.className = "followups";
     asks.forEach((fq) => {
       const b = document.createElement("button");
@@ -994,14 +1103,12 @@ function appendAssistantTurn(data, question, { followups = true } = {}) {
       b.addEventListener("click", () => sendMessage(fq));
       fWrap.appendChild(b);
     });
+    narrative.appendChild(fWrap);
   }
 
-  els.messages.appendChild(turn);
+  if (!turn.parentNode) els.messages.appendChild(turn);
   // Cards are attached once the turn is in the page, so every chart draws at its real width.
   cards.forEach((card) => visualSlot.appendChild(card));
-  turn.appendChild(visualSlot);
-  turn.appendChild(footer);
-  if (fWrap) turn.appendChild(fWrap);
   return turn;
 }
 
@@ -1021,12 +1128,17 @@ async function sendMessage(text) {
   els.sendBtn.disabled = true;
   clearFollowups();
 
-  els.messages.appendChild(userNode(msg));
-  setMode();
-
+  const pendingTurn = document.createElement("article");
+  pendingTurn.className = "brief-turn";
+  const pendingNarrative = document.createElement("div");
+  pendingNarrative.className = "turn-narrative";
+  pendingNarrative.appendChild(userNode(msg));
   const loading = thinkingNode();
-  els.messages.appendChild(loading);
-  requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }));
+  pendingNarrative.appendChild(loading);
+  pendingTurn.appendChild(pendingNarrative);
+  els.messages.appendChild(pendingTurn);
+  setMode();
+  requestAnimationFrame(() => pendingTurn.scrollIntoView({ block: "start", behavior: "smooth" }));
 
   try {
     const res = await fetch("api/chat", {
@@ -1045,7 +1157,7 @@ async function sendMessage(text) {
     loading.remove();
 
     if (!res.ok) {
-      els.messages.appendChild(noticeNode(data.error || "Unable to answer that right now."));
+      pendingNarrative.appendChild(noticeNode(data.error || "Unable to answer that right now."));
       return;
     }
 
@@ -1054,13 +1166,13 @@ async function sendMessage(text) {
     state.history.push({ role: "user", content: msg });
     state.history.push({ role: "assistant", content: data.answer_markdown || "" });
 
-    const turn = appendAssistantTurn(data, msg);
-    (turn.previousElementSibling || turn).scrollIntoView({ block: "start", behavior: "smooth" });
+    const turn = appendAssistantTurn(data, msg, { turnEl: pendingTurn });
+    turn.scrollIntoView({ block: "start", behavior: "smooth" });
     loadSessions();
   } catch (err) {
     loading.stop();
     loading.remove();
-    els.messages.appendChild(noticeNode(`Connection error: ${err.message}`));
+    pendingNarrative.appendChild(noticeNode(`Connection error: ${err.message}`));
   } finally {
     state.busy = false;
     els.sendBtn.disabled = false;
@@ -1169,24 +1281,34 @@ async function openSession(id) {
   state.history = [];
   els.messages.innerHTML = "";
   const msgs = session.messages || [];
-  let lastQuestion = "";
+  let pendingQuestion = "";
   let lastTurn = null;
   msgs.forEach((m, i) => {
     if (m.role === "user") {
-      lastQuestion = m.content || "";
-      els.messages.appendChild(userNode(lastQuestion));
-      state.history.push({ role: "user", content: lastQuestion });
+      pendingQuestion = m.content || "";
+      state.history.push({ role: "user", content: pendingQuestion });
     } else {
       const data = { ...(m.payload || { answer_markdown: m.content }), message_id: m.id, session_id: session.id };
       const isLast = !msgs.slice(i + 1).some((n) => n.role !== "user");
-      lastTurn = appendAssistantTurn(data, lastQuestion, { when: new Date(m.created_at), followups: isLast });
+      lastTurn = appendAssistantTurn(data, pendingQuestion, { followups: isLast });
+      pendingQuestion = "";
       state.history.push({ role: "assistant", content: data.answer_markdown || m.content || "" });
     }
   });
+  if (pendingQuestion) {
+    const orphan = document.createElement("article");
+    orphan.className = "brief-turn";
+    const nar = document.createElement("div");
+    nar.className = "turn-narrative";
+    nar.appendChild(userNode(pendingQuestion));
+    orphan.appendChild(nar);
+    els.messages.appendChild(orphan);
+    lastTurn = orphan;
+  }
   setMode();
   renderSessions();
   requestAnimationFrame(() => {
-    if (lastTurn) (lastTurn.previousElementSibling || lastTurn).scrollIntoView({ block: "start" });
+    if (lastTurn) lastTurn.scrollIntoView({ block: "start" });
   });
 }
 
@@ -1214,13 +1336,13 @@ function option(value, label) {
 
 function catalogWindows() {
   const opts = (state.catalog && state.catalog.filter_options) || {};
-  return opts.windows || [{ id: "13m", label: "Sep 2025 to Sep 2026", short_label: "13M" }];
+  return opts.windows || [{ id: "13m", label: "All dates (Sep 2025 – Sep 2026)", short_label: "All dates" }];
 }
 
 function windowShortLabel(winId) {
   const found = catalogWindows().find((w) => w.id === winId);
   if (found && found.short_label) return found.short_label;
-  return String(winId || "13M").toUpperCase();
+  return winId === "13m" ? "All dates" : String(winId || "All dates");
 }
 
 function fillFilterSelects() {
@@ -1232,12 +1354,12 @@ function fillFilterSelects() {
   const shortWindowLabel = (w) => {
     if (w.id !== "13m") return w.label;
     const m = String(w.label || "").match(/\(([^)]+)\)/);
-    return m ? m[1].replace(/\s*[–—-]\s*/, " to ") : w.label;
+    return m ? `All dates (${m[1].replace(/\s*[–—-]\s*/, " to ")})` : w.label;
   };
   els.fWindow.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
-  if (els.windowSelect) {
-    els.windowSelect.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
-  }
+  [els.windowSelect, els.ctxWindowSelect].filter(Boolean).forEach((sel) => {
+    sel.replaceChildren(...windows.map((w) => option(w.id, shortWindowLabel(w))));
+  });
   els.fFunction.replaceChildren(option("", `All ${functions.length || ""} functions`.replace("  ", " ")), ...functions.map((f) => option(f, f)));
   els.fCut.replaceChildren(...cuts.map((c) => option(c.id, c.label)));
   paintDepartmentSelect();
@@ -1292,12 +1414,17 @@ function paintFilters() {
     if (!sel.disabled) sel.value = state.filters[key];
     sel.classList.toggle("is-set", !sel.disabled && filterIsSet(key));
   });
-  if (els.windowSelect && els.windowShort && els.windowPick) {
-    els.windowSelect.value = state.filters.window;
-    els.windowShort.textContent = windowShortLabel(state.filters.window);
-    els.windowPick.classList.toggle("is-set", filterIsSet("window"));
-    placeSeg();
-  }
+  const shortWin = windowShortLabel(state.filters.window);
+  const winSet = filterIsSet("window");
+  [
+    [els.windowSelect, els.windowShort, els.windowPick],
+    [els.ctxWindowSelect, els.ctxWindowShort, els.ctxWindowPick],
+  ].forEach(([sel, lbl, pick]) => {
+    if (!sel || !lbl || !pick) return;
+    sel.value = state.filters.window;
+    lbl.textContent = shortWin;
+    pick.classList.toggle("is-set", winSet);
+  });
   const keys = activeFilterKeys();
   els.filterDot.hidden = keys.length === 0;
   els.filterReset.hidden = keys.length === 0;
@@ -1324,7 +1451,7 @@ function paintFilters() {
 
 /* --- PANELS --- */
 
-const overlayPanels = () => !window.matchMedia("(min-width: 1100px)").matches;
+const overlayPanels = () => !window.matchMedia("(min-width: 1260px)").matches;
 
 function setPanel(panel, toggle, open) {
   panel.classList.toggle("is-open", open);
@@ -1337,7 +1464,8 @@ function paintPanels() {
   const right = els.filterPanel.classList.contains("is-open");
   els.body.classList.toggle("has-left", left);
   els.body.classList.toggle("has-right", right);
-  els.panelScrim.classList.toggle("is-open", overlayPanels() && (left || right));
+  // Left docks beside the page on wide screens (>= 1260px); right always overlays cleanly.
+  els.panelScrim.classList.toggle("is-open", right || (overlayPanels() && left));
 }
 
 function togglePanel(which, force) {
@@ -1345,7 +1473,6 @@ function togglePanel(which, force) {
   const panel = isLeft ? els.historyPanel : els.filterPanel;
   const toggle = isLeft ? els.historyToggle : els.filterToggle;
   const open = force === undefined ? !panel.classList.contains("is-open") : force;
-  // On a phone only one panel is out at a time.
   if (open && overlayPanels()) {
     if (isLeft) setPanel(els.filterPanel, els.filterToggle, false);
     else setPanel(els.historyPanel, els.historyToggle, false);
@@ -1544,17 +1671,14 @@ function setMode() {
   const compact = state.tab === "dashboard" || els.messages.childElementCount > 0;
   els.body.classList.toggle("is-compact", compact);
   els.body.classList.toggle("is-rest", !compact);
-  els.emptyState.hidden = compact;
+  if (els.emptyState) els.emptyState.hidden = compact;
+  if (els.chatContext) els.chatContext.hidden = !compact || state.tab === "dashboard";
   fitPlaceholder();
-  placeSeg();
   requestAnimationFrame(syncTrayHeight);
 }
 
 function placeSeg() {
-  const active = els.tabBtns.find((b) => b.classList.contains("is-active"));
-  if (!active) return;
-  els.seg.style.setProperty("--seg-x", `${active.offsetLeft}px`);
-  els.seg.style.setProperty("--seg-w", `${active.offsetWidth}px`);
+  // Active tab underline is pure CSS (::after vermilion rule).
 }
 
 function switchTab(tab) {
@@ -1620,18 +1744,20 @@ function resetChat({ keepPanel = false } = {}) {
 
 function fitPlaceholder() {
   const talking = els.messages.childElementCount > 0;
-  els.composerInput.placeholder = talking ? "Ask a follow-up..." : "Ask a question...";
+  els.composerInput.placeholder = talking ? "Ask a follow-up..." : "Type your question here...";
 }
 
-function paintScopeNote() {
-  if (!els.scopeNote) return;
-  const role = activeRole();
-  els.scopeNote.textContent = !role || role.scope_level === "enterprise"
-    ? ""
-    : `Scoped to ${roleScopeName(role)}`;
+function applyRoleChange(newRoleId) {
+  state.roleId = newRoleId;
+  paintRole();
+  paintDepartmentSelect();
+  paintFilters();
+  loadSessions();
+  if (state.tab === "dashboard") loadAndRenderDashboard();
 }
 
 async function boot() {
+  if (els.capitolArt) els.capitolArt.innerHTML = capitolEngraving();
   fitPlaceholder();
   if (Speech) els.micBtn.hidden = false;
 
@@ -1641,11 +1767,12 @@ async function boot() {
     state.roles = rData.roles || [];
     state.roleId = rData.default_role || "enterprise_analyst";
     state.defaultRoleId = state.roleId;
-    els.roleSelect.innerHTML = "";
-    state.roles.forEach((r) => els.roleSelect.appendChild(option(r.id, r.short_label || r.label)));
-    els.roleSelect.value = state.roleId;
+    [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
+      sel.innerHTML = "";
+      state.roles.forEach((r) => sel.appendChild(option(r.id, r.short_label || r.label)));
+      sel.value = state.roleId;
+    });
     paintRole();
-    paintScopeNote();
   }
 
   if (catRes.status === "fulfilled" && catRes.value.ok) {
@@ -1657,6 +1784,8 @@ async function boot() {
   loadSessions();
 
   els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+  if (els.brandBtn) els.brandBtn.addEventListener("click", () => resetChat());
+  if (els.ctxNewBtn) els.ctxNewBtn.addEventListener("click", () => resetChat());
   els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
   els.newChatBtn.addEventListener("click", () => resetChat());
   els.libraryBtn.addEventListener("click", () => openLibrary(els.libraryBtn));
@@ -1703,21 +1832,15 @@ async function boot() {
     paintFilters();
   });
 
-  if (els.windowSelect) {
-    els.windowSelect.addEventListener("change", () => {
-      state.filters.window = els.windowSelect.value;
+  [els.windowSelect, els.ctxWindowSelect].filter(Boolean).forEach((sel) => {
+    sel.addEventListener("change", () => {
+      state.filters.window = sel.value;
       paintFilters();
     });
-  }
+  });
 
-  els.roleSelect.addEventListener("change", () => {
-    state.roleId = els.roleSelect.value;
-    paintRole();
-    paintScopeNote();
-    paintDepartmentSelect();
-    paintFilters();
-    loadSessions();
-    if (state.tab === "dashboard") loadAndRenderDashboard();
+  [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
+    sel.addEventListener("change", () => applyRoleChange(sel.value));
   });
 
   els.micBtn.addEventListener("click", () => {

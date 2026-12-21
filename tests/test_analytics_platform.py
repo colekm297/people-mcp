@@ -966,7 +966,7 @@ def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupport
     )
     assert rv.status_code == 200
     vis = rv.json()["visual"]
-    assert "Rolling 3M" in vis["subtitle"]
+    assert "Past 3 months" in vis["subtitle"]
     pts = vis["series"][0]["points"]
     assert [p["y"] for p in pts] == sorted(p["y"] for p in pts)
 
@@ -1147,7 +1147,7 @@ def test_registry_drives_expanded_monthly_cuts_and_explicit_window_override(tmp_
     assert "supervisory_tier" in MONTHLY_CUT_COLUMNS
     cut_res = engine.query_workforce_cut(role, dimension="supervisor_tier", window="3m", include_attrition=True)
     assert cut_res["rows"]
-    assert "Rolling 3M" in cut_res["window_label"]
+    assert "Past 3 months" in cut_res["window_label"]
 
     # Explicit window in chat overrides selected top-bar Time Period pill (3m -> Q1 2026)
     store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
