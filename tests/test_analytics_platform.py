@@ -1400,6 +1400,21 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     )
     assert r_1m.status_code == 200 and r_1m.json()["visuals"] == []
 
+    # 11. Guard: numeric x_key (e.g. headcount) on a bar/diverging chart is ALWAYS overridden to 'name', and *_pct forces unit='pct'
+    ws_res = engine.query_workforce_summary(ent_role, group_by="sub_agency", window="13m", sort_by="headcount", limit=10)
+    bad_bar_spec = {
+        "tool": "workforce_summary",
+        "args": {"group_by": "sub_agency", "window": "13m", "sort_by": "headcount", "limit": 10},
+        "visual_kind": "chart",
+        "render_config": {"chart_type": "diverging", "title": "Top 10 Federal Bureaus", "x_key": "headcount", "y_keys": ["net_change_pct"], "unit": "count"},
+    }
+    fixed_bar = analyst._render(bad_bar_spec, ws_res)
+    assert fixed_bar["unit"] == "pct"
+    labels = [p["x"] for p in fixed_bar["series"][0]["points"]]
+    assert all(not str(lbl).isdigit() for lbl in labels), labels
+    assert any("Internal Revenue" in lbl or "IRS" in lbl for lbl in labels), labels
+
+
 
 
 
