@@ -1294,9 +1294,13 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     r_hc = client.post("/api/chat", json={"message": "How many federal employees are there?", "role_id": "enterprise_analyst"})
     assert r_hc.status_code == 200
     hc_body = r_hc.json()
-    assert "1,180,033" in hc_body["answer_markdown"]
-    assert len(hc_body["visuals"]) == 1 and hc_body["visuals"][0]["kind"] == "chart"
-    assert "DRP" not in hc_body["visuals"][0]["title"]
+    assert "The seven departments cover **1,180,033 active employees** as of September 2026." in hc_body["answer_markdown"]
+    assert hc_body["visuals"] == []
+
+    r_chg = client.post("/api/chat", json={"message": "How did headcount change across departments?", "role_id": "enterprise_analyst"})
+    assert r_chg.status_code == 200
+    chg_body = r_chg.json()
+    assert len(chg_body["visuals"]) == 1 and chg_body["visuals"][0]["kind"] == "chart"
 
     r_def = client.post("/api/chat", json={"message": "What does DRP mean?", "role_id": "enterprise_analyst"})
     assert r_def.status_code == 200
@@ -1310,6 +1314,56 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert len(tr_body["visuals"]) == 1 and tr_body["visuals"][0]["chart_type"] == "line"
     assert tr_body["visuals"][0]["query_spec"]["tool"] == "monthly_trend"
     assert len(tr_body["visuals"][0]["series"]) == 7
+
+    # 9. Small-cell payroll disclosure regression across large active bureaus with 1..4 paid exits/hires
+    #    (Treasury / 3m, All departments / 1m, Census HRBP / 13m & 3m, plus CSV export)
+    for role_id, gb, win, d_codes in [
+        ("enterprise_analyst", "sub_agency", "3m", ["TR"]),
+        ("enterprise_analyst", "department", "1m", None),
+        ("census_hrbp", "major_function", "13m", None),
+        ("census_hrbp", "major_function", "3m", None),
+    ]:
+        r_obj = get_role(role_id)
+        p_res = engine.query_payroll_impact(r_obj, group_by=gb, window=win, department_codes=d_codes, limit=50)
+        for row in p_res["rows"]:
+            # No internal count columns leaked
+            assert not any(k.startswith("_") for k in row)
+            # Never expose 1..4 counts or pay measures derived from 1..4 paid records
+            for cnt_k, dep_cols in [
+                ("drp_exits", ("drp_exits", "drp_pay_reported", "drp_reported_payroll_m", "drp_median_pay", "drp_mean_pay")),
+                ("drp_pay_reported", ("drp_pay_reported", "drp_reported_payroll_m", "drp_median_pay", "drp_mean_pay")),
+                ("total_seps", ("total_seps", "sep_reported_payroll_m", "sep_median_pay", "net_flow_payroll_m")),
+                ("total_hires", ("total_hires", "hire_reported_payroll_m", "hire_median_pay", "net_flow_payroll_m")),
+            ]:
+                val = row.get(cnt_k)
+                assert not (isinstance(val, (int, float)) and 0 < val < 5), (role_id, gb, win, row["code"], cnt_k, val)
+                if val is None:
+                    for dc in dep_cols:
+                        assert row.get(dc) is None, (role_id, gb, win, row["code"], dc, row.get(dc))
+
+        # Check CSV export carries zero unsuppressed 1..4 counts or medians
+        vctx = {
+            "tool": "query_payroll_impact",
+            "args": {k: v for k, v in {"group_by": gb, "window": win, "departments": d_codes, "limit": 50}.items() if v is not None},
+        }
+        r_csv = client.post("/api/export-csv", json={"role_id": role_id, "visual_context": vctx})
+        assert r_csv.status_code == 200
+        import csv as _csv, io as _io
+        parsed = list(_csv.DictReader(_io.StringIO(r_csv.text)))
+        for csv_row in parsed:
+            for cnt_hdr in ("Drp Exits", "Drp Pay Reported", "Total Seps", "Total Hires"):
+                raw = (csv_row.get(cnt_hdr) or "").strip()
+                if raw.isdigit():
+                    assert int(raw) == 0 or int(raw) >= 5, (role_id, gb, win, csv_row.get("Name"), cnt_hdr, raw)
+
+    # Confirm Treasury / 3m had at least one large-headcount bureau (headcount >= 100) whose small DRP/hire pay was suppressed
+    tr3 = engine.query_payroll_impact(get_role("enterprise_analyst"), group_by="sub_agency", window="3m", department_codes=["TR"], limit=50)
+    assert tr3["cells_suppressed"] >= 2
+    assert any(
+        (r.get("headcount") or 0) >= 100 and r.get("drp_exits") is None and r.get("drp_median_pay") is None
+        for r in tr3["rows"]
+    )
+
 
 
 

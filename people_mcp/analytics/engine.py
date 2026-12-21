@@ -524,6 +524,17 @@ class PeopleAnalyticsEngine:
             r["supervisor_premium_pct"] = round(100.0 * (sup_p - ic_p) / ic_p, 1) if (sup_p and ic_p) else None
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        # Also suppress pay quantiles when 1..4 staff have non-redacted pay even if headcount >= 5
+        small_pay_idxs = [i for i, r in enumerate(rows) if isinstance(r.get("pay_reported_hc"), (int, float)) and 0 < r["pay_reported_hc"] < 5]
+        if small_pay_idxs:
+            if len(small_pay_idxs) == 1:
+                cands = [i for i, r in enumerate(rows) if i not in small_pay_idxs and isinstance(r.get("pay_reported_hc"), (int, float)) and r["pay_reported_hc"] >= 5]
+                if cands:
+                    small_pay_idxs.append(min(cands, key=lambda idx: rows[idx]["pay_reported_hc"]))
+            for idx in small_pay_idxs:
+                for col in ("pay_reported_hc", "pay_coverage_pct", "pay_p25", "pay_median", "pay_p75", "pay_p90", "p90_p25_ratio", "supervisor_median_pay", "ic_median_pay", "supervisor_premium_pct"):
+                    rows[idx][col] = None
+                suppressed += 1
         self._audit(role, "query_pay_analysis", {"cut_by": cut_by, "departments": department_codes}, "allow", {"rows": len(rows), "suppressed": suppressed})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
@@ -640,14 +651,18 @@ class PeopleAnalyticsEngine:
                 sep.drp_median_pay,
                 sep.drp_mean_pay,
                 COALESCE(sep.total_seps, 0)::BIGINT AS total_seps,
+                COALESCE(sep.sep_pay_reported, 0)::BIGINT AS _sep_pay_reported,
                 CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 THEN ROUND(sep.sep_payroll / 1e6, 1) ELSE NULL END AS sep_reported_payroll_m,
                 sep.sep_median_pay,
                 COALESCE(acc.total_hires, 0)::BIGINT AS total_hires,
+                COALESCE(acc.hire_pay_reported, 0)::BIGINT AS _hire_pay_reported,
                 CASE WHEN COALESCE(acc.hire_pay_reported, 0) > 0 THEN ROUND(acc.hire_payroll / 1e6, 1) ELSE NULL END AS hire_reported_payroll_m,
                 acc.hire_median_pay,
                 CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 OR COALESCE(acc.hire_pay_reported, 0) > 0
                      THEN ROUND((COALESCE(sep.sep_payroll, 0) - COALESCE(acc.hire_payroll, 0)) / 1e6, 1)
                      ELSE NULL END AS net_flow_payroll_m,
+                COALESCE(snap.pay_hc_start, 0)::BIGINT AS _pay_hc_start,
+                COALESCE(snap.pay_hc_end, 0)::BIGINT AS _pay_hc_end,
                 CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 THEN ROUND(snap.payroll_start / 1e6, 1) ELSE NULL END AS active_payroll_start_m,
                 CASE WHEN COALESCE(snap.pay_hc_end, 0) > 0 THEN ROUND(snap.payroll_end / 1e6, 1) ELSE NULL END AS active_payroll_end_m,
                 CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 AND COALESCE(snap.pay_hc_end, 0) > 0
@@ -709,14 +724,18 @@ class PeopleAnalyticsEngine:
                 sep.drp_median_pay,
                 sep.drp_mean_pay,
                 COALESCE(sep.total_seps, 0)::BIGINT AS total_seps,
+                COALESCE(sep.sep_pay_reported, 0)::BIGINT AS _sep_pay_reported,
                 CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 THEN ROUND(sep.sep_payroll / 1e6, 1) ELSE NULL END AS sep_reported_payroll_m,
                 sep.sep_median_pay,
                 COALESCE(acc.total_hires, 0)::BIGINT AS total_hires,
+                COALESCE(acc.hire_pay_reported, 0)::BIGINT AS _hire_pay_reported,
                 CASE WHEN COALESCE(acc.hire_pay_reported, 0) > 0 THEN ROUND(acc.hire_payroll / 1e6, 1) ELSE NULL END AS hire_reported_payroll_m,
                 acc.hire_median_pay,
                 CASE WHEN COALESCE(sep.sep_pay_reported, 0) > 0 OR COALESCE(acc.hire_pay_reported, 0) > 0
                      THEN ROUND((COALESCE(sep.sep_payroll, 0) - COALESCE(acc.hire_payroll, 0)) / 1e6, 1)
                      ELSE NULL END AS net_flow_payroll_m,
+                COALESCE(snap.pay_hc_start, 0)::BIGINT AS _pay_hc_start,
+                COALESCE(snap.pay_hc_end, 0)::BIGINT AS _pay_hc_end,
                 CASE WHEN COALESCE(snap.pay_hc_start, 0) > 0 AND COALESCE(snap.pay_hc_end, 0) > 0
                      THEN ROUND((snap.payroll_end - snap.payroll_start) / 1e6, 1)
                      ELSE NULL END AS active_payroll_delta_m
@@ -738,6 +757,74 @@ class PeopleAnalyticsEngine:
             totals = dict(zip(t_cols, t_row)) if t_row else {}
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+
+        # Per-measure paid-record and event-count n < 5 primary + secondary suppression (rows + totals)
+        def _is_small(val: Any) -> bool:
+            return isinstance(val, (int, float)) and 0 < val < 5
+
+        def _suppress_group(count_key: str, fields: tuple[str, ...]) -> int:
+            added = 0
+            primary = [i for i, r in enumerate(rows) if _is_small(r.get(count_key))]
+            targets = list(primary)
+            if len(primary) == 1:
+                cands = [i for i, r in enumerate(rows) if i not in primary and isinstance(r.get(count_key), (int, float)) and r[count_key] >= 5]
+                if cands:
+                    targets.append(min(cands, key=lambda idx: rows[idx][count_key]))
+            for idx in targets:
+                changed = False
+                for col in fields:
+                    if rows[idx].get(col) is not None:
+                        rows[idx][col] = None
+                        changed = True
+                if changed:
+                    added += 1
+            if totals and _is_small(totals.get(count_key)):
+                for col in fields:
+                    if col in totals:
+                        totals[col] = None
+            return added
+
+        # Suppress each pay & event family by its own underlying count (including derived ratios & net flow)
+        suppressed += _suppress_group(
+            "drp_exits",
+            ("drp_exits", "drp_pay_reported", "drp_pay_coverage_pct", "drp_reported_payroll_m", "drp_median_pay", "drp_mean_pay"),
+        )
+        suppressed += _suppress_group(
+            "drp_pay_reported",
+            ("drp_pay_reported", "drp_pay_coverage_pct", "drp_reported_payroll_m", "drp_median_pay", "drp_mean_pay"),
+        )
+        suppressed += _suppress_group(
+            "total_seps",
+            ("total_seps", "sep_reported_payroll_m", "sep_median_pay", "net_flow_payroll_m"),
+        )
+        suppressed += _suppress_group(
+            "_sep_pay_reported",
+            ("sep_reported_payroll_m", "sep_median_pay", "net_flow_payroll_m"),
+        )
+        suppressed += _suppress_group(
+            "total_hires",
+            ("total_hires", "hire_reported_payroll_m", "hire_median_pay", "net_flow_payroll_m"),
+        )
+        suppressed += _suppress_group(
+            "_hire_pay_reported",
+            ("hire_reported_payroll_m", "hire_median_pay", "net_flow_payroll_m"),
+        )
+        suppressed += _suppress_group(
+            "_pay_hc_start",
+            ("active_payroll_start_m", "active_payroll_delta_m"),
+        )
+        suppressed += _suppress_group(
+            "_pay_hc_end",
+            ("active_payroll_end_m", "active_payroll_delta_m", "active_pay_coverage_pct"),
+        )
+
+        # Strip internal helper counts before returning rows/totals to chat, charts, or CSV
+        for r in rows:
+            for hidden_k in ("_sep_pay_reported", "_hire_pay_reported", "_pay_hc_start", "_pay_hc_end"):
+                r.pop(hidden_k, None)
+        for hidden_k in ("_sep_pay_reported", "_hire_pay_reported", "_pay_hc_start", "_pay_hc_end"):
+            totals.pop(hidden_k, None)
+
         self._audit(
             role,
             "query_payroll_impact",

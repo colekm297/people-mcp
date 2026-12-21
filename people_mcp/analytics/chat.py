@@ -1629,6 +1629,55 @@ class ConversationalAnalyst:
                     ],
                 }
 
+        # 0b. Quick Single-Number Enterprise Headcount Lookup (concise prose-only, NO automatic chart)
+        is_enterprise_lookup = (
+            (low.startswith("how many ") or low.startswith("what is the total headcount") or low.startswith("what's the total headcount"))
+            and not any(k in low for k in (
+                "shift", "change", "compare", "breakdown", "break down", "by ", "across", "chart", "table",
+                "trend", "plot", "drp", "deferred", "quit", "attrition", "separation", "hire", "hiring",
+                "pay", "salary", "payroll", "cost", "money", "save", "largest", "top ",
+            ))
+            and not subs and not depts and not funcs and role.scope_level == "enterprise"
+        )
+        if is_enterprise_lookup:
+            base_p, _, end_p, w_label = resolve_window(window)
+            start_lbl = _period_month_name(base_p)
+            end_lbl = _period_month_name(end_p)
+            res = self.engine.query_workforce_summary(role, group_by="department", window=window, include_pay=False, limit=15)
+            tot_hc = int((res.get("totals") or {}).get("total_headcount") or sum(r.get("headcount") or 0 for r in res["rows"]))
+            draft = f"The seven departments cover **{_fmt_int(tot_hc)} active employees** as of {end_lbl}."
+            return {
+                "answer_markdown": draft,
+                "access_denied": False,
+                "visuals": [],
+                "visual_context": {
+                    "tool": "query_workforce_summary",
+                    "args": {"group_by": "department", "window": window, "limit": 15},
+                    "row_count": len(res["rows"]),
+                },
+                "provenance": {
+                    "engine_layer": res["layer"],
+                    "tools_called": ["query_workforce_summary"],
+                    "datasets": res["datasets"],
+                    "role_scope": role.scope_summary,
+                    "window_label": res["window_label"],
+                    "formulas_and_terms": get_formulas_for_turn(
+                        ["query_workforce_summary"], draft, res["cells_suppressed"],
+                        base_label=start_lbl, end_label=end_lbl, window_label=w_label,
+                    ),
+                    "pay_redacted": False,
+                    "cells_suppressed": res["cells_suppressed"],
+                    "fallback_note": None,
+                    "caveats": res["caveats"],
+                    "sql_preview": "Enterprise active headcount lookup on cube_monthly_org",
+                    "llm_mode": "local",
+                },
+                "followups": [
+                    "How did headcount change across departments?",
+                    "Which 10 federal bureaus have the largest active workforce?",
+                ],
+            }
+
         # 1. Semantic catalog / conceptual term definitions (prose-only, never unsolicited charts)
         is_term_def = bool(
             re.search(r"\b(what does .+ mean|what is drp|what is fevs|what is backfill|what is span of control|what does .+ stand for|define |meaning of )\b", low)

@@ -542,34 +542,6 @@ strong, b { font-weight: 600; }
   white-space: nowrap;
 }
 
-@media (min-width: 1021px) {
-  html:has(body.is-compact):not(:has(#view-dashboard:not([hidden]))) {
-    scroll-snap-type: y proximity;
-    scroll-padding-top: 132px;
-  }
-
-  .chat-context {
-    position: sticky;
-    top: 76px;
-    z-index: 20;
-  }
-
-  .messages {
-    gap: 28px;
-  }
-
-  .brief-turn {
-    min-height: calc(100dvh - 210px);
-    align-content: start;
-    scroll-snap-align: start;
-    scroll-margin-top: 132px;
-  }
-
-  .brief-turn + .brief-turn {
-    padding-top: 24px;
-  }
-}
-
 .ctx-new-btn {
   display: inline-flex;
   align-items: center;
@@ -1837,6 +1809,37 @@ strong, b { font-weight: 600; }
 .dash-grid .visual-titles { flex: 1 1 250px; }
 .dash-grid .visual-actions { flex: 0 1 auto; flex-wrap: wrap; }
 .visual-title { overflow-wrap: anywhere; }
+
+@media (min-width: 1021px) {
+  html:has(body.is-compact):not(:has(#view-dashboard:not([hidden]))) {
+    scroll-snap-type: y proximity;
+    /* Offset each turn once. Root top padding also scrolls the sticky pager on focus. */
+    scroll-padding-bottom: var(--tray-h);
+  }
+
+  .chat-context {
+    position: sticky;
+    top: 76px;
+    z-index: 20;
+  }
+
+  .messages {
+    gap: 16px;
+    padding-top: 0;
+  }
+
+  .brief-turn {
+    padding-top: 24px;
+    min-height: calc(100dvh - var(--tray-h) - 141px);
+    align-content: start;
+    scroll-snap-align: start;
+    scroll-margin-top: 141px;
+  }
+
+  .brief-turn + .brief-turn {
+    padding-top: 24px;
+  }
+}
 
 /* Fit the masthead with the badge present and retain 44px icon buttons. */
 @media (max-width: 450px) {

@@ -1156,11 +1156,13 @@ function syncTurnPager() {
     activeTurnIdx = 0;
     return;
   }
-  const anchor = window.matchMedia("(min-width: 1021px)").matches ? 168 : 112;
+  const anchor = Math.max(els.bar.getBoundingClientRect().bottom, els.chatContext.getBoundingClientRect().bottom) + 24;
   let best = 0;
   let bestDist = Infinity;
   turns.forEach((t, idx) => {
-    const d = Math.abs(t.getBoundingClientRect().top - anchor);
+    const rect = t.getBoundingClientRect();
+    // The top of a long answer can be far offscreen while the reader is still on it.
+    const d = Math.max(rect.top - anchor, anchor - rect.bottom, 0);
     if (d < bestDist) {
       bestDist = d;
       best = idx;
@@ -1830,6 +1832,8 @@ function applyRoleChange(newRoleId) {
 }
 
 async function boot() {
+  // Session links restore the last question. Keep the browser from undoing that scroll.
+  history.scrollRestoration = "manual";
   if (els.capitolArt) els.capitolArt.innerHTML = capitolEngraving();
   fitPlaceholder();
   if (Speech) els.micBtn.hidden = false;
@@ -1949,6 +1953,12 @@ async function boot() {
   els.drawerScrim.addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => {
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && state.tab === "chat") {
+      if (e.target.closest?.("select, input, textarea, [contenteditable=true]")) return;
+      if (els.library.classList.contains("is-open") || els.drawer.classList.contains("is-open") ||
+          els.panelScrim.classList.contains("is-open")) {
+        e.preventDefault();
+        return;
+      }
       const turns = conversationTurns();
       if (turns.length >= 2) {
         e.preventDefault();
@@ -1984,6 +1994,7 @@ async function boot() {
     placeSeg();
     paintPanels();
     syncTrayHeight();
+    syncTurnPager();
   });
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(syncTrayHeight).observe(els.tray);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(placeSeg);
