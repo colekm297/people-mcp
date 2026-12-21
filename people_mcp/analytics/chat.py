@@ -351,9 +351,13 @@ Exact governed schema:
 
 
 def _split_answer(text):
-    prose, marker, suffix = text.partition("FOLLOWUPS:")
+    m = re.search(r"(?i)\n*FOLLOW-?U?P?S?\s*:", text)
+    if m:
+        prose, suffix = text[:m.start()], text[m.end():]
+    else:
+        prose, suffix = text, ""
     followups = []
-    if marker:
+    if m:
         try:
             items = json.loads(suffix.strip().strip(chr(96)))
             if isinstance(items, list):
