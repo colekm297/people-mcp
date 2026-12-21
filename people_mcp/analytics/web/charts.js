@@ -1047,6 +1047,9 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     });
     dotsBySeries.push({ dots, showAll });
 
+    // A peak label in a dense comparison can cover another series' point.
+    // Keep the lines readable and show exact values in the shared tooltip.
+    if (series.length > 2) return;
     // peak label
     let peak = 0;
     s.points.forEach((p, i) => {
@@ -1066,8 +1069,11 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     const ly = above ? py - 9 : py + 19;
     const lx = Math.min(Math.max(px, leftPad + tw / 2), W - 4 - tw / 2);
     const box = { x: lx - tw / 2, y: ly - 12, w: tw, h: 14 };
+    const coversPoint = series.some((other, j) => j !== si && other.points.some((p, i) =>
+      Math.abs(xOf(i) - lx) <= tw / 2 + 6 && yOf(p.y) >= box.y - 6 && yOf(p.y) <= box.y + box.h + 6
+    ));
     const clash = placedLabels.some((b) => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y);
-    if (!clash) {
+    if (!coversPoint && !clash) {
       placedLabels.push(box);
       svg.appendChild(el("text", halo({ class: "mk-fade", style: "--d:260ms", x: lx, y: ly, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 12, "font-weight": 600, "pointer-events": "none" }), text));
     }

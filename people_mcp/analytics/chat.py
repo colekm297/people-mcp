@@ -2066,10 +2066,12 @@ class ConversationalAnalyst:
 
         # 4. Non-Linear Threshold / Inflection Curve
         if any(k in low for k in ("threshold", "inflection", "tipping point", "quartile", "bucket", "spike")):
-            pred = "span_of_control" if "span" in low else (
-                "avg_ai_exposure" if "ai" in low else (
+            pred = "workload_reasonable" if "workload" in low else (
+                "span_of_control" if "span" in low else (
                     "eei_supervisors" if "supervisor" in low else (
-                        "eei_leaders_lead" if "leader" in low else "workload_reasonable"
+                        "eei_leaders_lead" if "leader" in low else (
+                            "avg_ai_exposure" if re.search(r"\b(?:ai|artificial intelligence)\b", low) else "workload_reasonable"
+                        )
                     )
                 )
             )
@@ -2114,10 +2116,12 @@ class ConversationalAnalyst:
         ) and any(k in low for k in ("attrition", "quit", "drp", "deferred", "shrink", "headcount change")):
             x_m = "workload_reasonable" if "workload" in low else (
                 "eei_supervisors" if "supervisor" in low else (
-                    "ai_exposure_pct" if "ai" in low else (
+                    "eei_leaders_lead" if ("leader" in low or "trust" in low) else (
                         "span_of_control" if "span" in low else (
                             "intent_to_leave_pct" if "intent" in low else (
-                                "eei_overall" if "engagement" in low else "eei_leaders_lead"
+                                "eei_overall" if "engagement" in low else (
+                                    "ai_exposure_pct" if re.search(r"\b(?:ai|artificial intelligence)\b", low) else "eei_leaders_lead"
+                                )
                             )
                         )
                     )
@@ -2155,7 +2159,7 @@ class ConversationalAnalyst:
             }
 
         # 6. Hierarchical Driver Attribution (with Bootstrap 95% CIs + 5-fold CV R²)
-        if any(k in low for k in ("driver", "predict", "why are people leaving", "what drives", "explain attrition", "explain drp", "link climate", "correlat")):
+        if any(k in low for k in ("driver", "predict", "why are people leaving", "what drives", "what drove", "explain attrition", "explain drp", "explain why", "factors best explain", "link climate", "correlat")):
             outcome = "drp_takeup_rate" if any(k in low for k in ("drp", "deferred resignation")) else (
                 "net_headcount_change_pct" if "headcount change" in low or "shrink" in low else (
                     "total_separation_rate" if "total separation" in low else "core_voluntary_attrition_rate"
@@ -2174,35 +2178,30 @@ class ConversationalAnalyst:
             )
             qspec = {"tool": "driver_attribution", "visual_kind": "chart", "args": {"outcome": outcome, "quarter": quarter, "department_code": d_code, "sub_agency_code": s_code, "major_function": m_fn}}
             chart = self._build_driver_chart(res, qspec)
-            top = res["drivers"][:4]
+            top = res["drivers"][:2]
             bullets = []
             for d in top:
-                verb = "increases" if d["standardized_beta"] > 0 else "reduces"
+                verb = "higher" if d["standardized_beta"] > 0 else "lower"
                 sign = "+" if d["outcome_pp_per_sd"] > 0 else ""
                 ci_txt = ""
                 if d.get("ci_low") is not None and d.get("ci_high") is not None:
-                    sig_tag = ", excludes 0" if d.get("ci_excludes_zero") else ", crosses 0"
-                    ci_txt = f", 95% CI [{d['ci_low']:+.2f}, {d['ci_high']:+.2f}]{sig_tag}"
+                    ci_txt = f" (95% CI {d['ci_low']:+.2f} to {d['ci_high']:+.2f})"
                 bullets.append(
-                    f"- **{d['factor_label']}** ({d['category']}): {verb} {res['outcome_label'].lower()} "
-                    f"by **{sign}{d['outcome_pp_per_sd']:.2f} pp per SD** (r = {d['correlation_r']:+.2f}{ci_txt})."
+                    f"- **{d['factor_label']}** ({d['category']}): associated with {verb} {res['outcome_label'].lower()} "
+                    f"by **{sign}{d['outcome_pp_per_sd']:.2f} pp per SD**{ci_txt}."
                 )
-            fit_note = f"\n\n*Out-of-sample validation ({res.get('fit_quality', 'Checked')}):* {res['fit_quality_note']}" if res.get("fit_quality_note") else ""
-            fb_line = f"\n\n*Hierarchical model note:* {res['fallback_reason']}" if res["fallback_used"] else ""
-            pb_lines = []
-            if res.get("top_playbooks"):
-                pb_lines.append("\n\n**Highest-leverage actions:**")
-                for pb in res["top_playbooks"][:2]:
-                    pb_lines.append(f"- *{pb['factor']}:* {pb['actions'][0]}")
+            cv_val = res.get("cv_r_squared")
+            cv_note = (
+                f"5-fold CV R² is **{cv_val:.2f}** ({res.get('fit_quality', 'Checked')}): treat as observational patterns in this window, not a forecast."
+                if cv_val is not None and cv_val <= 0
+                else (f"5-fold CV R² is **{cv_val:.2f}** ({res.get('fit_quality', 'Checked')}), showing modest out-of-sample signal." if cv_val is not None else "")
+            )
+            fb_line = f" {res['fallback_reason']}" if res["fallback_used"] else ""
             draft = (
-                f"Across **{res['sample_units']} matched units** covering **{res['total_employees_modeled']:,} employees**, "
-                f"2022–2024 survey climate and workforce structure explain **{res['r_squared']*100:.1f}%** of in-sample variance "
-                f"(5-fold CV R² = **{res.get('cv_r_squared', 0):.2f}**, {res.get('fit_quality', '')}) "
-                f"in {res['outcome_label']} ({res['window_label']}, weighted average {res['outcome_mean_pct']:.1f}%):\n\n"
+                f"Across **{res['sample_units']} matched bureaus** ({res['total_employees_modeled']:,} employees), "
+                f"2022–2024 climate and workforce factors explain **{res['r_squared']*100:.1f}%** of in-sample variance in {res['outcome_label']}:\n\n"
                 + "\n".join(bullets)
-                + fit_note
-                + fb_line
-                + "\n".join(pb_lines)
+                + f"\n\n{cv_note}{fb_line}".rstrip()
             )
             return {
                 "answer_markdown": draft,
@@ -2223,8 +2222,12 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
-        # 7. Task-Level AI Penetration + Automation vs. Augmentation
-        if any(k in low for k in ("task", "automat", "augment")) and any(k in low for k in ("ai", "claude", "o*net", "onet", "job", "function", "work")):
+        # 7. Task-Level AI Penetration + Automation vs. Augmentation (specific tasks, not function-level rollups)
+        asks_task_list = (
+            any(k in low for k in ("tasks", "task statement", "specific task"))
+            or (any(k in low for k in ("automated", "augmented")) and "major function" not in low and "12 major" not in low)
+        )
+        if asks_task_list and any(k in low for k in ("ai", "claude", "o*net", "onet", "job", "function", "work")):
             res = self.engine.query_ai_tasks(role, major_functions=funcs, department_codes=depts, sub_agency_codes=subs, limit=18)
             qspec_t = {"tool": "ai_tasks", "visual_kind": "table", "args": {"major_functions": funcs, "department_codes": depts, "sub_agency_codes": subs, "limit": 18}}
             tbl = self._build_ai_tasks_table(res, qspec_t)
@@ -2270,9 +2273,7 @@ class ConversationalAnalyst:
             res = self.engine.query_skills_ai(role, group_by=gb, department_codes=depts, sub_agency_codes=subs, major_functions=funcs, limit=15)
             qspec_c = {"tool": "skills_ai", "visual_kind": "chart", "args": {"group_by": gb, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "limit": 12}}
             qspec_t = {"tool": "skills_ai", "visual_kind": "table", "args": {"group_by": gb, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "limit": 15}}
-            visuals = [self._build_ai_chart(res, qspec_c)]
-            if want_sub or "table" in low or "pay" in low or "compare" in low:
-                visuals.append(self._build_ai_table(res, qspec_t))
+            visuals = [self._build_ai_table(res, qspec_t)] if "table" in low else [self._build_ai_chart(res, qspec_c)]
             top = [r for r in res["rows"] if r.get("ai_exposure_pct") is not None]
             if top:
                 hi, lo = top[0], top[-1]
@@ -2466,9 +2467,7 @@ class ConversationalAnalyst:
             res = self.engine.query_pay_analysis(role, cut_by=cut_by, department_codes=depts, sub_agency_codes=subs, limit=15)
             qspec_c = {"tool": "pay_analysis", "visual_kind": "chart", "args": {"cut_by": cut_by, "department_codes": depts, "sub_agency_codes": subs, "limit": 12}}
             qspec_t = {"tool": "pay_analysis", "visual_kind": "table", "args": {"cut_by": cut_by, "department_codes": depts, "sub_agency_codes": subs, "limit": 15}}
-            visuals = [self._build_pay_chart(res, qspec_c)]
-            if "table" in low or "compression" in low or "percentile" in low or "compare" in low:
-                visuals.append(self._build_pay_table(res, qspec_t))
+            visuals = [self._build_pay_table(res, qspec_t)] if "table" in low else [self._build_pay_chart(res, qspec_c)]
             valid = [r for r in res["rows"] if r.get("pay_median")]
             if valid:
                 top_r, bot_r = valid[0], valid[-1]
@@ -2509,7 +2508,7 @@ class ConversationalAnalyst:
             res = self.engine.query_fevs_climate(role, level=level, cut_dimension=cut_dim, department_codes=depts, sub_agency_codes=subs, limit=15)
             qspec_c = {"tool": "fevs_climate", "visual_kind": "chart", "args": {"level": level, "cut_dimension": cut_dim, "department_codes": depts, "sub_agency_codes": subs, "limit": 12}}
             qspec_t = {"tool": "fevs_climate", "visual_kind": "table", "args": {"level": level, "cut_dimension": cut_dim, "department_codes": depts, "sub_agency_codes": subs, "limit": 15}}
-            visuals = [self._build_fevs_chart(res, qspec_c), self._build_fevs_table(res, qspec_t)]
+            visuals = [self._build_fevs_table(res, qspec_t)] if "table" in low else [self._build_fevs_chart(res, qspec_c)]
             rows = res["rows"]
             if rows:
                 hi, lo = rows[0], rows[-1]
@@ -2541,9 +2540,13 @@ class ConversationalAnalyst:
             }
 
         # 12. Restructuring Impact & Talent Drain
-        if any(k in low for k in ("restructur", "talent drain", "hardest hit", "shrink", "contraction", "hollow")):
-            res = self.engine.query_restructuring_impact(role, department_codes=depts, sub_agency_codes=subs, limit=15)
-            qspec_t = {"tool": "restructuring_impact", "visual_kind": "table", "args": {"department_codes": depts, "sub_agency_codes": subs, "limit": 15}}
+        if (
+            any(k in low for k in ("restructur", "talent drain", "hardest hit", "hollow", "disproportionate"))
+            or (any(k in low for k in ("shrink", "contraction")) and "backfill" not in low)
+        ):
+            r_sort = "stem_drain_ratio" if "stem" in low else ("senior_drain_ratio" if "senior" in low else "restructuring_impact_score")
+            res = self.engine.query_restructuring_impact(role, department_codes=depts, sub_agency_codes=subs, sort_by=r_sort, limit=15)
+            qspec_t = {"tool": "restructuring_impact", "visual_kind": "table", "args": {"department_codes": depts, "sub_agency_codes": subs, "sort_by": r_sort, "limit": 15}}
             tbl = self._build_restructuring_table(res, qspec_t)
             rows = res["rows"]
             if rows:
@@ -2583,7 +2586,8 @@ class ConversationalAnalyst:
             trend_depts = list(DEPARTMENTS_META) if multi_dept_ask else depts
             res = self.engine.query_monthly_trend(role, window=window, department_codes=trend_depts, sub_agency_codes=subs, major_functions=funcs)
             rows = res["rows"]
-            asks_hc = "headcount" in low and not any(k in low for k in ("attrition", "quit", "drp", "deferred", "separation"))
+            asks_hc = "headcount" in low and not any(k in low for k in ("attrition", "quit", "drp", "deferred", "separation", "hiring", "hire"))
+            asks_hires_vs_seps = any(k in low for k in ("hiring", "hire", "hires")) and any(k in low for k in ("separation", "exit", "attrition"))
             if multi_dept_ask or (trend_depts and len(trend_depts) >= 2):
                 y_col = "headcount" if asks_hc else "monthly_sep_rate_pct"
                 y_unit = "count" if asks_hc else "pct"
@@ -2618,7 +2622,23 @@ class ConversationalAnalyst:
                 else:
                     draft = "Insufficient monthly points inside your active scope."
             else:
-                if asks_hc:
+                if asks_hires_vs_seps:
+                    qspec_c = {
+                        "tool": "monthly_trend",
+                        "visual_kind": "chart",
+                        "args": {"window": window, "department_codes": trend_depts, "sub_agency_codes": subs, "major_functions": funcs},
+                        "render_config": {"chart_type": "line", "title": "Monthly Hiring vs. Total Separations", "x_key": "month_label", "y_keys": ["hires", "separations"], "unit": "count"},
+                    }
+                    chart = self._render(qspec_c, res)
+                    sm = res.get("summary") or {}
+                    draft = (
+                        f"Over **{res.get('window_label', window)}**, new hires totaled **{_fmt_int(sm.get('total_hires', 0))}** "
+                        f"against **{_fmt_int(sm.get('total_separations', 0))}** total separations. "
+                        f"Hiring exceeded separations in **{sm.get('months_hires_exceed_seps', 0)} of {sm.get('total_months', len(rows))} months**, "
+                        f"with the lowest hiring month in **{sm.get('min_hires_month', '')}** ({_fmt_int(sm.get('min_hires', 0))} hires) "
+                        f"and peak separations in **{sm.get('max_seps_month', '')}** ({_fmt_int(sm.get('max_seps', 0))} exits)."
+                    )
+                elif asks_hc:
                     qspec_c = {
                         "tool": "monthly_trend",
                         "visual_kind": "chart",
@@ -2626,21 +2646,30 @@ class ConversationalAnalyst:
                         "render_config": {"chart_type": "line", "title": "Monthly Active Headcount", "x_key": "month_label", "y_keys": ["headcount"], "unit": "count"},
                     }
                     chart = self._render(qspec_c, res)
+                    if len(rows) >= 2:
+                        first, last = rows[0], rows[-1]
+                        chg = round(100.0 * (last["headcount"] - first["headcount"]) / max(first["headcount"], 1), 1)
+                        draft = (
+                            f"Active headcount moved from **{_fmt_int(first['headcount'])}** in {first['month_label']} "
+                            f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**)."
+                        )
+                    else:
+                        draft = "Insufficient monthly points inside your active scope."
                 else:
                     qspec_c = {"tool": "monthly_trend", "visual_kind": "chart", "args": {"window": window, "department_codes": trend_depts, "sub_agency_codes": subs, "major_functions": funcs}}
                     chart = self._build_trend_chart(res, qspec_c)
-                if len(rows) >= 2:
-                    first, last = rows[0], rows[-1]
-                    peak_drp = max(rows[1:], key=lambda r: r.get("drp_exits") or 0)
-                    chg = round(100.0 * (last["headcount"] - first["headcount"]) / max(first["headcount"], 1), 1)
-                    draft = (
-                        f"Active headcount moved from **{_fmt_int(first['headcount'])}** in {first['month_label']} "
-                        f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**). "
-                        f"Deferred Resignations peaked in **{peak_drp['month_label']}** with **{_fmt_int(peak_drp['drp_exits'])} exits** "
-                        f"({peak_drp['drp_rate_pct']:.1f}% of active workforce that month), while regular voluntary quits held steadier month to month."
-                    )
-                else:
-                    draft = "Insufficient monthly points inside your active scope."
+                    if len(rows) >= 2:
+                        first, last = rows[0], rows[-1]
+                        peak_drp = max(rows[1:], key=lambda r: r.get("drp_exits") or 0)
+                        chg = round(100.0 * (last["headcount"] - first["headcount"]) / max(first["headcount"], 1), 1)
+                        draft = (
+                            f"Active headcount moved from **{_fmt_int(first['headcount'])}** in {first['month_label']} "
+                            f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**). "
+                            f"Deferred Resignations peaked in **{peak_drp['month_label']}** with **{_fmt_int(peak_drp['drp_exits'])} exits** "
+                            f"({peak_drp['drp_rate_pct']:.1f}% of active workforce that month), while regular voluntary quits held steadier month to month."
+                        )
+                    else:
+                        draft = "Insufficient monthly points inside your active scope."
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
@@ -2783,16 +2812,23 @@ class ConversationalAnalyst:
                 ],
             }
 
-        if asks_exits_channel:
+        positive_only = False
+        sort_order = None
+        if asks_exits_channel and not any(k in low for k in ("backfill", "hiring", "hire")):
             chart_mode = "stacked_seps"
             sort_by = "total_sep_rate_pct"
+        elif "positive" in low and any(k in low for k in ("growth", "net headcount", "grew")):
+            chart_mode = "headcount_change"
+            sort_by = "net_change_pct"
+            sort_order = "desc"
+            positive_only = True
         elif any(k in low for k in ("span of control", "span", "manager", "leadership layer", "supervisor ratio")):
             chart_mode = "span_of_control"
             sort_by = "span_of_control"
         elif any(k in low for k in ("hiring", "hire", "backfill", "replacement", "pathway", "intern", "growth")):
             chart_mode = "hiring_vs_seps"
             sort_by = "hiring_rate_pct"
-        elif any(k in low for k in ("retirement risk", "retirement-eligible", "retirement eligible", "retiring soon")):
+        elif any(k in low for k in ("retirement risk", "retirement-risk", "retirement-eligible", "retirement eligible", "retiring soon")):
             chart_mode = "retirement_risk"
             sort_by = "retirement_risk_pct"
         elif any(k in low for k in ("headcount", "size", "overview", "summary", "how many", "employees", "workforce", "staff")) and not any(
@@ -2805,17 +2841,18 @@ class ConversationalAnalyst:
 
         res = self.engine.query_workforce_summary(
             role, group_by=gb, window=window, department_codes=depts, sub_agency_codes=subs,
-            major_functions=funcs, include_pay=True, sort_by=sort_by, limit=15,
+            major_functions=funcs, include_pay=True, sort_by=sort_by, sort_order=sort_order,
+            positive_only=positive_only, limit=15,
         )
         qspec_c = {
             "tool": "workforce_summary",
             "visual_kind": "chart",
-            "args": {"group_by": gb, "window": window, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "sort_by": sort_by, "limit": 12, "chart_mode": chart_mode},
+            "args": {"group_by": gb, "window": window, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "sort_by": sort_by, "sort_order": sort_order, "positive_only": positive_only, "limit": 12, "chart_mode": chart_mode},
         }
         qspec_t = {
             "tool": "workforce_summary",
             "visual_kind": "table",
-            "args": {"group_by": gb, "window": window, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "sort_by": sort_by, "limit": 15},
+            "args": {"group_by": gb, "window": window, "department_codes": depts, "sub_agency_codes": subs, "major_functions": funcs, "sort_by": sort_by, "sort_order": sort_order, "positive_only": positive_only, "limit": 15},
         }
         explicit_table = bool(re.search(r"\b(table|tabular)\b", low))
         explicit_chart = bool(re.search(r"\b(chart|plot|graph|visual|visualize|scatter|bar|line)\b", low))
@@ -2830,7 +2867,7 @@ class ConversationalAnalyst:
                 if len(res["rows"]) >= 2:
                     visuals = [self._build_summary_chart(res, chart_mode, qspec_c)]
             else:
-                visuals = [self._build_summary_chart(res, chart_mode, qspec_c), self._build_summary_table(res, qspec_t)]
+                visuals = [self._build_summary_chart(res, chart_mode, qspec_c)]
         rows = res["rows"]
         base_p, _, end_p, w_label = resolve_window(window)
         start_lbl = _period_month_name(base_p)

@@ -1562,6 +1562,37 @@ def test_qa_swarm_root_cause_regressions(tmp_path):
     assert "Top 12 of 25" in capped["subtitle"]
 
 
+def test_local_prompt_library_single_visual_and_routing(tmp_path):
+    """Every prompt-library prompt in local fallback emits <=1 visual, routes accurately, and keeps drivers concise."""
+    from people_mcp.analytics.chat import ConversationalAnalyst
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.governance import get_role
+    from people_mcp.analytics.semantic import PROMPT_LIBRARY
+    from people_mcp.analytics.storage import AnalyticsStore
+
+    engine = PeopleAnalyticsEngine()
+    store = AnalyticsStore(db_path=tmp_path / "local34.sqlite")
+    analyst = ConversationalAnalyst(engine, store)
+    ent = get_role("enterprise_analyst")
+    prompts = [p for g in PROMPT_LIBRARY for p in g["prompts"]]
+
+    results = []
+    for idx, p in enumerate(prompts):
+        r = analyst._local_answer(p["prompt"], [], ent)
+        assert len(r["visuals"]) <= 1, f"Prompt {idx} ({p['title']}) emitted {len(r['visuals'])} visuals"
+        results.append(r)
+
+    assert "Monthly Hiring vs. Total Separations" in results[10]["visuals"][0]["title"]
+    assert results[11]["visuals"][0]["chart_type"] == "diverging"
+    assert all(pt["y"] > 0 for pt in results[11]["visuals"][0]["series"][0]["points"])
+    assert "Leadership Trust" in results[27]["visuals"][0]["title"]
+    assert "Workload" in results[29]["visuals"][0]["title"]
+    assert len(results[28]["answer_markdown"].split()) <= 115
+    assert "Restructuring" in results[31]["visuals"][0]["title"]
+    assert "Deferred Resignation" in results[32]["visuals"][0]["title"]
+
+
+
 
 
 

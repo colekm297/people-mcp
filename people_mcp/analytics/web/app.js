@@ -1192,9 +1192,13 @@ function clearFollowups() {
   els.messages.querySelectorAll(".followups").forEach((n) => n.remove());
 }
 
+// A role change, new chat or newer session selection supersedes pending responses.
+let conversationToken = 0;
+
 async function sendMessage(text) {
   const msg = text.trim();
   if (!msg || state.busy) return;
+  const token = ++conversationToken;
   const typedHere = document.activeElement === els.composerInput;
   const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
   // On a touch screen the keyboard goes away on send so the answer can be read.
@@ -1231,6 +1235,7 @@ async function sendMessage(text) {
     const data = await res.json();
     loading.stop();
     loading.remove();
+    if (token !== conversationToken) return;
 
     if (!res.ok) {
       pendingNarrative.appendChild(noticeNode(data.error || "Unable to answer that right now."));
@@ -1248,12 +1253,15 @@ async function sendMessage(text) {
   } catch (err) {
     loading.stop();
     loading.remove();
+    if (token !== conversationToken) return;
     pendingNarrative.appendChild(noticeNode(`Connection error: ${err.message}`));
   } finally {
-    state.busy = false;
-    els.sendBtn.disabled = false;
-    // Focus comes back only on a mouse-and-keyboard screen, and only if the question was typed here.
-    if (typedHere && finePointer) els.composerInput.focus({ preventScroll: true });
+    if (token === conversationToken) {
+      state.busy = false;
+      els.sendBtn.disabled = false;
+      // Focus comes back only on a mouse-and-keyboard screen, and only if the question was typed here.
+      if (typedHere && finePointer) els.composerInput.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -1339,6 +1347,7 @@ function renderSessions() {
 
 async function openSession(id) {
   if (state.busy) return;
+  const token = ++conversationToken;
   let session;
   try {
     const res = await fetch(`api/sessions/${encodeURIComponent(id)}?role_id=${encodeURIComponent(state.roleId)}`);
@@ -1350,7 +1359,7 @@ async function openSession(id) {
   } catch {
     return;
   }
-  if (!session) return;
+  if (!session || token !== conversationToken) return;
   if (overlayPanels()) closePanels();
   state.sessionId = session.id;
   switchTab("chat");
@@ -1808,12 +1817,20 @@ async function followHash() {
   }
 }
 
-function resetChat({ keepPanel = false } = {}) {
+function clearConversation() {
+  ++conversationToken;
+  state.busy = false;
+  els.sendBtn.disabled = false;
+  els.messages.querySelectorAll(".turn-loading").forEach((node) => node.stop?.());
   stopDictation();
   state.sessionId = null;
   state.history = [];
   els.messages.innerHTML = "";
   syncTurnPager();
+}
+
+function resetChat({ keepPanel = false } = {}) {
+  clearConversation();
   if (!keepPanel && overlayPanels()) closePanels();
   switchTab("chat");
   renderSessions();
@@ -1828,11 +1845,13 @@ function applyRoleChange(newRoleId) {
   if (newRoleId === state.roleId) return;
   state.roleId = newRoleId;
   // Role isolation: never carry prior role turns, session_id, or history across security scopes.
-  stopDictation();
-  state.sessionId = null;
-  state.history = [];
-  els.messages.innerHTML = "";
-  syncTurnPager();
+  clearConversation();
+  state.sessions = [];
+  renderSessions();
+  ++dashboardToken;
+  els.dashboardGrid.replaceChildren();
+  closeDrawer();
+  els.tooltip.hidden = true;
   paintRole();
   paintDepartmentSelect();
   paintFilters();
