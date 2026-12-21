@@ -1768,3 +1768,36 @@ strong, b { font-weight: 600; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Keep pinned chart titles and controls on separate lines when space runs out. */
+.dash-grid .visual-head { flex-wrap: wrap; }
+.dash-grid .visual-titles { flex: 1 1 250px; }
+.dash-grid .visual-actions { flex: 0 1 auto; flex-wrap: wrap; }
+.visual-title { overflow-wrap: anywhere; }
+
+/* Fit the masthead with the badge present and retain 44px icon buttons. */
+@media (max-width: 450px) {
+  .bar-in { gap: 4px; }
+  .seg { gap: 0; }
+  .tab-btn { padding-inline: 5px; gap: 4px; }
+  .tab-btn.is-active::after { left: 4px; right: 4px; }
+  .utilities { gap: 0; }
+  .composer-row { gap: 2px; }
+  .library-box-btn { padding-inline: 5px; }
+  .metrics-btn, .mic-btn, .ask-btn { flex-shrink: 0; }
+}
+@media (max-width: 349px) {
+  .badge { display: none; }
+  .bar { padding-inline: 8px; }
+  .library-box-btn span { display: none; }
+  .library-box-btn { width: var(--tap); justify-content: center; }
+}
+@media (min-width: 1260px) {
+  .has-left .hero-head { container-type: inline-size; }
+  .has-left .word-lockup { font-size: min(10.5cqi, 80px); }
+}
+/* Keep new visuals and focused answer tools out from under the fixed composer. */
+.is-compact .turn-footer, .is-compact .visual-card {
+  scroll-margin-top: calc(82px + env(safe-area-inset-top, 0px));
+  scroll-margin-bottom: calc(var(--tray-h) + 12px);
+}

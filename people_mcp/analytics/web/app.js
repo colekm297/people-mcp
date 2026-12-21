@@ -498,6 +498,16 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
     const sub = document.createElement("p");
     sub.className = "visual-subtitle";
     sub.textContent = visual.subtitle;
+    // Net change compares snapshots. Its baseline precedes the first month of activity.
+    const args = visual.query_spec?.args;
+    if (args?.chart_mode === "headcount_change" && !args.start_period && !args.end_period) {
+      const period = catalogWindows().find((w) => w.id === args.window);
+      if (period?.base_period && period.end_period) {
+        const month = (ym) => new Date(+ym.slice(0, 4), +ym.slice(4) - 1, 1)
+          .toLocaleDateString("en-US", { month: "short", year: "numeric" });
+        sub.textContent = `${month(period.base_period)} to ${month(period.end_period)}`;
+      }
+    }
     titles.appendChild(sub);
   }
   head.appendChild(titles);
@@ -1039,7 +1049,15 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
         if (newCard) {
           visualSlot.appendChild(newCard);
           vizBtn.remove();
-          newCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          // The chart measures itself on the next frame. Leave room for the fixed tray.
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (!newCard.isConnected) return;
+            const stacked = matchMedia("(max-width: 1020px)").matches;
+            newCard.scrollIntoView({
+              block: stacked ? "start" : "nearest",
+              behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+            });
+          }));
         }
       } catch (err) {
         vizBtn.disabled = false;
