@@ -151,6 +151,29 @@ TIME_PERIODS: tuple[TimePeriodSpec, ...] = (
         driver_key="2026Q2",
         phrases=("q2 2026", "q2 '26"),
     ),
+    TimePeriodSpec(
+        id="2026ytd",
+        base_period="202512",
+        start_period="202601",
+        end_period="202609",
+        label="2026 to date (Jan – Sep 2026)",
+        short_label="2026 YTD",
+        ui_label="2026 to date (Jan – Sep 2026)",
+        aliases=("2026ytd", "2026", "ytd", "ytd2026"),
+        driver_key=None,
+        in_topbar_picker=False,
+        in_filter_panel=False,
+        phrases=(
+            "2026 ytd",
+            "2026 to date",
+            "during 2026",
+            "in 2026",
+            "so far in 2026",
+            "throughout 2026",
+            "year to date 2026",
+            "calendar year 2026",
+        ),
+    ),
 )
 
 DEFAULT_WINDOW_ID = "13m"
@@ -163,7 +186,7 @@ for _tp in TIME_PERIODS:
 
 # Canonical tool enum values (includes 2026q3 alias for backward compatibility)
 WINDOW_TOOL_IDS: tuple[str, ...] = (
-    "1m", "3m", "6m", "12m", "13m", "2025q4", "2026q1", "2026q2", "2026q3",
+    "1m", "3m", "6m", "12m", "13m", "2025q4", "2026q1", "2026q2", "2026q3", "2026ytd",
 )
 
 

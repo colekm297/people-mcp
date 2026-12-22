@@ -257,9 +257,28 @@ def _vis_id(prefix: str = "vis") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
+_SPAN_PHRASES = (
+    "span of control",
+    "span-of-control",
+    "manager span",
+    "supervisor span",
+    "direct reports",
+    "ics per manager",
+    "ic per manager",
+    "ic-to-manager",
+    "manager ratio",
+    "supervisor ratio",
+)
+
+
+def _asks_span_of_control(text: str) -> bool:
+    low = (text or "").lower()
+    return any(p in low for p in _SPAN_PHRASES)
+
+
 _MEASURE_WORDS = re.compile(
     r"\b(?:hir\w+|exits?|separations?|quits?|retire\w*|buyouts?|drp|resign\w*|lay-?offs?|laid off|rifs?|headcount|people|employees|staff|workforce|"
-    r"pay|paid|salar\w+|earn\w*|payroll|cost\w*|turnover|attrition|backfill\w*|engagement|morale|unhappy|ai|automat\w+|managers?|span|"
+    r"pay|paid|salar\w+|earn\w*|payroll|cost\w*|turnover|attrition|backfill\w*|engagement|morale|unhappy|ai|automat\w+|managers?|span[\s-]of[\s-]control|direct reports|"
     r"grow\w*|shr[aiu]nk\w*|los(?:e|ing|t|s)|stem|tenure|age|skills?)\b", re.IGNORECASE)
 
 
@@ -360,14 +379,14 @@ def _declarations():
             params["required"] = list(required)
         tools.append(dict(name=name, description=description, parameters=params))
 
-    add("query_workforce_summary", "Window opening/closing headcount, change, hiring, separations, DRP, core voluntary quits, retirements, RIF, backfill, span and mix. Use sort_order='asc'|'desc' and positive_only=true (for growing bureaus) instead of SQL UNION. State and series need 13m.",
+    add("query_workforce_summary", "Window opening/closing headcount, change, avg annual pay, hiring, separations, DRP, core voluntary quits, retirements, RIF, backfill, span and mix. Supports per-bureau job-function breakdowns via group_by='major_function' with sub_agencies=[...] (use this instead of custom SQL for bureau or job-function headcount change and pay). Use sort_order='asc'|'desc' and positive_only=true (for growing bureaus) instead of SQL UNION. State and series need 13m. Use window='2026ytd' for calendar year 2026 (Jan–Sep 2026, 9 months).",
         dict(**filters, window=window, group_by=_enum("department", "sub_agency", "major_function", "series", "state"),
              limit=limit, sort_by=_enum("headcount", "net_change_pct", "net_change", "drp_exits", "core_vol_quits", "core_retirements", "reductions_in_force", "separations", "hires", "drp_takeup_pct", "core_vol_attrition_pct",
                                        "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio", "span_of_control", "span_shift",
                                        "avg_annual_pay", "ai_exposure_pct", "retirement_risk_pct", "early_career_share_pct", "senior_band_pct"),
              sort_order=_enum("asc", "desc"), positive_only={"type": "BOOLEAN"},
              min_headcount={"type": "INTEGER", "minimum": 5, "maximum": 50000}))
-    add("query_monthly_trend", "Monthly headcount, span, hires, quits, DRP, and monthly percentage rates (monthly_sep_rate_pct, core_vol_rate_pct, drp_rate_pct). Passing 2+ departments or sub_agencies returns separate labeled monthly rows per organization.",
+    add("query_monthly_trend", "Monthly headcount, span, hires, quits, DRP, and monthly percentage rates (monthly_sep_rate_pct, core_vol_rate_pct, drp_rate_pct). Passing 2+ departments or sub_agencies returns separate labeled monthly rows per organization. Use window='2026ytd' for calendar year 2026 (Jan–Sep 2026, 9 months) — never label a 12m (Oct 2025–Sep 2026) window as 'during 2026'.",
         dict(**filters, window=window))
     add("query_pay_analysis", "Pay authorization, reported P25, median, P75, P90 and coverage in Sep 2026.",
         dict(**org, cut_by=_enum(*PAY_CUT_COLUMNS), limit=limit))
@@ -377,9 +396,9 @@ def _declarations():
         dict(**filters, group_by=_enum("department", "major_function", "series"), limit=limit))
     add("query_ai_tasks", "Task statements, AI penetration, automation and augmentation. Series is a four-digit OPM code.",
         dict(**org, major_function=fn_enum, series=_TEXT, limit=limit))
-    add("query_fevs_climate", "2024 weighted FEVS climate and intent to leave.",
+    add("query_fevs_climate", "2024 weighted FEVS climate and intent to leave. ALWAYS use this with level='sub_agency' and sub_agencies=[...] for any named bureau's 2024 FEVS engagement or climate score.",
         dict(**org, level=_enum("department", "sub_agency"), limit=limit))
-    add("query_fevs_history", "Weighted FEVS by department in 2022, 2023 and 2024.", dict(departments=org["departments"]))
+    add("query_fevs_history", "Department-level 2022–2024 weighted FEVS trend ONLY (no bureau breakdown). NEVER use this to report a single bureau's 2024 FEVS score — call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead.", dict(departments=org["departments"]))
     add("run_driver_attribution", "Do survey scores and workforce traits line up with exits across bureaus? Returns a verdict first. Lists factors only when the model beats guessing the average on bureaus it has not seen; otherwise each score's own correlation with a 95% range, in a fixed order. Use it for any question about what predicts, explains or drives exits.",
         dict(**model, department_code=_TEXT, sub_agency_code=_TEXT, major_function=fn_enum))
     add("run_bureau_diagnostic", "One bureau's rate against the average bureau, its rank, and how its workforce and scores differ. An expected rate and factor split appear only when the model holds up on bureaus it has not seen.",
@@ -435,7 +454,9 @@ Lead with the result. Double-check every digit, rank, inequality, and sign again
 - Use query_monthly_trend's summary (monthly_average for any average, months_hires_exceeded, months_hires_exceed_seps, min_hires_month, max_drp_month) directly.
 - For any "highest", "largest", "most" or "lowest" claim read the tool's highest and lowest, which are computed over every returned row. The first row is only first in the sort you asked for. "Losing people" means headcount change unless the user asks about exits: "lost the most people" is sort_by net_change, "shrinking fastest" is net_change_pct. ranked_over says how many groups highest and lowest were chosen from.
 - If bureau_moves is present, say in a few words that most of the change at those bureaus is not recorded exits. Never say those people were lost, cut or left.
-- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly — if departments_declining_eei is empty, state plainly that ALL 7 departments improved from 2022 to 2024 (NEVER invent a declining cohort).
+- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly for 2022–2024 department trends — if departments_declining_eei is empty, state plainly that ALL 7 departments improved from 2022 to 2024 (NEVER invent a declining cohort). For a named bureau's 2024 FEVS score (such as NOAA or Census), ALWAYS call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead of quoting its parent department's score from query_fevs_history.
+- For multi-part bureau comparisons that also ask for job-function breakdowns per bureau (such as headcount change, avg annual pay, and the biggest job-function drop in each bureau), call query_workforce_summary (group_by='sub_agency' for the bureaus, and group_by='major_function' with sub_agencies=['<code1>'] for each bureau) instead of writing custom SQL, and make sure your final reply answers EVERY part of the question.
+- Calendar year 2026 only has 9 months in OPM data (January to September 2026). Use window='2026ytd' when asked about 'during 2026' or 'in 2026' — NEVER label a 12-month window (October 2025 to September 2026) as 'during 2026'. Always state the exact start and end months returned by the tool.
 - Use query_bureau_scatter's top_y_outliers directly so you never skip the highest attrition outliers.
 - involuntary_rif is mostly terminations and expired appointments. For layoffs or RIFs use query_workforce_summary's reductions_in_force and total_reductions_in_force, also in follow-ups and never SQL. Never call involuntary_rif layoffs.
 - For who is near retirement use retirement_risk_pct from query_workforce_summary, not SQL. ALWAYS call it "estimated retirement-risk share (age 55+ or 20+ years of service)" — never claim verified retirement eligibility.
@@ -1435,37 +1456,57 @@ class ConversationalAnalyst:
         config_preview = {**args, **(args.get("render_config") or {})}
         title_hint = f"{config_preview.get('title', '')} {config_preview.get('subtitle', '')}".lower()
         q_hint = (turn.question or "").lower()
+        req_x = config_preview.get("x_key")
+        req_ys = list(config_preview.get("y_keys") or ([config_preview["y_key"]] if config_preview.get("y_key") else []))
+        req_cols = [c.get("key") for c in (config_preview.get("columns") or []) if isinstance(c, dict) and c.get("key")]
+        req_fields = [k for k in [req_x, *req_ys, *req_cols] if isinstance(k, str) and k]
 
-        calls = [args for tool, args, _ in turn.sources if not name or tool == name]
-        if not any(all(args.get(k) == v for k, v in source_args.items() if k != "sql") for args in calls):
+        def _collect_candidates(filter_name: str | None, filter_args: dict[str, Any]):
+            found = []
+            for idx, (tool, original, result) in enumerate(turn.sources):
+                if filter_name and tool != filter_name:
+                    continue
+                if sql and original.get("sql", "").strip().rstrip(";") != sql.strip().rstrip(";"):
+                    continue
+                if any(original.get(k) != v for k, v in filter_args.items() if k != "sql"):
+                    continue
+                cand_rows = _result_rows(result)
+                row_fields = set(cand_rows[0].keys()) if cand_rows and isinstance(cand_rows[0], dict) else set()
+                field_matches = sum(1 for k in req_fields if k in row_fields)
+                field_misses = len(req_fields) - field_matches
+                score = field_matches * 100 - field_misses * 50
+                # When the same tool ran multiple times (e.g. query_pay_analysis by education then tenure),
+                # prefer the call whose cut/group/arg values match the visual title/subtitle over the raw question.
+                if not filter_args:
+                    for val in original.values():
+                        if isinstance(val, str) and val:
+                            toks = [t for t in val.lower().replace("_", " ").split() if len(t) > 2]
+                            if toks and any(t in title_hint for t in toks):
+                                score += 20
+                            elif toks and any(t in q_hint for t in toks):
+                                score += 2
+                found.append((field_matches, score, idx, tool, original, result))
+            return found
+
+        calls = [c_args for tool, c_args, _ in turn.sources if not name or tool == name]
+        if not any(all(c_args.get(k) == v for k, v in source_args.items() if k != "sql") for c_args in calls):
             # The server filled in the bureaus the question names, so the call no longer looks as the model sent it.
             source_args = {}
-        candidates = []
-        for idx, (tool, original, result) in enumerate(turn.sources):
-            if name and tool != name:
-                continue
-            if sql and original.get("sql", "").strip().rstrip(";") != sql.strip().rstrip(";"):
-                continue
-            if any(original.get(k) != v for k, v in source_args.items() if k != "sql"):
-                continue
-            # When the same tool ran multiple times (e.g. query_pay_analysis by education then tenure),
-            # prefer the call whose cut/group/arg values match the visual title/subtitle over the raw question.
-            score = 0
-            if not source_args:
-                for val in original.values():
-                    if isinstance(val, str) and val:
-                        toks = [t for t in val.lower().replace("_", " ").split() if len(t) > 2]
-                        if toks and any(t in title_hint for t in toks):
-                            score += 20
-                        elif toks and any(t in q_hint for t in toks):
-                            score += 2
-            candidates.append((score, idx, tool, original, result))
+
+        candidates = _collect_candidates(name, source_args)
+        # Never bind to a source with ZERO matching requested columns when another source in turn.sources matches them.
+        if req_fields and candidates and max(c[0] for c in candidates) == 0:
+            compat = [c for c in _collect_candidates(None, {}) if c[0] > 0]
+            if compat:
+                candidates = compat
+        elif req_fields and any(c[0] > 0 for c in candidates):
+            candidates = [c for c in candidates if c[0] > 0]
 
         if not candidates:
             raise ValueError("Query the data first. Use its source_tool name alone to reuse its latest arguments.")
 
-        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        _, _, tool, original, result = candidates[0]
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        _, _, _, tool, original, result = candidates[0]
 
         config = {**args, **(args.get("render_config") or {})}
         kind = args["kind"]
@@ -1677,6 +1718,11 @@ class ConversationalAnalyst:
             built["provenance"] = visual["provenance"]
             return built
         if tool == "fevs_history":
+            req_x = config.get("x_key")
+            if req_x and req_x not in fields:
+                raise ValueError(f"x_key '{req_x}' is not in fevs_history ({fields}); pass the matching source_tool.")
+            if keys and not any(k in fields for k in keys):
+                raise ValueError(f"y_keys {keys} are not in fevs_history ({fields}); pass the matching source_tool.")
             if keys and keys[0] in fields and keys[0] not in ("survey_year", "fevs_respondents"):
                 metric_key = keys[0]
             else:
@@ -1695,7 +1741,8 @@ class ConversationalAnalyst:
                     metric_key = "eei_overall"
             built = self._build_fevs_history_chart(result, spec, metric_key=metric_key)
             custom_title = (config.get("title") or "").strip()
-            if custom_title and custom_title.lower() not in ("governed sql", "fevs history"):
+            non_fevs_title = bool(re.search(r"\b(hires?|hiring|separations?|headcount|drp|buyout|layoffs?|rif|payroll)\b", custom_title.lower()))
+            if custom_title and not non_fevs_title and custom_title.lower() not in ("governed sql", "fevs history"):
                 built["title"] = custom_title
             built["provenance"] = visual["provenance"]
             return built
@@ -1980,7 +2027,7 @@ class ConversationalAnalyst:
         if short_tool == "workforce_summary":
             if any(k in q_low for k in ("drp", "deferred", "quit", "attrition", "separation")):
                 mode = "stacked_seps" if "reason" in q_low or "channel" in q_low else "drp_vs_quit"
-            elif any(k in q_low for k in ("span", "manager")):
+            elif _asks_span_of_control(q_low) or "leadership layer" in q_low:
                 mode = "span_of_control"
             elif any(k in q_low for k in ("hire", "hiring", "backfill")):
                 mode = "hiring_vs_seps"
@@ -2546,7 +2593,7 @@ class ConversationalAnalyst:
                 (("drp", "deferred resignation"), "drp"),
                 (("core voluntary", "voluntary quit", "attrition"), "core_voluntary_quits"),
                 (("backfill", "hiring"), "hiring_backfill"),
-                (("span of control", "span"), "span_of_control"),
+                (_SPAN_PHRASES, "span_of_control"),
                 (("ai exposure", "anthropic"), "ai_exposure"),
                 (("automation", "augmentation"), "ai_automation_augmentation"),
                 (("fevs", "engagement", "climate"), "fevs_climate"),
@@ -2704,7 +2751,7 @@ class ConversationalAnalyst:
         # 4. Quartile comparison
         if any(k in low for k in ("threshold", "inflection", "tipping point", "quartile", "bucket", "spike")):
             pred = "workload_reasonable" if "workload" in low else (
-                "span_of_control" if "span" in low else (
+                "span_of_control" if _asks_span_of_control(low) else (
                     "eei_supervisors" if "supervisor" in low else (
                         "eei_leaders_lead" if "leader" in low else (
                             "avg_ai_exposure" if re.search(r"\b(?:ai|artificial intelligence)\b", low) else "workload_reasonable"
@@ -2747,13 +2794,14 @@ class ConversationalAnalyst:
             }
 
         # 5. Scatter Plot across 86 matched federal bureaus
-        if any(k in low for k in ("scatter", "plot ", "versus ", "vs.") ) and any(
-            k in low for k in ("trust", "leader", "supervisor", "engagement", "workload", "ai exposure", "span", "intent to leave")
+        if any(k in low for k in ("scatter", "plot ", "versus ", "vs.") ) and (
+            any(k in low for k in ("trust", "leader", "supervisor", "engagement", "workload", "ai exposure", "intent to leave"))
+            or _asks_span_of_control(low)
         ) and any(k in low for k in ("attrition", "quit", "drp", "deferred", "shrink", "headcount change")):
             x_m = "workload_reasonable" if "workload" in low else (
                 "eei_supervisors" if "supervisor" in low else (
                     "eei_leaders_lead" if ("leader" in low or "trust" in low) else (
-                        "span_of_control" if "span" in low else (
+                        "span_of_control" if _asks_span_of_control(low) else (
                             "intent_to_leave_pct" if "intent" in low else (
                                 "eei_overall" if "engagement" in low else (
                                     "ai_exposure_pct" if re.search(r"\b(?:ai|artificial intelligence)\b", low) else "eei_leaders_lead"
@@ -3485,7 +3533,7 @@ class ConversationalAnalyst:
         # 15. Non-sensitive snapshot cuts (driven from registry.SNAPSHOT_CUT_DIMENSIONS)
         cut_keywords = {kw: d.column for d in SNAPSHOT_CUT_DIMENSIONS for kw in d.keywords}
         matched_dim = next((dim for kw, dim in cut_keywords.items() if kw in low), None)
-        if matched_dim and not any(k in low for k in ("attrition", "drp", "quit", "span", "hiring", "backfill", "separation")):
+        if matched_dim and not any(k in low for k in ("attrition", "drp", "quit", "hiring", "backfill", "separation")) and not _asks_span_of_control(low):
             res = self.engine.query_snapshot_cut(role, dimension=matched_dim, department_codes=depts, sub_agency_codes=subs)
             qspec_c = {"tool": "snapshot_cut", "visual_kind": "chart", "args": {"dimension": matched_dim, "department_codes": depts, "sub_agency_codes": subs}}
             chart = self._build_cut_chart(res, qspec_c)
@@ -3534,10 +3582,10 @@ class ConversationalAnalyst:
         ))
         asks_any_workforce = any(k in low for k in (
             "headcount", "employee", "workforce", "staff", "drp", "deferred", "quit", "attrition",
-            "separation", "hire", "hiring", "backfill", "span", "manager", "supervisor", "retire",
+            "separation", "hire", "hiring", "backfill", "manager", "supervisor", "retire",
             "bureau", "department", "function", "agency", "agencies", "growth", "shrink", "overview",
             "summary", "size", "shift", "change", "largest", "biggest", "turnover",
-        )) or asks_exits_channel or bool(depts or subs or funcs)
+        )) or _asks_span_of_control(low) or asks_exits_channel or bool(depts or subs or funcs)
 
         if not asks_any_workforce:
             return {
@@ -3577,7 +3625,7 @@ class ConversationalAnalyst:
             sort_by = "net_change_pct"
             sort_order = "desc"
             positive_only = True
-        elif any(k in low for k in ("span of control", "span", "manager", "leadership layer", "supervisor ratio")):
+        elif _asks_span_of_control(low) or any(k in low for k in ("leadership layer", "supervisor ratio")):
             chart_mode = "span_of_control"
             sort_by = "span_of_control"
         elif "backfill" in low:

@@ -1168,9 +1168,9 @@ def test_registry_drives_expanded_monthly_cuts_and_explicit_window_override(tmp_
     assert "1,226,531" in res["answer_markdown"] and "1,198,319" in res["answer_markdown"]
     assert res["visual_context"]["args"]["window"] == "2026q1"
 
-    # Catalog exposes registry dimensions & time periods with short_labels for top-bar pill
+    # Catalog exposes registry dimensions & top-bar time periods with short_labels for top-bar pill
     cat = engine.lookup_semantic("metrics")["catalog"]
-    assert len(cat["time_periods"]) == len(TIME_PERIODS)
+    assert len(cat["time_periods"]) == sum(1 for p in TIME_PERIODS if p.in_topbar_picker)
     assert all("short_label" in w for w in cat["filter_options"]["windows"])
     assert any(d["id"] == "supervisor_tier" and d["monthly_attrition_supported"] for d in cat["dimensions"])
 
@@ -2029,3 +2029,85 @@ def test_spend_ledger_charges_the_published_token_price(client, monkeypatch):
     ask(client, "Hi")
     # $0.30 per million in, $2.50 per million out including thinking.
     assert client.get("/api/budget").json()["spent_usd"] == pytest.approx(2.80)
+
+
+def test_post_deploy_3_span_phrase_attach_compat_fevs_and_2026ytd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regressions for bare 'span', _attach column compat, fevs_history title guard, and 2026 YTD labeling."""
+    from people_mcp.analytics import answer_checks
+    from people_mcp.analytics.chat import ConversationalAnalyst, _Turn, _asks_span_of_control
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.governance import get_role
+    from people_mcp.analytics.storage import AnalyticsStore
+
+    engine = PeopleAnalyticsEngine()
+    store = AnalyticsStore(db_path=tmp_path / "post_d3.sqlite")
+    analyst = ConversationalAnalyst(engine, store)
+    ent = get_role("enterprise_analyst")
+
+    # 1. Bare 'span' ("13-month span") never hijacks charts to Manager Span of Control
+    assert _asks_span_of_control("over the full 13-month span") is False
+    assert _asks_span_of_control("What is the manager span of control by department?") is True
+    q_span = "Compare NOAA and Census Bureau headcount change and average annual pay over the full 13-month span."
+    res_sum = engine.query_workforce_summary(ent, group_by="sub_agency", sub_agency_codes=["CM54", "CM63"], window="13m")
+    monkeypatch.setattr(analyst, "llm_mode", lambda: "local")
+    vis_on_demand = analyst.visualize_context(
+        ent,
+        {"tool": "query_workforce_summary", "args": {"group_by": "sub_agency", "sub_agencies": ["CM54", "CM63"], "window": "13m"}},
+        question=q_span,
+    )
+    assert "span of control" not in vis_on_demand["title"].lower()
+
+    # 2. _attach picks compatible source_tool by x_key/y_keys (never slaps Hires/Separations onto fevs_history)
+    trend_res = engine.query_monthly_trend(ent, window="2026ytd", sub_agency_codes=["CM54"])
+    fevs_hist_res = engine.query_fevs_history(ent, department_codes=["CM"])
+    turn = _Turn(ent, "How did monthly hires compare to separations at NOAA during 2026?")
+    turn.sources.append(("query_monthly_trend", {"window": "2026ytd", "sub_agencies": ["CM54"]}, trend_res))
+    turn.sources.append(("query_fevs_history", {"departments": ["CM"]}, fevs_hist_res))
+
+    # Even if source_tool is omitted OR mistakenly set to query_fevs_history, x_key/y_keys resolve to query_monthly_trend
+    for st_arg in (None, "query_fevs_history"):
+        att_args = {
+            "kind": "chart",
+            "title": "Monthly Hires and Separations at NOAA",
+            "x_key": "month_label",
+            "y_keys": ["hires", "separations"],
+            "chart_type": "line",
+        }
+        if st_arg:
+            att_args["source_tool"] = st_arg
+        vis = analyst._attach(turn, att_args)
+        assert vis["query_spec"]["tool"] == "monthly_trend"
+        assert {sr["name"] for sr in vis["series"]} == {"New Hires", "Total Separations"}
+
+    # Directly rendering fevs_history with mismatched x_key raises ValueError, and non-FEVS title is ignored
+    with pytest.raises(ValueError, match="fevs_history"):
+        analyst._render(
+            {"tool": "fevs_history", "args": {"departments": ["CM"]}, "visual_kind": "chart",
+             "render_config": {"title": "Monthly Hires and Separations at NOAA", "x_key": "month_label", "y_keys": ["hires"]}},
+            fevs_hist_res,
+        )
+    fevs_vis = analyst._render(
+        {"tool": "fevs_history", "args": {"departments": ["CM"]}, "visual_kind": "chart",
+         "render_config": {"title": "Monthly Hires and Separations at NOAA"}},
+        fevs_hist_res,
+    )
+    assert "hires" not in fevs_vis["title"].lower() and "separations" not in fevs_vis["title"].lower()
+
+    # 3. Bureau-level 2024 FEVS (NOAA 76.22) and 2026ytd calendar window (Jan-Sep 2026, 9 months)
+    noaa_fevs = engine.query_fevs_climate(ent, level="sub_agency", sub_agency_codes=["CM54"])
+    assert noaa_fevs["rows"][0]["eei_overall"] == pytest.approx(76.22, abs=0.05)
+
+    assert len(trend_res["rows"]) == 9
+    assert list(trend_res["period_months"]) == ["202512", "202601", "202609"]
+    assert chat._extract_entities("how did monthly hires compare to separations during 2026")["window"] == "2026ytd"
+
+    # 4. answer_checks catches labeling a 12m (Oct 2025–Sep 2026) window as 'during 2026'
+    trend_12m = engine.query_monthly_trend(ent, window="12m", sub_agency_codes=["CM54"])
+    probs = answer_checks.problems(
+        "Separations exceeded hires in 9 out of 12 months during 2026.",
+        [("query_monthly_trend", {"window": "12m", "sub_agencies": ["CM54"]}, trend_12m)],
+        chat._short_name,
+        chat._ENTITY_ALIASES,
+    )
+    assert any("2025" in p and "2026ytd" in p for p in probs), probs
+

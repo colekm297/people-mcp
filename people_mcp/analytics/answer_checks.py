@@ -170,6 +170,22 @@ def _wrong_wave(prose: str, sources: list[Source]) -> str | None:
     return None
 
 
+def _wrong_2026_label(prose: str, sources: list[Source]) -> str | None:
+    """Catch labeling a 2025-to-2026 window (such as 12m Oct 2025–Sep 2026) as 'during 2026'."""
+    periods = _periods(sources)
+    if not periods or not all(start < "202601" for _, start, _ in periods):
+        return None
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", prose):
+        if re.search(r"\b(?:during|throughout|in|across)\s+2026\b", sentence, re.IGNORECASE) and "2025" not in sentence:
+            if not re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|q[1-3])\w*\s+2026\b", sentence, re.IGNORECASE):
+                text = next((r["period_text"] for _, _, r in sources if r.get("period_text")), "")
+                return (
+                    f"These figures include 2025 months ({text or 'starting in 2025'}), not only calendar year 2026. "
+                    "Use window='2026ytd' for January to September 2026 (9 months), or state the exact start and end months."
+                )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Numbers against the rows they came from
 # ---------------------------------------------------------------------------
@@ -961,12 +977,14 @@ def problems(
 ) -> list[str]:
     """Corrections only the model can make, for one rewrite."""
     wave = _wrong_wave(prose, sources)
+    bad_2026 = _wrong_2026_label(prose, sources)
     verdict = _missing_verdict(prose, sources)
     found = [e.correction for e in [*_range_errors(prose, sources), *_share_errors(prose, sources, short_name, aliases),
                                     *row_errors(prose, sources, short_name, aliases, said)]]
     layoffs = _missing_layoffs(prose, sources, asked)
     claims = [f'"{sentence.strip()[:160]}": {why}' for sentence, why in _overclaims(prose, sources)]
     return [*([wave] if wave else []),
+            *([bad_2026] if bad_2026 else []),
             *([f"The question is about layoffs. Lead with total_reductions_in_force, {layoffs:,}, and say who had the most of those."] if layoffs else []),
             *([f'{"Open with" if verdict[1] else "Add"} this in plain words: "{verdict[0]}"'] if verdict else []),
             *claims[:4],
