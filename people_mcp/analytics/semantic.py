@@ -110,8 +110,9 @@ DATA_CAVEATS: dict[str, str] = {
         "mission, workforce-mix or DRP-targeting facts outside the data."
     ),
     "small_cell_suppression": (
-        "Every query enforces deterministic n < 5 primary and secondary small-cell suppression so small groups "
-        "cannot be identified or reconstructed by subtracting from totals."
+        "Every answer hides counts, rates and pay that rest on fewer than 5 people, plus a second cell when only one "
+        "is hidden, so a total in the same answer cannot be subtracted back. Hidden cells are blank or marked suppressed. "
+        "Each answer is checked on its own: comparing several differently filtered answers can still narrow down a small group."
     ),
     "drp_payroll_caveat": (
         "Payroll impact figures measure annualized base + locality pay from non-redacted OPM records only. "
@@ -132,7 +133,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "name": "Total Separation Rate",
                 "source": "OPM Separations & Employment",
                 "definition": "All employee exits over the selected time window divided by average active headcount.",
-                "denominator": "Average monthly headcount across the selected period window",
+                "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": ["drp_accounting"],
             },
             {
@@ -140,7 +141,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "name": "Core Voluntary Attrition Rate",
                 "source": "OPM Separations & Employment",
                 "definition": "Standard voluntary employee quits excluding Deferred Resignations (DRP) and retirements.",
-                "denominator": "Average monthly headcount across the selected period window",
+                "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": ["drp_accounting"],
             },
             {
@@ -148,7 +149,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "name": "Deferred Resignation (DRP) Take-Up Rate",
                 "source": "OPM Separations & Employment",
                 "definition": "Share of workforce exiting specifically through the 2025–2026 Deferred Resignation Program (split by quit vs. retirement pathways).",
-                "denominator": "Average monthly headcount across the selected period window",
+                "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": ["drp_accounting"],
             },
             {
@@ -156,7 +157,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "name": "Involuntary & RIF Separation Rate",
                 "source": "OPM Separations & Employment",
                 "definition": "Reductions in Force (layoffs) and involuntary terminations divided by average headcount.",
-                "denominator": "Average monthly headcount across the selected period window",
+                "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": [],
             },
             {
@@ -187,7 +188,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "name": "Hiring Rate & Channel Mix",
                 "source": "OPM Accessions & Employment",
                 "definition": "Total hires broken down by Competitive Service, Excepted Service, Senior Executive appointments, and Transfers-In.",
-                "denominator": "Average monthly headcount across the selected period window",
+                "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": [],
             },
             {
@@ -797,7 +798,7 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
     },
     "small_cell_suppression": {
         "term": "Small-Cell Privacy Suppression (n < 5)",
-        "meaning": "To prevent identifying individual employees, any group with 1 to 4 employees is suppressed, along with secondary complementary suppression when needed so hidden values cannot be reconstructed by subtracting from totals.",
+        "meaning": "Any count, rate or pay figure that rests on 1 to 4 people is hidden, along with a second cell when only one is hidden, so it cannot be recovered by subtracting from a total in the same answer. A hidden cell is therefore not always a small one.",
         "formula": "If 1 <= group headcount < 5 -> hide count and dependent metrics + suppress next-smallest complementary cell",
     },
 }
