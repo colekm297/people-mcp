@@ -17,6 +17,7 @@ import duckdb
 
 from ..config import PROJECT_ROOT
 from ..server import call_analytics_tool, create_analytics_server
+from . import answer_checks
 from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .registry import (
@@ -77,6 +78,8 @@ BUREAU_ALIASES: dict[str, tuple[str, str]] = {
     "space force": ("AF4G", "U.S. Space Force"),
     "corps of engineers": ("ARCE", "U.S. Army Corps of Engineers"),
 }
+
+_ENTITY_ALIASES = answer_checks.entity_aliases(BUREAU_ALIASES)
 
 FUNCTION_KEYWORDS: dict[str, str] = {
     "healthcare": "Healthcare & Clinical", "clinical": "Healthcare & Clinical", "medical": "Healthcare & Clinical",
@@ -810,6 +813,10 @@ class _Turn:
         self.visuals = []
         self.denied = None
         self.failure = None
+        self.corrected = False
+        self.redraw = False  # a chart attached with the corrected answer replaces the first one
+        self.asked = question  # as typed, without the sidebar hint the agent sees
+        self.filters = {}
 
     def finish(self, prose, followups):
         results = [res for _, _, res in self.sources]
@@ -929,9 +936,11 @@ class ConversationalAnalyst:
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096,
                                  "thinkingConfig": {"thinkingBudget": 1024}},
         }
+        recheck = False
         for step in range(8):
-            if step == 7 or turn.visuals or turn.denied:
+            if step == 7 or turn.denied or (turn.visuals and not recheck):
                 payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            recheck = False
             content = self._generate(payload, turn)
             parts = content["parts"]
             calls = [p["functionCall"] for p in parts if "functionCall" in p]
@@ -950,11 +959,24 @@ class ConversationalAnalyst:
                     contents.extend([content, {"role": "user", "parts": [{"text":
                         "Verify those figures with a tool first. If no data exist, omit the figures."}]}])
                     continue
+                said = " ".join([question, *(str(m.get("content") or "") for m in history or [] if isinstance(m, dict))])
+                problems = answer_checks.problems(prose, turn.sources, _short_name, _ENTITY_ALIASES, said, turn.asked)
+                if problems and not turn.corrected and step < 6:
+                    turn.corrected = True
+                    turn.redraw = True
+                    contents.extend([content, {"role": "user", "parts": [{"text":
+                        "Some statements do not match the tool results. Correct them, keep the rest, and send the whole "
+                        "answer again with the same FOLLOWUPS line. " + " ".join(problems)}]}])
+                    payload.pop("toolConfig", None)  # a missing figure may need one more query
+                    recheck = True
+                    continue
+                prose = answer_checks.settle(prose, turn.sources, _short_name, _ENTITY_ALIASES, said, turn.asked)
                 if not turn.visuals and not turn.denied and turn.sources:
                     q_low = (turn.question or "").lower()
                     no_chart = any(p in q_low for p in ("no chart", "without a chart", "text only", "prose only"))
                     if not no_chart:
-                        auto_vis = self._auto_visual_from_sources(turn.sources, turn.question or "")
+                        auto_vis = self._auto_visual_from_sources(
+                            answer_checks.most_relevant_last(turn.sources, prose, _short_name), turn.question or "")
                         if auto_vis:
                             turn.visuals.append(auto_vis)
                 # Strip stray salary/pay-redaction boilerplate if no pay tool was called and the question isn't about pay
@@ -978,8 +1000,10 @@ class ConversationalAnalyst:
                     synth = self._generate(synth_payload, turn)
                     prose, followups = _split_answer("\n".join(p.get("text", "") for p in synth.get("parts", []) if not p.get("thought")))
                     if prose:
+                        prose = answer_checks.settle(prose, turn.sources, _short_name, _ENTITY_ALIASES, question, turn.asked)
                         if not turn.visuals:
-                            auto_vis = self._auto_visual_from_sources(turn.sources, turn.question or "")
+                            auto_vis = self._auto_visual_from_sources(
+                            answer_checks.most_relevant_last(turn.sources, prose, _short_name), turn.question or "")
                             if auto_vis:
                                 turn.visuals.append(auto_vis)
                         return turn.finish(prose, followups)
@@ -1003,6 +1027,12 @@ class ConversationalAnalyst:
         try:
             if name == "attach_visual":
                 visual = self._attach(turn, args)
+                points = [p for series in visual.get("series", []) for p in series["points"]]
+                if visual["kind"] == "chart" and len(points) == 1:
+                    summary["summary"] = "skipped, one number"
+                    return {"attached": False, "note": "One number needs no chart. Write the answer in prose."}
+                if turn.redraw:
+                    turn.visuals, turn.redraw = [], False
                 if not any(v["query_spec"] == visual["query_spec"] for v in turn.visuals):
                     turn.visuals.append(visual)
                 summary["summary"] = visual["title"]
