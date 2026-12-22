@@ -81,6 +81,10 @@ def test_small_groups_are_blank_whatever_the_count_is_called(con, tmp_path, meas
     assert len(small) == 2 and all(r["suppressed"] for r in small)
     for row in small:
         assert not {k: v for k, v in row.items() if k not in ("series", "suppressed") and v is not None and str(v) != "100"}
+    # A lone small group takes the next smallest with it, also when the count is returned as text.
+    pair = run(con, tmp_path, f"SELECT series, {measure} FROM v_emp_active WHERE series IN ('0001', '0009', '0020') GROUP BY 1 ORDER BY 1")
+    assert [bool(r.get("suppressed")) for r in pair["rows"]] == [True, True, False]
+    assert not [v for r in pair["rows"][:2] for k, v in r.items() if k not in ("series", "suppressed") and v is not None and str(v) != "100"]
     assert not any(key.startswith("__") for row in result["rows"] for key in row)
 
 
@@ -157,6 +161,13 @@ def test_inner_step_blanks_small_groups_and_says_so(con, tmp_path):
     """)
     assert [(r["series"], r["headcount"]) for r in result["rows"]] == [
         ("0001", None), ("0003", None), ("0009", 9), ("0020", 20), ("0030", 30)]
+    # With one small group and the total in the same answer, a second group is hidden too.
+    with_total = run(con, tmp_path, """
+        WITH a AS (SELECT series, SUM(cnt) AS n FROM v_emp_active WHERE series <> '0003' GROUP BY 1),
+             t AS (SELECT SUM(cnt) AS total FROM v_emp_active WHERE series <> '0003')
+        SELECT series, n::BIGINT AS headcount, total::BIGINT AS total FROM a CROSS JOIN t ORDER BY 1
+    """)["rows"]
+    assert [r["headcount"] for r in with_total] == [None, None, 20, 30]
     assert SECRET_PAY not in [r["pay"] for r in result["rows"]] and 95000 not in [r["pay"] for r in result["rows"]]
     assert "slightly low" in result["note"]
 

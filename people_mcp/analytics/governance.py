@@ -217,11 +217,13 @@ def apply_disclosure_controls(
     count_key: str | None = None,
     pay_keys: tuple[str, ...] = (),
     population_keys: tuple[str, ...] = (),
+    measure_keys: tuple[str, ...] = (),
 ) -> tuple[int, bool]:
     """Apply deterministic pay redaction and primary+secondary n < 5 suppression.
 
     `population_keys` are headcounts the server computed itself. They decide the
     masks alongside any visible counts and are removed before rows are returned.
+    `measure_keys` are computed columns to blank even when the query turned them into text.
     """
     keys = dict.fromkeys(k for row in rows for k in row)
     restricted = tuple(
@@ -257,7 +259,7 @@ def apply_disclosure_controls(
         suppress_small_cells(counts, key, min_cell=MIN_CELL)
         hidden.update(i for i, row in enumerate(counts) if row.get("suppressed"))
     for i in hidden:
-        for key in numeric:
+        for key in {**numeric, **dict.fromkeys(measure_keys)}:
             rows[i][key] = None
         rows[i]["suppressed"] = True
     for row in rows:
@@ -355,6 +357,7 @@ class _SqlGuard:
         self.con = con
         self.referenced: set[str] = set()
         self.populations: list[str] = []
+        self.measures: list[int] = []  # positions of computed columns in the outermost SELECT
         self.nested = False  # an inner SELECT read people, so its small groups are already blank for the outer one
         by_type: dict[str, set[str]] = {}
         for name, kind in con.execute("SELECT DISTINCT function_name, function_type FROM duckdb_functions()").fetchall():
@@ -511,6 +514,11 @@ class _SqlGuard:
         self.nested |= not root
         joined = source is not table
         owner = alias.replace('"', '""')
+
+        if root:
+            facts = [a for a in aggregates if a["function_name"].lower() not in _LABEL_AGGREGATES]
+            self.measures = [i for i, column in enumerate(select["select_list"])
+                             if any(part is fact for part in self._walk(column) for fact in facts)]
 
         def population(condition: dict[str, Any]) -> dict[str, Any]:
             if not joined:
@@ -704,7 +712,16 @@ def execute_controlled_sql(
                     raise ValueError("Return only scalar numeric or text columns.")
                 row[key] = value
 
-        suppressed, pay_redacted = apply_disclosure_controls(raw_rows, role, population_keys=tuple(guard.populations))
+        populations = list(guard.populations)
+        if guard.nested:
+            # An inner step returns NULL for a small group, so count a missing integer as one hidden cell.
+            for column in [d[0] for d in shape if "INT" in d[1]]:
+                populations.append(f"__inner_{column}")
+                for row in raw_rows:
+                    row[populations[-1]] = 0 if row[column] is None else row[column]
+        suppressed, pay_redacted = apply_disclosure_controls(
+            raw_rows, role, population_keys=tuple(populations), measure_keys=tuple(col_names[i] for i in guard.measures)
+        )
         audit.record(
             caller=role.as_dict(),
             tool="controlled_sql_fallback",
