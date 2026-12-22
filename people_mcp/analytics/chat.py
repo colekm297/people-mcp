@@ -1913,6 +1913,28 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
+        except (ValueError, duckdb.Error) as exc:
+            # A refused SQL shape or a selection with nothing left to show is an answer, not a server error.
+            response = {
+                "answer_markdown": f"I can't answer that as asked. {exc}",
+                "access_denied": False,
+                "visuals": [],
+                "visual_context": None,
+                "provenance": {
+                    "engine_layer": "Clarification",
+                    "tools_called": [],
+                    "datasets": [],
+                    "role_scope": role.scope_summary,
+                    "pay_redacted": not role.can_see_pay,
+                    "cells_suppressed": 0,
+                    "fallback_note": None,
+                    "caveats": [],
+                    "sql_preview": "",
+                    "llm_mode": "local",
+                },
+                "followups": [],
+            }
+
         return response
 
     def _route_and_execute(

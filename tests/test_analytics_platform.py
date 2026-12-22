@@ -1912,3 +1912,16 @@ def test_suppressed_rates_read_as_suppressed_in_prose_charts_and_csv(client):
     export = client.post("/api/export-csv", json={"visual_context": {
         "tool": "query_workforce_summary", "args": {"group_by": "sub_agency", "departments": ["CM"]}}}).text
     assert "Suppressed" in export and "<5" not in export  # a complementary cell can be far larger than five
+
+
+@pytest.mark.parametrize("message,role,filters", [
+    ("Chart monthly hiring against total separations over the past 12 months", "census_hrbp",
+     {"department": "CM", "major_function": "Legal, Regulatory & Compliance"}),
+    ("sql: SELECT MAX(annual_pay) AS top, SUM(cnt)::BIGINT AS headcount FROM v_emp_active", "enterprise_analyst", {}),
+    ("sql: SELECT nope FROM v_emp_active", "enterprise_analyst", {}),
+])
+def test_offline_refusals_are_answers_not_server_errors(client, message, role, filters):
+    response = client.post("/api/chat", json={"message": message, "role_id": role, "filters": filters})
+    assert response.status_code == 200
+    assert response.json()["answer_markdown"].startswith("I can't answer that as asked.")
+    assert response.json()["visuals"] == []
