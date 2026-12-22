@@ -2003,3 +2003,10 @@ def test_analytics_server_answers_a_real_stdio_client(tmp_path):
     assert count == 16
     assert [r["code"] for r in json.loads(allowed.content[0].text)["rows"]] == ["CM63"]
     assert refused.isError and json.loads(refused.content[0].text)["access_denied"]
+
+
+def test_csv_says_suppressed_when_every_value_in_a_column_is_hidden(client):
+    export = client.post("/api/export-csv", json={"visual_context": {"tool": "run_governed_sql", "args": {
+        "sql": "SELECT SUM(cnt)::BIGINT AS headcount FROM v_emp_active "
+               "WHERE sub_agency_code = 'CM63' AND occupational_series_code = '0610'"}}})
+    assert export.text.split() == ["Active", "Employees", "Suppressed"]

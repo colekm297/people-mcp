@@ -1699,7 +1699,7 @@ class ConversationalAnalyst:
         writer.writerow([_human_label(k) for k in fields])
         for row in rows:
             if row.get("suppressed"):
-                writer.writerow([row.get(k, "") if _column_format(k, rows) == "text" else "Suppressed" for k in fields])
+                writer.writerow(["Suppressed" if row.get(k) is None else row[k] for k in fields])
             else:
                 writer.writerow(["" if row.get(k) is None else row.get(k) for k in fields])
         safe_name = re.sub(r"[^a-z0-9]+", "-", tool_name.removeprefix("query_").removeprefix("run_").lower()).strip("-") or "workforce-data"
