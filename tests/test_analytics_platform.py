@@ -1855,3 +1855,60 @@ def test_rate_limit_ignores_client_supplied_forwarded_addresses(tmp_path, monkey
         assert codes == [200, 200, 429, 429], path
         other = client.post(path, json=body, headers={"X-Forwarded-For": "198.51.100.7"})
         assert other.status_code == 200
+
+
+_PEOPLE_COUNTS = {"headcount", "hc_start", "hires", "pathways_hires", "separations", "core_vol_quits", "drp_exits",
+                  "core_retirements", "involuntary_rif", "pay_reported_hc", "drp_pay_reported", "total_seps", "total_hires"}
+
+
+@pytest.mark.parametrize("role", ["enterprise_analyst", "census_hrbp", "noaa_manager"])
+def test_no_prebuilt_tool_returns_a_count_of_one_to_four(engine, role):
+    role = get_role(role)
+    results = [engine.query_workforce_summary(role, group_by=g, limit=1000)
+               for g in ("sub_agency", "major_function", "series", "state")]
+    results += [engine.query_workforce_summary(role, group_by="major_function", window="1m"),
+                engine.query_monthly_trend(role, major_functions=["Legal, Regulatory & Compliance"]),
+                engine.query_monthly_cut_attrition(role, cut_type="age_bracket", window="1m"),
+                engine.query_workforce_cut(role, dimension="state", include_attrition=True),
+                engine.query_skills_ai(role, group_by="series", limit=1000),
+                engine.query_restructuring_impact(role, limit=1000)]
+    for result in results:
+        shown = [(r.get("name"), k, r[k]) for r in result["rows"] for k in _PEOPLE_COUNTS & set(r)
+                 if isinstance(r[k], int) and 0 < r[k] < 5]
+        assert shown == []
+        assert not any(key.startswith("_") for r in result["rows"] for key in r)
+        numbers = [v for k, v in {**result.get("totals", {}), **result.get("summary", {})}.items()
+                   if k.startswith(("total_", "min_", "max_")) and k != "total_months" and isinstance(v, int)]
+        assert not [n for n in numbers if 0 < n < 5]
+
+
+def test_one_reported_salary_never_becomes_a_group_average(engine, analytics_db):
+    """62 occupations have 5+ people but only 1 to 4 public salaries. OPM redacts the rest."""
+    thin = {r[0] for r in analytics_db.execute("""
+        SELECT occupational_series_code FROM employment_latest GROUP BY 1
+        HAVING COUNT(*) >= 5 AND COUNT(annual_pay) BETWEEN 1 AND 4""").fetchall()}
+    assert len(thin) == 62
+    role = get_role("enterprise_analyst")
+    for result in (engine.query_workforce_summary(role, group_by="series", limit=1000),
+                   engine.query_workforce_cut(role, dimension="series", limit=1000),
+                   engine.query_skills_ai(role, group_by="series", limit=1000)):
+        shown = {r["code"]: r["avg_annual_pay"] for r in result["rows"]}
+        assert thin & set(shown) and all(shown[code] is None for code in thin & set(shown))
+    supervisors = {r["code"]: r["supervisor_median_pay"]
+                   for r in engine.query_pay_analysis(role, cut_by="sub_agency", limit=1000)["rows"]}
+    assert supervisors["CM59"] is None  # three supervisors
+    assert supervisors["CM63"] is not None
+
+
+def test_suppressed_rates_read_as_suppressed_in_prose_charts_and_csv(client):
+    # One quarter of supply chain staff at Labor: every event count is under five.
+    body = ask(client, "How many people were laid off at Labor?",
+               filters={"window": "2026q1", "major_function": "Supply Chain, Logistics & Transportation"})
+    assert "suppressed" in body["answer_markdown"]
+    body = ask(client, "Break down separations by reason across Commerce bureaus")
+    points = [p for v in body["visuals"] for s in v["series"] for p in s["points"]]
+    assert any(p["y"] is None and p["n"] is None for p in points)
+    assert not [p for p in points if isinstance(p["n"], int) and 0 < p["n"] < 5]
+    export = client.post("/api/export-csv", json={"visual_context": {
+        "tool": "query_workforce_summary", "args": {"group_by": "sub_agency", "departments": ["CM"]}}}).text
+    assert "Suppressed" in export and "<5" not in export  # a complementary cell can be far larger than five

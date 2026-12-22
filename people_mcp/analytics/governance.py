@@ -266,6 +266,36 @@ def apply_disclosure_controls(
     return len(hidden), bool(restricted)
 
 
+def suppress_measures(
+    rows: list[dict[str, Any]],
+    measures: dict[str, tuple[str, ...]],
+    *,
+    complementary: bool = True,
+) -> int:
+    """Blank measures that rest on 1 to 4 people inside a group that is itself large enough to show.
+
+    `measures` maps a count to everything computed from it. With `complementary`, a lone hidden
+    count takes the next smallest one with it so a total cannot be subtracted back. Counts whose
+    name starts with "_" exist only for this check and are removed. Returns the rows changed.
+    """
+    changed: set[int] = set()
+    for count_key, dependents in measures.items():
+        counts = {i: r[count_key] for i, r in enumerate(rows) if isinstance(r.get(count_key), int) and r[count_key] > 0}
+        targets = [i for i, n in counts.items() if n < MIN_CELL]
+        if complementary and len(targets) == 1 and len(counts) > 1:
+            targets.append(min((i for i in counts if i not in targets), key=counts.__getitem__))
+        for i in targets:
+            for key in (count_key, *dependents):
+                if key in rows[i]:
+                    rows[i][key] = None
+        changed.update(targets)
+    for row in rows:
+        for count_key in measures:
+            if count_key.startswith("_"):
+                row.pop(count_key, None)
+    return len(changed)
+
+
 def validate_readonly_sql(sql: str) -> str:
     """Validate that a Layer 2 fallback SQL query is strictly a single safe SELECT."""
     cleaned = sql.strip().rstrip(";").strip()

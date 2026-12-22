@@ -149,10 +149,15 @@ def _short_name(name: str) -> str:
 
 def _fmt_int(v: Any) -> str:
     if v is None:
-        return "Suppressed (<5)"
+        return "suppressed"
     if isinstance(v, str):
         return v
     return f"{int(round(float(v))):,}"
+
+
+def _fmt_num(v: Any, spec: str = ".1f", unit: str = "%") -> str:
+    """Format a rate, or say it is suppressed instead of printing 0 or failing on None."""
+    return "suppressed" if v is None else f"{v:{spec}}{unit}"
 
 
 def _fmt_usd(v: Any) -> str:
@@ -1685,7 +1690,7 @@ class ConversationalAnalyst:
         writer.writerow([_human_label(k) for k in fields])
         for row in rows:
             if row.get("suppressed"):
-                writer.writerow([row.get(k, "") if _column_format(k, rows) == "text" else "Suppressed (<5)" for k in fields])
+                writer.writerow([row.get(k, "") if _column_format(k, rows) == "text" else "Suppressed" for k in fields])
             else:
                 writer.writerow(["" if row.get(k) is None else row.get(k) for k in fields])
         safe_name = re.sub(r"[^a-z0-9]+", "-", tool_name.removeprefix("query_").removeprefix("run_").lower()).strip("-") or "workforce-data"
@@ -1974,13 +1979,14 @@ class ConversationalAnalyst:
                     pay_bit = " Pay is redacted under your current role."
                 elif r.get("avg_annual_pay"):
                     pay_bit = f" Average reported pay is {_fmt_usd(r['avg_annual_pay'])}."
-                dir_word = "down from" if (r.get("net_change") or 0) < 0 else ("up from" if (r.get("net_change") or 0) > 0 else "unchanged from")
+                change = r.get("net_change")
+                dir_word = "compared with" if change is None else "down from" if change < 0 else "up from" if change > 0 else "unchanged from"
                 draft = (
                     f"**{_short_name(r['name'])}** had **{_fmt_int(r['headcount'])} active employees** as of {end_lbl} "
-                    f"({dir_word} {_fmt_int(r['hc_start'])} in {start_lbl}, a **{r['net_change_pct']:+.1f}%** net shift). "
+                    f"({dir_word} {_fmt_int(r['hc_start'])} in {start_lbl}, a **{_fmt_num(r['net_change_pct'], '+.1f')}** net shift). "
                     f"Over {res['window_label']}, it recorded {_fmt_int(r['core_vol_quits'])} regular voluntary quits "
-                    f"({r['core_vol_attrition_pct']:.1f}%), {_fmt_int(r['drp_exits'])} Deferred Resignations ({r['drp_takeup_pct']:.1f}%), "
-                    f"and {_fmt_int(r['hires'])} new hires (backfill ratio {r.get('backfill_ratio') or 0:.2f}x).{pay_bit}"
+                    f"({_fmt_num(r['core_vol_attrition_pct'])}), {_fmt_int(r['drp_exits'])} Deferred Resignations ({_fmt_num(r['drp_takeup_pct'])}), "
+                    f"and {_fmt_int(r['hires'])} new hires (backfill ratio {_fmt_num(r.get('backfill_ratio'), '.2f', 'x')}).{pay_bit}"
                 )
                 return {
                     "answer_markdown": draft,
@@ -2493,10 +2499,10 @@ class ConversationalAnalyst:
                     hi_t = next((r for r in rows if "high" in str(r["name"]).lower()), rows[0])
                     lo_t = next((r for r in rows if "low" in str(r["name"]).lower()), rows[-1])
                     draft = (
-                        f"Over **{res['window_label']}**, **{hi_t['name']}** roles recorded **{hi_t.get('core_vol_attrition_pct', 0):.1f}%** core voluntary quits, "
-                        f"**{hi_t.get('drp_takeup_pct', 0):.1f}%** Deferred Resignations, and **{hi_t.get('hiring_rate_pct', 0):.1f}%** hiring — "
-                        f"compared with **{lo_t.get('core_vol_attrition_pct', 0):.1f}%** quits, **{lo_t.get('drp_takeup_pct', 0):.1f}%** DRP, "
-                        f"and **{lo_t.get('hiring_rate_pct', 0):.1f}%** hiring in **{lo_t['name']}** roles."
+                        f"Over **{res['window_label']}**, **{hi_t['name']}** roles recorded **{_fmt_num(hi_t.get('core_vol_attrition_pct'))}** core voluntary quits, "
+                        f"**{_fmt_num(hi_t.get('drp_takeup_pct'))}** Deferred Resignations, and **{_fmt_num(hi_t.get('hiring_rate_pct'))}** hiring — "
+                        f"compared with **{_fmt_num(lo_t.get('core_vol_attrition_pct'))}** quits, **{_fmt_num(lo_t.get('drp_takeup_pct'))}** DRP, "
+                        f"and **{_fmt_num(lo_t.get('hiring_rate_pct'))}** hiring in **{lo_t['name']}** roles."
                     )
                 else:
                     draft = "No mapped AI exposure tiers matched your filter."
@@ -2846,7 +2852,7 @@ class ConversationalAnalyst:
             rows = res["rows"]
             if rows:
                 top3 = ", ".join(
-                    f"**{_short_name(r['name'])}** ({r['net_change_pct']:+.1f}% net headcount, {r['drp_takeup_pct']:.1f}% DRP)"
+                    f"**{_short_name(r['name'])}** ({r['net_change_pct']:+.1f}% net headcount, {_fmt_num(r['drp_takeup_pct'])} DRP)"
                     for r in rows[:3]
                 )
                 draft = (
@@ -2966,7 +2972,7 @@ class ConversationalAnalyst:
                             f"Active headcount moved from **{_fmt_int(first['headcount'])}** in {first['month_label']} "
                             f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**). "
                             f"Deferred Resignations peaked in **{peak_drp['month_label']}** with **{_fmt_int(peak_drp['drp_exits'])} exits** "
-                            f"({peak_drp['drp_rate_pct']:.1f}% of active workforce that month), while regular voluntary quits held steadier month to month."
+                            f"({_fmt_num(peak_drp['drp_rate_pct'])} of active workforce that month), while regular voluntary quits held steadier month to month."
                         )
                     else:
                         draft = "Insufficient monthly points inside your active scope."
@@ -3008,8 +3014,8 @@ class ConversationalAnalyst:
                 hi_d = max(rows, key=lambda r: r.get("drp_takeup_pct") or 0)
                 draft = (
                     f"Sliced by **{matched_mc.replace('_', ' ')}** over **{res['window_label']}**, "
-                    f"**{hi_q['name']}** saw the highest core voluntary attrition at **{hi_q['core_vol_attrition_pct']:.1f}%**, "
-                    f"while **{hi_d['name']}** saw the highest Deferred Resignation take-up at **{hi_d['drp_takeup_pct']:.1f}%**."
+                    f"**{hi_q['name']}** saw the highest core voluntary attrition at **{_fmt_num(hi_q['core_vol_attrition_pct'])}**, "
+                    f"while **{hi_d['name']}** saw the highest Deferred Resignation take-up at **{_fmt_num(hi_d['drp_takeup_pct'])}**."
                 )
             else:
                 draft = "No rows matched that cut inside your scope."
@@ -3216,8 +3222,9 @@ class ConversationalAnalyst:
             tot_start = int(scope_totals.get("total_start_headcount", sum(r["hc_start"] for r in rows if r.get("hc_start") is not None)))
             tot_net = tot_hc - tot_start
             tot_net_pct = round(100.0 * tot_net / tot_start, 1) if tot_start else 0.0
-            tot_drp = int(scope_totals.get("total_drp_exits", sum(r["drp_exits"] for r in rows if r.get("drp_exits") is not None)))
-            tot_quits = int(scope_totals.get("total_core_vol_quits", sum(r["core_vol_quits"] for r in rows if r.get("core_vol_quits") is not None)))
+            # None here means suppressed (1 to 4 people), never zero.
+            tot_drp = scope_totals["total_drp_exits"]
+            tot_quits = scope_totals["total_core_vol_quits"]
             lead = rows[0]
             if chart_mode == "headcount_change":
                 if depts and len(depts) == 1:
@@ -3289,27 +3296,27 @@ class ConversationalAnalyst:
             elif chart_mode == "span_of_control":
                 draft = (
                     f"Across this scope ({_fmt_int(tot_hc)} active employees), **{_short_name(lead['name'])}** has the widest manager span of control "
-                    f"at **{lead['span_of_control']:.1f} individual contributors per manager** ({lead['span_shift']:+.2f} shift since {start_lbl}), "
-                    f"with managers making up **{lead['manager_share_pct']:.1f}%** of headcount."
+                    f"at **{_fmt_num(lead['span_of_control'], '.1f', '')} individual contributors per manager** ({_fmt_num(lead['span_shift'], '+.2f', '')} shift since {start_lbl}), "
+                    f"with managers making up **{_fmt_num(lead['manager_share_pct'])}** of headcount."
                 )
             elif chart_mode in ("hiring_vs_seps", "backfill_ratio"):
                 if chart_mode == "backfill_ratio":
                     lo_bf = min([r for r in rows if r.get("backfill_ratio") is not None], key=lambda r: r["backfill_ratio"], default=lead)
                     draft = (
-                        f"Over **{res['window_label']}**, **{_short_name(lead['name'])}** led backfill replacement at **{lead.get('backfill_ratio') or 0:.2f}x** "
+                        f"Over **{res['window_label']}**, **{_short_name(lead['name'])}** led backfill replacement at **{_fmt_num(lead.get('backfill_ratio'), '.2f', 'x')}** "
                         f"({_fmt_int(lead['hires'])} hires vs. {_fmt_int(lead['separations'])} separations), while **{_short_name(lo_bf['name'])}** "
-                        f"had the lowest backfill ratio at **{lo_bf.get('backfill_ratio') or 0:.2f}x** (letting headcount shrink through attrition)."
+                        f"had the lowest backfill ratio at **{_fmt_num(lo_bf.get('backfill_ratio'), '.2f', 'x')}** (letting headcount shrink through attrition)."
                     )
                 else:
                     draft = (
-                        f"Over {res['window_label']}, **{_short_name(lead['name'])}** led hiring velocity at **{lead['hiring_rate_pct']:.1f}%** "
-                        f"({_fmt_int(lead['hires'])} hires, backfill ratio **{lead.get('backfill_ratio') or 0:.2f}x** separations, "
-                        f"{lead.get('early_career_share_pct') or 0:.1f}% early-career Pathways hires)."
+                        f"Over {res['window_label']}, **{_short_name(lead['name'])}** led hiring velocity at **{_fmt_num(lead['hiring_rate_pct'])}** "
+                        f"({_fmt_int(lead['hires'])} hires, backfill ratio **{_fmt_num(lead.get('backfill_ratio'), '.2f', 'x')}** separations, "
+                        f"{_fmt_num(lead.get('early_career_share_pct'))} early-career Pathways hires)."
                     )
             elif chart_mode == "stacked_seps":
-                tot_seps = int(scope_totals.get("total_seps", sum(r.get("separations") or 0 for r in rows)))
-                tot_ret = int(sum(r.get("core_retirements") or 0 for r in rows))
-                tot_rif = int(sum(r.get("involuntary_rif") or 0 for r in rows))
+                tot_seps = scope_totals["total_seps"]
+                tot_ret = scope_totals["total_core_retirements"]
+                tot_rif = scope_totals["total_involuntary_rif"]
                 if any(k in low for k in ("laid off", "layoff", "layoffs", "rif", "involuntary")):
                     lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_rif)} employees** exited via involuntary separation or RIF (out of **{_fmt_int(tot_seps)}** total separations)."
                 elif "retired" in low:
@@ -3318,20 +3325,20 @@ class ConversationalAnalyst:
                     lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_seps)} employees** left across these tracked units (**{_fmt_int(tot_drp)}** DRP, **{_fmt_int(tot_quits)}** core voluntary quits, **{_fmt_int(tot_ret)}** core retirements, **{_fmt_int(tot_rif)}** involuntary/RIF)."
                 draft = (
                     f"{lead_txt} **{_short_name(lead['name'])}** "
-                    f"had the highest overall separation rate at **{lead['total_sep_rate_pct']:.1f}%** "
-                    f"(DRP {lead['drp_takeup_pct']:.1f}%, core voluntary quits {lead['core_vol_attrition_pct']:.1f}%, "
-                    f"core retirements {lead['core_retirement_pct']:.1f}%, involuntary/RIF {lead['involuntary_rif_pct']:.1f}%)."
+                    f"had the highest overall separation rate at **{_fmt_num(lead['total_sep_rate_pct'])}** "
+                    f"(DRP {_fmt_num(lead['drp_takeup_pct'])}, core voluntary quits {_fmt_num(lead['core_vol_attrition_pct'])}, "
+                    f"core retirements {_fmt_num(lead['core_retirement_pct'])}, involuntary/RIF {_fmt_num(lead['involuntary_rif_pct'])})."
                 )
             else:
                 comp = (
                     f"Deferred Resignations (**{_fmt_int(tot_drp)} exits**) outpaced regular voluntary quits (**{_fmt_int(tot_quits)} exits**)"
-                    if tot_drp >= tot_quits
+                    if (tot_drp or 0) >= (tot_quits or 0)
                     else f"regular voluntary quits (**{_fmt_int(tot_quits)} exits**) outpaced Deferred Resignations (**{_fmt_int(tot_drp)} exits**)"
                 )
                 draft = (
                     f"Over **{res['window_label']}**, {comp} across this {_fmt_int(tot_hc)}-employee workforce. "
-                    f"**{_short_name(lead['name'])}** led at **{lead['drp_takeup_pct']:.1f}% DRP take-up** vs. **{lead['core_vol_attrition_pct']:.1f}% core voluntary quits** "
-                    f"(net headcount change **{lead['net_change_pct']:+.1f}%**)."
+                    f"**{_short_name(lead['name'])}** led at **{_fmt_num(lead['drp_takeup_pct'])} DRP take-up** vs. **{_fmt_num(lead['core_vol_attrition_pct'])} core voluntary quits** "
+                    f"(net headcount change **{_fmt_num(lead['net_change_pct'], '+.1f')}**)."
                 )
             if res["pay_redacted"]:
                 draft += " Compensation values are redacted under your current Manager role."
@@ -3400,10 +3407,10 @@ class ConversationalAnalyst:
                 "y_label": "",
                 "unit": "pct",
                 "series": [
-                    {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("drp_takeup_pct") or 0, "n": r.get("drp_exits")} for r in rows]},
-                    {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("core_vol_attrition_pct") or 0, "n": r.get("core_vol_quits")} for r in rows]},
-                    {"name": "Core Retirements", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("core_retirement_pct") or 0, "n": r.get("core_retirements")} for r in rows]},
-                    {"name": "Involuntary / RIF", "color": "ink", "points": [{"x": _short_name(r["name"]), "y": r.get("involuntary_rif_pct") or 0, "n": r.get("involuntary_rif")} for r in rows]},
+                    {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("drp_takeup_pct"), "n": r.get("drp_exits")} for r in rows]},
+                    {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("core_vol_attrition_pct"), "n": r.get("core_vol_quits")} for r in rows]},
+                    {"name": "Core Retirements", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("core_retirement_pct"), "n": r.get("core_retirements")} for r in rows]},
+                    {"name": "Involuntary / RIF", "color": "ink", "points": [{"x": _short_name(r["name"]), "y": r.get("involuntary_rif_pct"), "n": r.get("involuntary_rif")} for r in rows]},
                 ],
                 "query_spec": qspec,
             }
@@ -3421,7 +3428,7 @@ class ConversationalAnalyst:
                 "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
                 "title": "Hiring Backfill Ratio (Hires per Separation)", "subtitle": f"Above 1.0x = net growth | {res['window_label']}",
                 "x_label": "Backfill Ratio", "y_label": "", "unit": "ratio",
-                "series": [{"name": "Backfill Ratio", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("backfill_ratio") or 0, "n": r.get("hires")} for r in rows]}],
+                "series": [{"name": "Backfill Ratio", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("backfill_ratio"), "n": r.get("hires")} for r in rows]}],
                 "query_spec": qspec,
             }
         if chart_mode == "hiring_vs_seps":
@@ -3430,8 +3437,8 @@ class ConversationalAnalyst:
                 "title": "Hiring Rate vs. Total Separation Rate", "subtitle": res["window_label"],
                 "x_label": "", "y_label": "Rate (%)", "unit": "pct",
                 "series": [
-                    {"name": "Hiring Rate", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("hiring_rate_pct") or 0, "n": r.get("hires")} for r in rows]},
-                    {"name": "Total Separation Rate", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("total_sep_rate_pct") or 0, "n": r.get("separations")} for r in rows]},
+                    {"name": "Hiring Rate", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("hiring_rate_pct"), "n": r.get("hires")} for r in rows]},
+                    {"name": "Total Separation Rate", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("total_sep_rate_pct"), "n": r.get("separations")} for r in rows]},
                 ],
                 "query_spec": qspec,
             }
@@ -3458,7 +3465,7 @@ class ConversationalAnalyst:
                 "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
                 "title": "Net Headcount Change (%)", "subtitle": res["window_label"],
                 "x_label": "Net Change (%)", "y_label": "", "unit": "pct",
-                "series": [{"name": "Net Headcount Change", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("net_change_pct") or 0, "n": r.get("headcount")} for r in ordered]}],
+                "series": [{"name": "Net Headcount Change", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("net_change_pct"), "n": r.get("headcount")} for r in ordered]}],
                 "query_spec": qspec,
             }
         return {
@@ -3467,8 +3474,8 @@ class ConversationalAnalyst:
             "subtitle": f"Percent of average headcount | {res['window_label']}",
             "x_label": "", "y_label": "Rate (%)", "unit": "pct",
             "series": [
-                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("drp_takeup_pct") or 0, "n": r.get("drp_exits")} for r in rows]},
-                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("core_vol_attrition_pct") or 0, "n": r.get("core_vol_quits")} for r in rows]},
+                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": _short_name(r["name"]), "y": r.get("drp_takeup_pct"), "n": r.get("drp_exits")} for r in rows]},
+                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("core_vol_attrition_pct"), "n": r.get("core_vol_quits")} for r in rows]},
             ],
             "query_spec": qspec,
         }
@@ -3504,8 +3511,8 @@ class ConversationalAnalyst:
             "subtitle": "Sep 2025 – Sep 2026 (% of monthly active workforce)",
             "x_label": "Month", "y_label": "Monthly Exit Rate (%)", "unit": "pct",
             "series": [
-                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": r["month_label"], "y": r.get("drp_rate_pct") or 0, "n": r.get("drp_exits")} for r in rows[1:]]},
-                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": r["month_label"], "y": r.get("core_vol_rate_pct") or 0, "n": r.get("core_vol_quits")} for r in rows[1:]]},
+                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": r["month_label"], "y": r.get("drp_rate_pct"), "n": r.get("drp_exits")} for r in rows[1:]]},
+                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": r["month_label"], "y": r.get("core_vol_rate_pct"), "n": r.get("core_vol_quits")} for r in rows[1:]]},
             ],
             "query_spec": qspec,
         }
@@ -3969,8 +3976,8 @@ class ConversationalAnalyst:
             "subtitle": res["window_label"],
             "x_label": "", "y_label": "Rate (%)", "unit": "pct",
             "series": [
-                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": r["name"], "y": r.get("drp_takeup_pct") or 0, "n": r.get("drp_exits")} for r in rows]},
-                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": r["name"], "y": r.get("core_vol_attrition_pct") or 0, "n": r.get("core_vol_quits")} for r in rows]},
+                {"name": "Deferred Resignations (DRP)", "color": "ochre", "points": [{"x": r["name"], "y": r.get("drp_takeup_pct"), "n": r.get("drp_exits")} for r in rows]},
+                {"name": "Core Voluntary Quits", "color": "green", "points": [{"x": r["name"], "y": r.get("core_vol_attrition_pct"), "n": r.get("core_vol_quits")} for r in rows]},
             ],
             "query_spec": qspec,
         }

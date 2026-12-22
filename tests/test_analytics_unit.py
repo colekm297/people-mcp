@@ -196,3 +196,20 @@ def test_a_session_never_moves_between_roles(tmp_path: Path) -> None:
                     assistant_payload={"answer_markdown": "9,872"}, visitor_id="v1")
     assert store.append_visual_to_message(session_id="sess_noaa", message_id=None, visual=pay_chart,
                                           visitor_id="v1", role_id="enterprise_analyst") is False
+
+
+def test_measures_resting_on_a_few_people_are_blanked_with_a_complement() -> None:
+    from people_mcp.analytics.governance import suppress_measures
+
+    rows = [{"name": "A", "headcount": 900, "drp_exits": 3, "drp_takeup_pct": 0.33, "_paid": 1, "avg_annual_pay": 63320},
+            {"name": "B", "headcount": 800, "drp_exits": 9, "drp_takeup_pct": 1.13, "_paid": 700, "avg_annual_pay": 80000},
+            {"name": "C", "headcount": 700, "drp_exits": 40, "drp_takeup_pct": 5.71, "_paid": 600, "avg_annual_pay": 70000},
+            {"name": "D", "headcount": 600, "drp_exits": 0, "drp_takeup_pct": 0.0, "_paid": 0, "avg_annual_pay": None}]
+    changed = suppress_measures(rows, {"drp_exits": ("drp_takeup_pct",), "_paid": ("avg_annual_pay",)})
+    assert changed == 3
+    # The lone count of 3 takes the next smallest with it, or total - visible would return it. Zero stays zero.
+    assert [r["drp_exits"] for r in rows] == [None, None, 40, 0]
+    assert [r["drp_takeup_pct"] for r in rows] == [None, None, 5.71, 0.0]
+    assert [r["avg_annual_pay"] for r in rows] == [None, 80000, None, None]
+    assert [r["headcount"] for r in rows] == [900, 800, 700, 600]
+    assert all("_paid" not in r for r in rows)

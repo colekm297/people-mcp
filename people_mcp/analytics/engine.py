@@ -14,6 +14,7 @@ import duckdb
 
 from ..config import PROJECT_ROOT
 from ..domain import MIN_CELL, REDACTED
+from ..privacy import suppress_scalar
 from .drivers import QUARTER_WINDOWS, compute_driver_attribution
 from .governance import (
     ALLOWED_SQL_VIEWS,
@@ -25,6 +26,7 @@ from .governance import (
     execute_controlled_sql,
     get_audit_log,
     scope_sql_where,
+    suppress_measures,
 )
 from .registry import (
     ALL_PERIODS,
@@ -48,6 +50,21 @@ DEFAULT_ANALYTICS_DB = Path(
 # Register rolling windows in QUARTER_WINDOWS (canonical quarters already loaded from registry).
 for _window in ("1m", "3m", "6m", "12m", "13m"):
     QUARTER_WINDOWS.setdefault(_window, resolve_window(_window)[1:])
+
+
+# People behind each published measure, and everything computed from that count.
+_PEOPLE_BEHIND: dict[str, tuple[str, ...]] = {
+    "hires": ("hiring_rate_pct", "backfill_ratio", "early_career_share_pct"),
+    "pathways_hires": ("early_career_share_pct",),
+    "separations": ("total_sep_rate_pct", "monthly_sep_rate_pct", "backfill_ratio"),
+    "core_vol_quits": ("core_vol_attrition_pct", "core_vol_rate_pct"),
+    "drp_exits": ("drp_takeup_pct", "drp_rate_pct"),
+    "core_retirements": ("core_retirement_pct",),
+    "involuntary_rif": ("involuntary_rif_pct",),
+    "hc_start": ("net_change", "net_change_pct", "span_shift", "hiring_rate_pct", "total_sep_rate_pct",
+                 "core_vol_attrition_pct", "drp_takeup_pct", "core_retirement_pct", "involuntary_rif_pct"),
+    "_paid": ("avg_annual_pay", "pay_coverage_pct"),
+}
 
 
 class PeopleAnalyticsEngine:
@@ -190,6 +207,7 @@ class PeopleAnalyticsEngine:
                       / NULLIF(SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END), 0), 0) AS avg_annual_pay,
                 ROUND(100.0 * SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)
                       / NULLIF(SUM(CASE WHEN period = ? THEN headcount ELSE 0 END), 0), 1) AS pay_coverage_pct,
+                SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS _paid,
             """
         else:
             pay_cols_sql = ""
@@ -260,7 +278,7 @@ class PeopleAnalyticsEngine:
                 ROUND(100.0 * managers_hc / NULLIF(headcount, 0), 1) AS manager_share_pct,
                 senior_band_pct, stem_pct, retirement_risk_pct, permanent_pct,
                 avg_tenure_yrs, ai_exposure_pct, high_ai_share_pct, role_complexity_jz,
-                {"avg_annual_pay, pay_coverage_pct," if (role.can_see_pay and include_pay) else ""}
+                {"avg_annual_pay, pay_coverage_pct, _paid," if (role.can_see_pay and include_pay) else ""}
                 hires, pathways_hires,
                 ROUND(100.0 * hires / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS hiring_rate_pct,
                 ROUND(100.0 * pathways_hires / NULLIF(hires, 0), 1) AS early_career_share_pct,
@@ -289,7 +307,7 @@ class PeopleAnalyticsEngine:
             dyn_e, dyn_e,  # job_zone
         ]
         if role.can_see_pay and include_pay:
-            q_params.extend([dyn_e, dyn_e, dyn_e, dyn_e])
+            q_params.extend([dyn_e] * 5)
         q_params.extend([
             dyn_s, dyn_e,  # hires
             dyn_s, dyn_e,  # pathways
@@ -377,6 +395,10 @@ class PeopleAnalyticsEngine:
             "total_other_seps": max(0, tot_seps - tot_drp - tot_quits - tot_ret - tot_rif),
             "total_hires": sum(int(r.get("hires") or 0) for r in visible),
         }
+        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
+        for key in ("total_seps", "total_drp_exits", "total_core_vol_quits", "total_core_retirements",
+                    "total_involuntary_rif", "total_other_seps", "total_hires"):
+            totals[key] = suppress_scalar(totals[key])
         self._audit(
             role,
             "query_workforce_summary",
@@ -498,18 +520,19 @@ class PeopleAnalyticsEngine:
                 "total_months": len(vis),
                 "months_hires_exceed_seps": sum(1 for r in vis if int(r.get("hires") or 0) > int(r.get("separations") or 0)),
                 "months_seps_exceed_hires": sum(1 for r in vis if int(r.get("separations") or 0) > int(r.get("hires") or 0)),
-                "total_hires": sum(int(r.get("hires") or 0) for r in vis),
-                "total_separations": sum(int(r.get("separations") or 0) for r in vis),
+                "total_hires": suppress_scalar(sum(int(r.get("hires") or 0) for r in vis)),
+                "total_separations": suppress_scalar(sum(int(r.get("separations") or 0) for r in vis)),
                 "min_hires_month": min_h["month_label"],
-                "min_hires": int(min_h.get("hires") or 0),
+                "min_hires": suppress_scalar(int(min_h.get("hires") or 0)),
                 "max_hires_month": max_h["month_label"],
-                "max_hires": int(max_h.get("hires") or 0),
+                "max_hires": suppress_scalar(int(max_h.get("hires") or 0)),
                 "max_seps_month": max_s["month_label"],
-                "max_seps": int(max_s.get("separations") or 0),
+                "max_seps": suppress_scalar(int(max_s.get("separations") or 0)),
                 "max_drp_month": max_d["month_label"],
-                "max_drp_exits": int(max_d.get("drp_exits") or 0),
+                "max_drp_exits": suppress_scalar(int(max_d.get("drp_exits") or 0)),
                 "max_sep_rate_month": max_r["month_label"],
-                "max_sep_rate_pct": float(max_r.get("monthly_sep_rate_pct") or 0.0),
+                "max_sep_rate_pct": (float(max_r.get("monthly_sep_rate_pct") or 0.0)
+                                     if suppress_scalar(int(max_r.get("separations") or 0)) is not None else None),
             }
 
         if split_col:
@@ -517,8 +540,10 @@ class PeopleAnalyticsEngine:
             for r in rows:
                 by_org.setdefault(str(r.get("name") or r.get(split_col) or ""), []).append(r)
             summary = {org: _summarize_months(mrows) for org, mrows in by_org.items()}
+            suppressed += sum(suppress_measures(mrows, _PEOPLE_BEHIND) for mrows in by_org.values())
         else:
             summary = _summarize_months(rows)
+            suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
 
         self._audit(role, "query_monthly_trend", {"departments": department_codes, "sub_agencies": sub_agency_codes}, "allow", {"rows": len(rows)})
         return {
@@ -583,7 +608,9 @@ class PeopleAnalyticsEngine:
                     2
                 ) AS p90_p25_ratio,
                 ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL AND supervisory_tier IN ('Senior Executive', 'Manager / Supervisor')), 0) AS supervisor_median_pay,
-                ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL AND supervisory_tier = 'Individual Contributor'), 0) AS ic_median_pay
+                ROUND(QUANTILE_CONT(annual_pay, 0.50) FILTER (WHERE annual_pay IS NOT NULL AND supervisory_tier = 'Individual Contributor'), 0) AS ic_median_pay,
+                COUNT(annual_pay) FILTER (WHERE supervisory_tier IN ('Senior Executive', 'Manager / Supervisor'))::BIGINT AS _supervisors_paid,
+                COUNT(annual_pay) FILTER (WHERE supervisory_tier = 'Individual Contributor')::BIGINT AS _ics_paid
             FROM employment_latest
             WHERE {where_sql}
             GROUP BY 1, 2
@@ -607,6 +634,9 @@ class PeopleAnalyticsEngine:
             r["supervisor_premium_pct"] = round(100.0 * (sup_p - ic_p) / ic_p, 1) if (sup_p and ic_p) else None
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        # Medians do not add up to a total, so no second cell needs hiding with them.
+        suppress_measures(rows, {"_supervisors_paid": ("supervisor_median_pay", "supervisor_premium_pct"),
+                                 "_ics_paid": ("ic_median_pay", "supervisor_premium_pct")}, complementary=False)
         # Also suppress pay quantiles when 1..4 staff have non-redacted pay even if headcount >= 5
         small_pay_idxs = [i for i, r in enumerate(rows) if isinstance(r.get("pay_reported_hc"), (int, float)) and 0 < r["pay_reported_hc"] < 5]
         if small_pay_idxs:
@@ -956,10 +986,11 @@ class PeopleAnalyticsEngine:
             params.extend(major_functions)
 
         pay_expr = (
-            "ROUND(SUM(pay_sum) / NULLIF(SUM(pay_reported_hc), 0), 0) AS avg_annual_pay,"
+            "ROUND(SUM(pay_sum) / NULLIF(SUM(pay_reported_hc), 0), 0) AS avg_annual_pay, SUM(pay_reported_hc)::BIGINT AS _paid,"
             if role.can_see_pay
             else ""
         )
+        people_expr = "SUM(core_quits_13m)::BIGINT AS _quits, SUM(drp_13m)::BIGINT AS _drp, SUM(hires_13m)::BIGINT AS _hires,"
 
         if group_by in ("series", "sub_function"):
             sql = f"""
@@ -976,7 +1007,7 @@ class PeopleAnalyticsEngine:
                     MAX(match_precision) AS crosswalk_precision,
                     MAX(top_essential_skills) AS top_essential_skills,
                     MAX(top_software_skills) AS top_software_skills,
-                    {pay_expr}
+                    {pay_expr} {people_expr}
                     ROUND(100.0 * SUM(core_quits_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS core_vol_attrition_pct,
                     ROUND(100.0 * SUM(drp_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS drp_takeup_pct,
                     ROUND(100.0 * SUM(hires_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS hiring_rate_pct
@@ -1009,7 +1040,7 @@ class PeopleAnalyticsEngine:
                           / NULLIF(SUM(hc_end), 0), 1) AS high_ai_share_pct,
                     ROUND(SUM(COALESCE(job_zone, 0) * hc_end)
                           / NULLIF(SUM(CASE WHEN job_zone IS NOT NULL THEN hc_end ELSE 0 END), 0), 2) AS role_complexity_jz,
-                    {pay_expr}
+                    {pay_expr} {people_expr}
                     ROUND(100.0 * SUM(core_quits_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS core_vol_attrition_pct,
                     ROUND(100.0 * SUM(drp_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS drp_takeup_pct,
                     ROUND(100.0 * SUM(hires_13m) / NULLIF((SUM(hc_start) + SUM(hc_end)) / 2.0, 0), 2) AS hiring_rate_pct,
@@ -1034,6 +1065,10 @@ class PeopleAnalyticsEngine:
             pay_redacted = True
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        suppressed += suppress_measures(rows, {
+            "_quits": ("core_vol_attrition_pct",), "_drp": ("drp_takeup_pct",), "_hires": ("hiring_rate_pct",),
+            "_paid": ("avg_annual_pay",),
+        })
         self._audit(role, "query_skills_ai", {"group_by": group_by, "departments": department_codes}, "allow", {"rows": len(rows), "suppressed": suppressed})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
@@ -1170,7 +1205,7 @@ class PeopleAnalyticsEngine:
             role, department_codes=department_codes, sub_agency_codes=sub_agency_codes
         )
         pay_sql = (
-            "ROUND(SUM(pay_sum) FILTER (period='202609') / NULLIF(SUM(pay_reported_hc) FILTER (period='202609'), 0), 0) AS avg_annual_pay,"
+            "ROUND(SUM(pay_sum) FILTER (period='202609') / NULLIF(SUM(pay_reported_hc) FILTER (period='202609'), 0), 0) AS avg_annual_pay, SUM(pay_reported_hc) FILTER (period='202609')::BIGINT AS _paid,"
             if role.can_see_pay
             else ""
         )
@@ -1205,6 +1240,7 @@ class PeopleAnalyticsEngine:
                 r["share_pct"] = round(100.0 * r["headcount"] / total_hc, 1)
 
         suppressed, pay_redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
         self._audit(role, "query_snapshot_cut", {"dimension": dimension}, "allow", {"rows": len(rows), "suppressed": suppressed})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
@@ -1273,7 +1309,8 @@ class PeopleAnalyticsEngine:
                     + (100.0 * drp_exits / NULLIF((hc_start + headcount) / 2.0, 0)) * 0.35
                     + (100.0 * involuntary_rif / NULLIF((hc_start + headcount) / 2.0, 0)) * 0.20,
                     1
-                ) AS restructuring_impact_score
+                ) AS restructuring_impact_score,
+                drp_exits AS _drp, involuntary_rif AS _rif, hires AS _hires, separations AS _seps
             FROM b
             ORDER BY {r_col} {r_dir} NULLS LAST, headcount DESC, code ASC
             LIMIT {int(limit)}
@@ -1284,6 +1321,10 @@ class PeopleAnalyticsEngine:
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        suppressed += suppress_measures(rows, {
+            "_drp": ("drp_takeup_pct",), "_rif": ("involuntary_rif_pct",),
+            "_hires": ("backfill_ratio",), "_seps": ("backfill_ratio",),
+        })
         self._audit(role, "query_restructuring_impact", {"departments": department_codes}, "allow", {"rows": len(rows)})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
@@ -1585,7 +1626,8 @@ class PeopleAnalyticsEngine:
             role, department_codes=department_codes, sub_agency_codes=sub_agency_codes
         )
         pay_sql = (
-            "ROUND(SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) / NULLIF(SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END), 0), 0) AS avg_annual_pay,"
+            "ROUND(SUM(CASE WHEN period = ? THEN pay_sum ELSE 0 END) / NULLIF(SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END), 0), 0) AS avg_annual_pay, "
+            "SUM(CASE WHEN period = ? THEN pay_reported_hc ELSE 0 END)::BIGINT AS _paid,"
             if role.can_see_pay
             else ""
         )
@@ -1607,7 +1649,7 @@ class PeopleAnalyticsEngine:
             SELECT
                 name, hc_start, headcount,
                 ROUND(100.0 * (headcount - hc_start) / NULLIF(hc_start, 0), 1) AS net_change_pct,
-                {"avg_annual_pay," if role.can_see_pay else ""}
+                {"avg_annual_pay, _paid," if role.can_see_pay else ""}
                 hires, separations, core_vol_quits, drp_exits,
                 ROUND(100.0 * hires / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS hiring_rate_pct,
                 ROUND(100.0 * core_vol_quits / NULLIF((hc_start + headcount) / 2.0, 0), 2) AS core_vol_attrition_pct,
@@ -1619,7 +1661,7 @@ class PeopleAnalyticsEngine:
         """
         q_params: list[Any] = [base_p, dyn_e]
         if role.can_see_pay:
-            q_params.extend([dyn_e, dyn_e])
+            q_params.extend([dyn_e] * 3)
         q_params.extend([dyn_s, dyn_e, dyn_s, dyn_e, dyn_s, dyn_e, dyn_s, dyn_e, cut_type, *params, base_p, dyn_e])
 
         with self._connect() as con:
@@ -1640,6 +1682,7 @@ class PeopleAnalyticsEngine:
                 rows = [r for r in rows if str(r.get("name") or "").strip().lower() not in ("unmapped", "unspecified", "")]
 
         suppressed, pay_redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
         self._audit(role, "query_monthly_cut_attrition", {"cut_type": cut_type, "window": window}, "allow", {"rows": len(rows), "suppressed": suppressed})
         out = {
             "layer": "Layer 1 Pre-Aggregated Cube",
@@ -1856,6 +1899,7 @@ class PeopleAnalyticsEngine:
         label = "MAX(occupational_series)" if dimension == "series" else field
         pay = include_pay and role.can_see_pay
         pay_expr = "ROUND(SUM(annual_pay * cnt) / NULLIF(SUM(cnt) FILTER (annual_pay IS NOT NULL), 0), 0)" if pay else "NULL"
+        paid_expr = "(SUM(cnt) FILTER (annual_pay IS NOT NULL))::BIGINT" if pay else "NULL"
         ai_select = ""
         ai_join = ""
         if dimension == "series":
@@ -1908,11 +1952,11 @@ class PeopleAnalyticsEngine:
         sql = f"""
             WITH active AS (
                 SELECT {field} AS code, {label} AS name, SUM(cnt)::BIGINT AS headcount,
-                       {pay_expr} AS avg_annual_pay
+                       {pay_expr} AS avg_annual_pay, {paid_expr} AS _paid
                 FROM employment_latest WHERE {where} GROUP BY 1
             ),
             joined AS (
-                SELECT active.code, active.name, b.hc_start, active.headcount, active.avg_annual_pay,
+                SELECT active.code, active.name, b.hc_start, active.headcount, active.avg_annual_pay, active._paid,
                        ROUND(100.0 * active.headcount / SUM(active.headcount) OVER (),1) AS share_pct,
                        ROUND(100.0 * (active.headcount - b.hc_start) / NULLIF(b.hc_start,0),1) AS net_change_pct
                        {ai_select}
@@ -1932,6 +1976,7 @@ class PeopleAnalyticsEngine:
             columns = [d[0] for d in cur.description]
             rows = [dict(zip(columns, row)) for row in cur.fetchall()]
         suppressed, redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
         self._audit(role, "endpoint_cut", {"dimension": dimension}, "allow",
                     {"rows": len(rows), "suppressed": suppressed, "pay_redacted": redacted})
         caveats = get_relevant_caveats(["opm"] + (["ai"] if dimension == "series" else []), depts)
