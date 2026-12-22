@@ -455,3 +455,19 @@ def test_a_count_of_every_exit_cannot_be_labelled_buyouts(engine):
     assert sql("SUM(cnt)::BIGINT AS drp_exits", "WHERE drp_indicator = 'Y'")["rows"][0]["drp_exits"] == 21125
     assert sql("SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT AS core_quits")["rows"]
     assert "'Deferred Resignation (DRP)'" in sql("SUM(cnt)::BIGINT AS drp_exits", "WHERE drp_indicator = 'Yes'")["note"]
+
+
+def test_running_out_of_budget_mid_answer_says_so(client, monkeypatch):
+    script = iter([call("run_driver_attribution", outcome="core_vol_attrition_pct"), call("attach_visual", kind="chart", source_tool="run_driver_attribution")])
+
+    def generate(self, payload, turn):
+        part = next(script, None)
+        if part is None:
+            raise chat._BudgetReached("cap")
+        return {"role": "model", "parts": [part]}
+
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", generate)
+    body = client.post("/api/chat", json={"message": "Do survey scores predict quits?"}).json()
+    assert body["answer_markdown"].startswith("These survey scores and workforce traits do not predict quit rates")
+    assert "could not be finished" in body["answer_markdown"] and len(body["visuals"]) == 1

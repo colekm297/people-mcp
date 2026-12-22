@@ -518,7 +518,8 @@ class PeopleAnalyticsEngine:
             totals[key] = suppress_scalar(totals[key])
         if _totals_only:
             return {"totals": totals}
-        ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} groups" + (" that pass the filter" if post_filters else "")}
+        ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} groups" + (" that pass the filter" if post_filters else "")
+                  + (", leaving out hidden values" if any(r.get("suppressed") for r in rows) else "")}
         # A hidden value's place in the order would give away its size, so those rows go last, by name.
         rows = [r for r in rows if r.get(sort_col) is not None] + sorted((r for r in rows if r.get(sort_col) is None), key=lambda r: str(r["name"]))
         everything, rows = len(rows), rows[:int(limit)]

@@ -1298,7 +1298,8 @@ class ConversationalAnalyst:
         if result.get("cells_suppressed"):
             result["hidden_note"] = (
                 "Blank values are hidden to protect small groups. Some are larger and hidden only so another cannot be worked out, "
-                "so do not say how many people any of them covers. A blank is not a zero.")
+                "so do not say how many people any of them covers. A blank is not a zero, and a hidden group can be the highest or lowest, "
+                "so write 'highest of the groups shown'.")
         return result
 
     def _attach(self, turn, args):
@@ -2124,7 +2125,8 @@ class ConversationalAnalyst:
             if turn.denied:
                 response = turn.finish(turn.denied, [])
             elif turn.visuals:
-                response = turn.finish(turn.visuals[-1]["title"], [])
+                verdict = next((r["verdict"] for _, _, r in reversed(turn.sources) if isinstance(r.get("verdict"), str)), "")
+                response = turn.finish(f"{verdict} The written answer could not be finished, so only the chart is shown.".strip(), [])
             else:
                 # Never dead-end on "I couldn't verify a complete answer" when governed local routing can answer cleanly.
                 response = self._local_answer(raw_q, history, role, filters=filters)

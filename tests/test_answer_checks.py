@@ -391,6 +391,19 @@ def test_a_hidden_value_is_not_called_zero():
     assert not any("hidden, not zero" in c for c in corrections(prose))
 
 
+def test_the_highest_group_may_be_a_hidden_one():
+    """Quits were highest under one year of tenure, at 15.7%, but that group was hidden and 1 to 3 years was named instead."""
+    rows = [{"name": "1-3 yrs", "headcount": 95466, "core_vol_attrition_pct": 8.24}, {"name": "3-5 yrs", "headcount": 114625, "core_vol_attrition_pct": 5.68},
+            {"name": "Under 1 yr", "headcount": None, "core_vol_attrition_pct": None, "suppressed": True}]
+    prose = "Staff with 1 to 3 years of tenure have the highest quit rate, at 8.24%, as of September 2026."
+    hiding = source(rows=rows, cells_suppressed=1)
+    assert any("of the groups shown" in c for c in corrections(prose, hiding))
+    assert "cover only the groups shown" in settle(prose, hiding)
+    said = "Of the groups shown, staff with 1 to 3 years have the highest quit rate, at 8.24%, as of September 2026."
+    assert settle(said, hiding) == said
+    assert "groups shown" not in settle(prose, source(rows=rows[:2]))
+
+
 def test_the_hiding_rule_can_be_explained_whole():
     rule = "A value is hidden when it rests on fewer than 5 people, plus a second one so the first cannot be worked out."
     assert checks.settle(rule, [], _short_name, _ENTITY_ALIASES, "", "Why is that blank?") == rule

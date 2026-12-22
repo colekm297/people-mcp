@@ -775,6 +775,24 @@ def _hidden_called_zero(prose: str, sources: list[Source]) -> list[str]:
     return [s for s in _sentences(prose) if _REST_ZERO.search(s)] if any(r.get("cells_suppressed") for _, _, r in sources) else []
 
 
+_ONLY_SHOWN = "Some groups are hidden to protect small groups, so highest and lowest cover only the groups shown."
+
+
+def _ranks_past_hidden(prose: str, sources: list[Source]) -> bool:
+    """A "highest" read off a table where another group's value is hidden and could be higher."""
+    if re.search(r"\b(?:groups?|bureaus|functions|departments|those|values) shown\b|\bhidden\b", prose, re.IGNORECASE):
+        return False
+    rows = [r for _, _, result in sources if result.get("cells_suppressed") for r in result.get("rows") or [] if isinstance(r, dict)]
+    for sentence in _sentences(prose):
+        top = _TOP.search(sentence)
+        number = next((m for m in _NUMBER.finditer(sentence) if top and m.start() >= top.end() and not _trivial(m)), None)
+        if number:
+            keys = {k for row in rows for k, v in row.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and _same(v, number[1], number[2] or "")}
+            if any(k in row and row[k] is None for k in keys for row in rows if k.endswith("_pct")):
+                return True
+    return False
+
+
 # "a 35% chance of random variation", for how often shuffled bureaus look this uneven
 _CHANCE = re.compile(r"\*{0,2}(\d+(?:\.\d+)?%)\*{0,2}\s+(?:chance|probability|likelihood)\b(?:\s+(?:of|that)\b[^.,;()\n]*)?", re.IGNORECASE)
 
@@ -816,6 +834,7 @@ def problems(
             *(["No data was queried, only definitions and advice. Drop the statements about what the data or records show, or query the data first."]
               if _unbacked_findings(prose, sources) else []),
             *(["Some of the other values are hidden, not zero. Say the rest are zero or hidden."] if _hidden_called_zero(prose, sources) else []),
+            *(["A hidden group could be higher or lower. Say 'of the groups shown'."] if _ranks_past_hidden(prose, sources) else []),
             *([skipped] if (skipped := _skipped_in_ranking(prose, sources, short_name, aliases, asked)) else []),
             *list(dict.fromkeys(found))[:5]]
 
@@ -873,6 +892,8 @@ def settle(
         prose = f"{prose.rstrip()}\n\n{_HIDDEN_NOTE}"
     for sentence in _hidden_called_zero(prose, sources):
         prose = prose.replace(sentence, _REST_ZERO.sub(lambda m: f"{m[1]}{m[2]} or a value hidden to protect small groups", sentence))
+    if _ranks_past_hidden(prose, sources):
+        prose = f"{prose.rstrip()}\n\n{_ONLY_SHOWN}"
     if any(name == "run_threshold_analysis" for name, _, _ in sources):
         prose = _CHANCE.sub(r"\1 of random shuffles look this uneven", prose)
     verdict = _missing_verdict(prose, sources)
