@@ -1925,3 +1925,10 @@ def test_offline_refusals_are_answers_not_server_errors(client, message, role, f
     assert response.status_code == 200
     assert response.json()["answer_markdown"].startswith("I can't answer that as asked.")
     assert response.json()["visuals"] == []
+
+
+def test_refused_bureau_diagnostic_is_in_the_audit_log(engine, tmp_path):
+    with pytest.raises(AnalyticsAccessDenied):
+        engine.run_bureau_diagnostic(get_role("noaa_manager"), "TR93")
+    entry = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[-1])
+    assert entry["tool"] == "run_bureau_diagnostic" and entry["denied"] and entry["caller"]["id"] == "noaa_manager"

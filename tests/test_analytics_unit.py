@@ -213,3 +213,12 @@ def test_measures_resting_on_a_few_people_are_blanked_with_a_complement() -> Non
     assert [r["avg_annual_pay"] for r in rows] == [None, 80000, None, None]
     assert [r["headcount"] for r in rows] == [900, 800, 700, 600]
     assert all("_paid" not in r for r in rows)
+
+
+def test_every_setting_in_the_dockerfile_is_read_by_the_code() -> None:
+    import re
+
+    root = Path(__file__).resolve().parent.parent
+    names = set(re.findall(r"PEOPLE_ANALYTICS_[A-Z_]+", (root / "Dockerfile").read_text()))
+    code = "".join(p.read_text() for p in (root / "people_mcp").rglob("*.py"))
+    assert names and not [n for n in names if f'"{n}"' not in code]

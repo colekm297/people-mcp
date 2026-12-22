@@ -1821,7 +1821,11 @@ class PeopleAnalyticsEngine:
         from .drivers import diagnose_bureau
         with self._connect() as con:
             s2d = self._sub_to_dept(con)
-            check_org_scope(role, sub_agency_codes=[sub_agency_code], sub_to_dept=s2d)
+            try:
+                check_org_scope(role, sub_agency_codes=[sub_agency_code], sub_to_dept=s2d)
+            except AnalyticsAccessDenied as exc:
+                self._audit(role, "run_bureau_diagnostic", {"sub_agency_code": sub_agency_code}, "deny", reason=str(exc))
+                raise
             res = diagnose_bureau(con, sub_agency_code, outcome=outcome, quarter=quarter)
         self._audit(role, "run_bureau_diagnostic", {"sub_agency_code": sub_agency_code, "outcome": outcome}, "allow", {"rows": 1})
         return {
