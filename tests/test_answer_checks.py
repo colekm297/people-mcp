@@ -134,7 +134,60 @@ def test_respectively_is_checked_in_order():
     wrong = right.replace("-11.7%", "-9.5%")
     assert corrections(right, source(rows=rows)) == []
     assert corrections(wrong, source(rows=rows)) == [
-        "-9.5% is net_change_pct for Mathematics Occupations, not for Science Occupations. For Science Occupations it is -11.7."]
+        "-9.5% is net_change_pct for Mathematics Occupations, not for Science Occupations. The right pairs on net_change_pct: "
+        "Science Occupations -11.7; Engineering Occupations -11.2; All Other Occupations -10.3."]
+    assert settle(wrong, source(rows=rows)).startswith(right)
+
+
+BUREAUS = [{"name": name, "net_change": change, "net_change_pct": pct, "headcount": end, "hc_start": end - change} for name, change, pct, end in (
+    ("INTERNAL REVENUE SERVICE", -24189, -25.3, 71533), ("UNITED STATES ARMY FUTURES COMMAND", -15898, -99.1, 147),
+    ("U.S. ARMY TRAINING AND DOCTRINE COMMAND", -10489, -71.3, 4222), ("NAVAL FACILITIES ENGINEERING COMMAND", -10192, -50.1, 10150),
+    ("TRANSPORTATION SECURITY ADMINISTRATION", -6761, -10.6, 57000), ("FOREST SERVICE", -4066, -12.4, 28700))]
+ARMY = "Army Futures Command and Army Training and Doctrine Command"
+
+
+@pytest.mark.parametrize("prose", [
+    f"{ARMY} fell by 15,898 and 10,489.",
+    f"{ARMY} fell by 15,898 (99.1%) and 10,489 (71.3%), respectively.",
+    f"{ARMY.replace(' and Army T', ', Army T')} and Naval Facilities Engineering Command fell by 15,898, 10,489 and 10,192.",
+    "The IRS lost 24,189, followed by Army Futures Command at 15,898 and the Forest Service at 4,066.",
+    "Losses were 24,189 at the IRS, 15,898 at Army Futures Command and 4,066 at the Forest Service.",
+    "The IRS fell more than TSA, by 24,189.",
+    "The IRS lost 24,189 employees, more than the 6,761 at TSA.",
+    "Both the IRS and TSA lost over 6,000 people, 30,950 combined.",
+    "Losses ranged from 4,066 to 24,189 at the Forest Service and the IRS.",
+    "The IRS went from 95,722 to 71,533 employees, while TSA went from 63,761 to 57,000.",
+    "- **TSA:** fell 6,761.\n- **Other bureaus** fell 15,898 and more.",
+    "The Coast Guard Command and TSA lost 15,898 and 6,761 respectively.",  # the first body is not in the table, so nothing is certain
+])
+def test_figures_beside_their_own_names_are_left_alone(prose):
+    assert corrections(prose, source(rows=BUREAUS)) == []
+
+
+@pytest.mark.parametrize("wrong,right", [
+    # The answer that reached a reader: "United States" and "U.S." hid both names from the first version of this check.
+    ("- **United States Army Futures Command & U.S. Army Training and Doctrine Command:** Declines of **10,489** and **10,489** respectively.",
+     "Declines of **15,898** and **10,489** respectively."),
+    (f"{ARMY} fell by 10,489 and 15,898.", "fell by 15,898 and 10,489."),
+    (f"{ARMY} fell by 15,898 (71.3%) and 10,489 (99.1%).", "fell by 15,898 (99.1%) and 10,489 (71.3%)."),
+    ("The IRS lost 24,189, followed by Army Futures Command at 10,489 and the Forest Service at 4,066.", "Army Futures Command at 15,898"),
+    ("Losses were 24,189 at the IRS, 4,066 at Army Futures Command and 15,898 at the Forest Service.",
+     "24,189 at the IRS, 15,898 at Army Futures Command and 4,066 at the Forest Service"),
+    ("The IRS (6,761) and TSA (24,189) lost the most.", "The IRS (24,189) and TSA (6,761) lost the most."),
+    ("**IRS:** Headcount fell sharply. It lost 6,761 people.", "It lost 24,189 people."),
+    ("- **TSA**\n  - Net change: 15,898", "- Net change: 6,761"),
+])
+def test_a_right_figure_beside_the_wrong_name_is_put_right(wrong, right):
+    assert corrections(wrong, source(rows=BUREAUS))
+    out = settle(wrong, source(rows=BUREAUS))
+    assert right in out and corrections(out, source(rows=BUREAUS)) == []
+
+
+def test_a_drop_missing_from_the_records_is_not_blamed_on_exits():
+    rows = [{**BUREAUS[3], "change_not_in_records": -8100}, {**BUREAUS[0], "change_not_in_records": -1407}]
+    out = settle("Naval Facilities Engineering Command fell by 10,192 due to combined voluntary exits and retirements. "
+                 "The IRS fell by 24,189 due to buyouts.", source(rows=rows))
+    assert "Naval Facilities Engineering Command fell by 10,192." in out and "24,189 due to buyouts" in out
 
 
 def test_involuntary_exits_are_not_called_layoffs():
@@ -195,12 +248,88 @@ def test_figures_already_in_the_conversation_are_allowed():
 
 # --- everything else --------------------------------------------------------------------
 
-def test_a_failed_model_is_not_sold_as_a_prediction():
-    note = "In-sample R-squared 0.51 but 5-fold out-of-sample R-squared -0.20: the model does no better than guessing."
-    drivers = [("run_driver_attribution", {}, {"drivers": [], "cv_r_squared": -0.2, "r_squared": 0.51, "fit_quality_note": note})]
-    assert note in corrections("Yes, engagement strongly predicts who quits.", drivers)[0]
-    assert settle("Yes, engagement strongly predicts who quits.", drivers).startswith(note)
-    assert corrections("Engagement is linked to quits, but the model does not predict them.", drivers) == []
+VERDICT = "These survey scores do not predict quit rates across these 86 bureaus."
+NOBODY = "Each data point is a bureau, not a person, so these results cannot say which employees quit."
+FAILED = [("run_driver_attribution", {}, {
+    "drivers": [], "supports_factor_list": False, "fit_quality": "Not predictive", "verdict": VERDICT, "cv_r_squared": -0.02, "unit_note": NOBODY,
+    "relationships": [{"factor_label": "Overall Engagement (EEI)", "correlation_r": -0.29, "ci_low": -0.54, "ci_high": -0.05}]})]
+WEAK = [("run_driver_attribution", {}, {
+    "drivers": [{"factor_label": "Senior Leadership Trust", "outcome_pp_per_sd": 0.31}], "supports_factor_list": True, "fit_quality": "Weak",
+    "verdict": "This is a weak fit.", "cv_r_squared": 0.25, "unit_note": NOBODY})]
+
+
+@pytest.mark.parametrize("claim", [
+    "Yes, engagement strongly predicts who quits.",
+    "Supervisor effectiveness and workload exert a much stronger downward pull on quits.",
+    "Higher AI exposure increases turnover.",
+    "Turnover is driven more by supervisor effectiveness than by engagement.",
+    "Workload is the strongest predictor of quits.",
+])
+def test_a_failed_model_supports_no_cause_and_no_ranking(claim):
+    assert corrections(claim, FAILED)
+    out = settle(claim, FAILED)
+    assert out.startswith(VERDICT) and claim not in out
+
+
+def test_an_honest_reading_of_a_failed_model_is_left_alone():
+    prose = ("No. Survey scores do not predict quits across these bureaus. Bureaus with higher engagement tended to have lower quit rates "
+             "(r = -0.29, 95% range -0.54 to -0.05), but that does not show what drives them.")
+    assert corrections(prose, FAILED) == [] and settle(prose, FAILED) == prose
+
+
+def test_a_weak_fit_is_called_weak():
+    assert settle("Leadership trust goes with higher buyout rates (+0.31 pp per SD).", WEAK).startswith("This is a weak fit.")
+    fine = "The fit is weak. Leadership trust goes with higher buyout rates (+0.31 pp per SD)."
+    assert settle(fine, WEAK) == fine
+    assert "increases" not in settle("The fit is weak. Leadership trust increases buyouts by 0.31 pp per SD.", WEAK)
+
+
+def test_a_question_about_who_is_told_the_data_are_bureaus():
+    def answer(asked, prose=VERDICT):
+        return checks.settle(prose, FAILED, _short_name, _ENTITY_ALIASES, "", asked)
+    assert answer("Does low engagement predict who quits?").endswith(NOBODY)
+    assert answer("Do survey scores predict quits?") == VERDICT
+    said = f"{VERDICT} They describe bureaus, not which people quit."
+    assert answer("Which employees quit?", said) == said
+
+
+def test_quartiles_scatters_and_bureau_comparisons_carry_their_verdict():
+    curve = [("run_threshold_analysis", {}, {"ok": True, "bins": [], "shape": "no_clear_pattern", "summary": "There is no clear pattern."})]
+    assert settle("Quits are highest in the lowest quartile.", curve).startswith("There is no clear pattern.")
+    assert settle("Workload shows no tipping point.", curve) == "Workload shows no tipping point."
+    line = {"r": -0.1, "r_low": -0.3, "r_high": 0.1, "reading": "The range includes zero, so this does not show a relationship."}
+    assert settle("Higher trust goes with fewer quits.", [("query_bureau_scatter", {}, {"trendline": line})]).endswith(line["reading"])
+    bureau = [("run_bureau_diagnostic", {}, {"ok": True, "supports_factor_list": False, "profile": [], "profile_note": "These are differences, not reasons."})]
+    assert settle("Census has fewer permanent staff than the average bureau.", bureau).endswith("not reasons.")
+
+
+def test_cause_words_outside_the_model_tools_are_not_policed():
+    prose = "Buyouts reduced headcount at Labor, which made 626 hires by September 2026."
+    assert corrections(prose) == []
+
+
+# --- hidden values ----------------------------------------------------------------------
+
+HIDDEN = source(cells_suppressed=2)
+
+
+@pytest.mark.parametrize("claim,left", [
+    ("Labor's layoffs are suppressed because it has fewer than 5 employees.", "Labor's layoffs are suppressed to protect small groups."),
+    ("Labor (fewer than five layoffs) is blank.", "Labor (hidden to protect small groups) is blank."),
+    ("Labor is hidden (n < 5).", "Labor is hidden to protect small groups."),
+    ("Labor had under 5 layoffs.", "Some values are hidden to protect small groups."),
+])
+def test_an_answer_never_says_how_many_people_a_hidden_value_covers(claim, left):
+    prose = f"Commerce made 5,022 hires by September 2026. {claim}"
+    assert any("hidden value covers" in c for c in corrections(prose, HIDDEN))
+    out = settle(prose, HIDDEN)
+    assert left in out and "5 " not in out.replace("5,022 ", "") and "five" not in out
+
+
+def test_the_hiding_rule_can_be_explained_whole():
+    rule = "A value is hidden when it rests on fewer than 5 people, plus a second one so the first cannot be worked out."
+    assert checks.settle(rule, [], _short_name, _ENTITY_ALIASES, "", "Why is that blank?") == rule
+    assert "fewer" not in checks.settle("It is blank because fewer than 5 people were hired.", [], _short_name, _ENTITY_ALIASES, "", "Why is that blank?")
 
 
 def test_a_tool_whose_summary_is_a_sentence_does_not_crash_the_checks():

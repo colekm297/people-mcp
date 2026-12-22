@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from itertools import combinations
 from typing import Any, NamedTuple
 
@@ -57,6 +58,19 @@ _DRIVEN_BY_FLOW = re.compile(
     r"(?:hir\w+|separations?|exits?|departures?|attrition)\b[^.;\n]*?(?=[.;\n]|,\s+(?:while|and|but|with)\b|$)", re.IGNORECASE)
 
 
+# "10,192 personnel due to combined exits and retirements", at a bureau whose drop is not in the exit records.
+_DUE_TO_EXITS = re.compile(
+    r",?\s*\b(?:(?:largely|mainly|mostly|primarily|partly|heavily|entirely)\s+)?(?:driven by|due to|because of|owing to|caused by|as a result of|fueled by)\s+"
+    r"[^.;,\n]*?\b(?:exits?|separations?|departures?|retirements?|quits?|resignations?|attrition|buyouts?)\b[^.;,\n]*", re.IGNORECASE)
+
+
+def _unrecorded_changes(sources: list[Source]) -> list[int]:
+    """Headcount changes of rows where most of the change is missing from the hire and exit records."""
+    return [row["net_change"] for _, _, r in sources for row in r.get("rows") or [] if isinstance(row, dict)
+            and isinstance(row.get("net_change"), int) and isinstance(row.get("change_not_in_records"), int)
+            and abs(row["change_not_in_records"]) > 0.5 * abs(row["net_change"])]
+
+
 def _has(prose: str, number: int) -> bool:
     return bool(number) and re.search(rf"(?<![\d,.]){abs(number):,}(?![\d,]*\d)", prose) is not None
 
@@ -69,6 +83,9 @@ def reconcile(prose: str, sources: list[Source]) -> str:
     found = list(_reconciliations(sources))
     if found and all(abs(gap) > 0.5 * abs(net) for net, _, gap, _ in found):
         prose = "".join(_DRIVEN_BY_FLOW.sub("", s) if any(_has(s, net) for net, *_ in found) else s
+                        for s in re.split(r"((?<=[.!?])\s+|\n)", prose))
+    if missing := _unrecorded_changes(sources):
+        prose = "".join(_DUE_TO_EXITS.sub("", s) if any(_has(s, net) for net in missing) else s
                         for s in re.split(r"((?<=[.!?])\s+|\n)", prose))
     if not (_HIRES.search(prose) and _EXITS.search(prose) and any(gap for _, _, gap, _ in found)):
         return prose
@@ -202,6 +219,32 @@ def _numbers(node: Any) -> Iterator[float]:
         yield from (float(m[1].replace(",", "")) for m in _NUMBER.finditer(node))
 
 
+class _Mention(NamedTuple):
+    start: int
+    end: int
+    label: str
+
+
+_SERVICE = re.compile(r"^(?:the |united states |u\.s\. |us )+")
+
+
+def _spoken_forms(name: str) -> Iterator[str]:
+    """How a name is written in prose: without "United States" or its acronym, or as the acronym alone."""
+    full = _norm(name)
+    acronym = re.search(r"\(([A-Z][A-Z0-9]{2,})\)", name)
+    if acronym:
+        yield acronym[1].lower()
+    bare = re.sub(r"\s*\([^)]*\)", "", full).strip()
+    for form in (full, bare, _SERVICE.sub("", bare)):
+        yield form
+
+
+@lru_cache(maxsize=4096)
+def _name_pattern(name: str) -> re.Pattern[str]:
+    words = [r"(?:and|&)" if w == "and" else re.escape(w).replace("'", "['’]") for w in name.split()]
+    return re.compile(r"(?<!\w)" + r"[\s*_]+".join(words) + r"s?(?!\w)", re.IGNORECASE)
+
+
 class _Table:
     """The turn's rows by name, and every number that belongs to no single row."""
 
@@ -222,9 +265,9 @@ class _Table:
                 self.rows.setdefault(label, []).append(row)
                 self.columns.update(row)
                 known = [label, short_name(label), *aliases.get(str(row.get("code") or row.get("sub_agency_code") or row.get("department_code") or ""), [])]
-                for name in known:
-                    if len(name) > 1:
-                        self.names[_norm(name)] = label
+                for form in (f for name in known for f in _spoken_forms(name)):
+                    if len(form) > 1:
+                        self.names.setdefault(form, label)
             self.totals.update(_dict(result.get("totals")))
             for side in ("highest", "lowest"):
                 for key, top in _dict(result.get(side)).items():
@@ -240,15 +283,17 @@ class _Table:
             if len(words) == 2 and words[1] in _GENERIC and words[0] not in _GENERIC and firsts.count(words[0]) == 1:
                 self.names.setdefault(words[0], label)
 
-    def named(self, sentence: str) -> list[str]:
-        """Rows named in a sentence, in order. Longest names match first, so Defense is not found inside Defense Logistics Agency."""
-        text, found = _norm(sentence), []
+    def mentions(self, sentence: str) -> list[_Mention]:
+        """Rows named in a sentence, where they are named. Longest names match first, so Defense is not found inside Defense Logistics Agency."""
+        text, found = sentence, []
         for name in sorted(self.names, key=len, reverse=True):
-            pattern = rf"(?<![\w]){re.escape(name)}s?(?![\w])"
-            if m := re.search(pattern, text):
-                text = re.sub(pattern, lambda hit: " " * len(hit[0]), text)
-                found.append((m.start(), self.names[name]))
-        return list(dict.fromkeys(label for _, label in sorted(found)))
+            for m in _name_pattern(name).finditer(text):
+                found.append(_Mention(m.start(), m.end(), self.names[name]))
+                text = text[:m.start()] + "\0" * (m.end() - m.start()) + text[m.end():]
+        return sorted(found)
+
+    def named(self, sentence: str) -> list[str]:
+        return list(dict.fromkeys(m.label for m in self.mentions(sentence)))
 
     def hinted(self, label: str, sentence: str, short_name: Callable[[str], str]) -> bool:
         """True when a distinctive word of the row's name is there: "Science" for Science Occupations."""
@@ -261,13 +306,15 @@ class _Table:
         out: dict[str, list[str]] = {}
         for label, rows in self.rows.items():
             keys = [k for row in rows for k, v in row.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and _same(v, shown, unit)]
-            if keys:
+            if unit == "%":
+                keys += ["backfill_ratio" for row in rows if isinstance(row.get("backfill_ratio"), (int, float)) and _same(100 * row["backfill_ratio"], shown, unit)]
+            if keys and label:
                 out[label] = keys
         return out
 
 
 def _sentences(prose: str) -> list[str]:
-    return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z*\-•])|\n", prose) if s.strip()]
+    return [s for s in re.split(r"(?<=[.!?])(?<!\bU\.S\.)(?<!\bD\.C\.)(?<!\bvs\.)\s+(?=[A-Z*\-•])|\n", prose) if s.strip()]
 
 
 _PLAIN_KEYS = {
@@ -282,6 +329,77 @@ class _Error(NamedTuple):
     sentence: str
     correction: str
     repaired: str | None  # the sentence with the right figure, when that is certain
+    certain: bool = True  # False when the wording could be read another way: worth asking about, not worth deleting
+
+
+# "A, B and C": nothing between two names but list punctuation. An acronym may follow a name.
+_LISTED = re.compile(r"^[\s,*_/]*(?:\([A-Z0-9&-]{2,}\))?[\s,*_/]*(?:(?:and|or|plus|as well as|along with)\b|&)?[\s*_]*(?:the\b|both\b)?[\s*_]*(?:U\.S\.)?[\s*_]*$", re.IGNORECASE)
+# "15,898 and 10,489", "15,898 (99.1%) and 10,489 (40.2%)"
+_LISTED_FIGURES = re.compile(r"^[\s*_%xpp]*(?:employees|people|staff|workers|personnel)?[\s*_]*(?:\([^)]*\))?[\s*_,]*(?:and|&)?[\s*_]*(?:by\s+)?[\s*_]*[-+−–]?\$?$", re.IGNORECASE)
+# "24,189 employees at the IRS": the figure belongs to the name after it.
+_OF_NEXT = re.compile(r"^[\s*_%)]*(?:pp\b|x\b)?\s*(?:[a-z]+\s+){0,3}?(?:in|at|for|from|by|of|within|among|during)\s+(?:both\s+)?(?:the\s+)?[\s*_]*(?:U\.S\.\s*)?$|^[\s*_%]*\($", re.IGNORECASE)
+_RANGE = re.compile(r"\b(?:between|from|ranging)\b[^.;]{0,30}$", re.IGNORECASE)
+# A name the tools did not return, such as a bureau outside the rows shown.
+_OTHER_BODY = re.compile(
+    r"\b(?:[A-Z][\w.'-]*\s+(?:(?:of|and|the|for|&)\s+)*)+(?:Command|Service|Agency|Administration|Bureau|Office|Cent(?:er|re)s?|Department|Institutes?|"
+    r"Corps|Activity|Fleet|Systems?|Forces?|Guard|Division)\b|\b(?!DRP|OPM|FEVS|RIFs?|STEM|EEI|SES|FY|CI|SD|USD)[A-Z][A-Z0-9]{2,}\b")
+
+
+def _runs(sentence: str, mentions: list[_Mention]) -> list[tuple[int, int, list[str]]]:
+    """Names listed together, as one group each."""
+    runs: list[tuple[int, int, list[str]]] = []
+    for m in mentions:
+        if runs and _LISTED.match(sentence[runs[-1][1]:m.start]):
+            start, _, labels = runs[-1]
+            runs[-1] = (start, m.end, labels if m.label in labels else [*labels, m.label])
+        else:
+            runs.append((m.start, m.end, [m.label]))
+    return runs
+
+
+def _claims(sentence: str, mentions: list[_Mention], figures: list[re.Match]) -> list[tuple[list[str], bool]]:
+    """For each figure, the names it could belong to, and whether the wording settles it.
+
+    Two names and two figures in a row pair off in order, with or without "respectively". Otherwise a
+    figure belongs to the names just before it, or to the name after it in "24,189 at the IRS".
+    """
+    runs = _runs(sentence, mentions)
+    if not runs:
+        return [([], False) for _ in figures]
+    home: list[tuple[int, bool]] = []
+    for i, f in enumerate(figures):
+        before = max((k for k, run in enumerate(runs) if run[1] <= f.start()), default=None)
+        after = before + 1 if before is not None else 0
+        reach = min(figures[i + 1].start() if i + 1 < len(figures) else len(sentence), len(sentence))
+        to_next = after < len(runs) and runs[after][0] <= reach and _OF_NEXT.match(sentence[f.end():runs[after][0]]) is not None
+        if before is None or to_next:
+            home.append((after if after < len(runs) else before, to_next))
+        else:
+            # "A fell more than B, by 24,189": B is nearer, but nothing has been said about A yet.
+            unit = f[2] or ""
+            told = before == 0 or any(runs[before - 1][1] <= g.start() < runs[before][0] and (g[2] or "") == unit for g in figures)
+            home.append((before, told))
+    out: list[tuple[list[str], bool]] = []
+    for i, f in enumerate(figures):
+        if i and re.fullmatch(r"[\s*_%]*(?:[a-z]+\s+){0,2}\([\s*_]*[-+−–]?\$?", sentence[figures[i - 1].end():f.start(1)]):
+            out.append(out[-1])  # "15,898 (99.1%)" is one claim about one name
+            continue
+        k, settled = home[i]
+        labels = runs[k][2]
+        if len(labels) == 1:
+            nearby = [*labels, *(runs[k - 1][2] if k and not settled else [])]
+            out.append((nearby, settled))
+            continue
+        same = [j for j, g in enumerate(figures) if home[j][0] == k and (g[2] or "") == (f[2] or "")]
+        said_in_order = "respectively" in sentence.lower()
+        in_a_row = all(_LISTED_FIGURES.match(sentence[figures[a].end(1) + len(figures[a][2] or ""):figures[b].start(1)]) for a, b in zip(same, same[1:]))
+        if len(same) == len(labels) and (said_in_order or in_a_row) and not _RANGE.search(sentence[:figures[same[0]].start()]):
+            out.append(([labels[same.index(i)]], True))
+        elif said_in_order and len(same) % len(labels) == 0:
+            out.append(([labels[same.index(i) % len(labels)]], True))
+        else:
+            out.append((labels, False))
+    return out
 
 
 def _trivial(number: re.Match) -> bool:
@@ -320,74 +438,125 @@ def row_errors(
     """
     table = _Table(sources, short_name, aliases)
     known = [*table.shared, *_numbers(said), *(v for rows in table.rows.values() for v in _numbers(rows))]
+    known += [100 * row["backfill_ratio"] for rows in table.rows.values() for row in rows if isinstance(row.get("backfill_ratio"), (int, float))]  # "replaced 18% of exits"
+    loose = [*table.shared, *_numbers(said)]
     errors: list[_Error] = []
-    for sentence in _sentences(prose):
-        everyone = table.named(sentence)
-        plain = _norm(sentence)
-        cuts = [0, *(m.end() for m in _CLAUSES.finditer(sentence)), len(sentence)]
-        found = [m for m in _NUMBER.finditer(sentence) if not _trivial(m)]
-        values = [float(m[1].replace(",", "")) for m in found]
-        for i, m in enumerate(found):
-            shown, unit = m[1], m[2] or ""
-            hedged = _HEDGED.search(sentence[:m.start()]) is not None
-            left, right = next((a, b) for a, b in zip(cuts, cuts[1:]) if a <= m.start() < b)
-            clause = sentence[left:right]
-            subjects = table.named(clause) or (everyone if len(cuts) == 2 else [])
-            if "respectively" in clause.lower():
-                # "Science and Engineering fell 11.7% and 11.2%, respectively": hold each number to its own name.
-                here = [x for x in found if left <= x.start() < right]
-                if len(here) == len(subjects):
-                    subjects = [subjects[here.index(m)]]
-            if len(subjects) == 1 and not unit and _LOSS.search(sentence[:m.start(1)]):
-                # "falling by 912,131" when that is how many people are left
-                for row in table.rows[subjects[0]]:
-                    change = _change(row)
-                    if change and any(_same(row.get(k) or 0, shown, "") for k in ("headcount", "hc_start")) and not _same(change, shown, ""):
-                        errors.append(_Error(sentence, f"{shown} is the headcount of {short_name(subjects[0])}. The change is {change:+,}.",
-                                             sentence[:m.start(1)] + f"{abs(change):,}" + sentence[m.end(1):]))
-                        break
-            if _LAYOFF.search(sentence) and "reductions_in_force" in table.columns:
-                broad = [*([table.totals.get("total_involuntary_rif")] if table.totals else []),
-                         *(row.get("involuntary_rif") for rows in table.rows.values() for row in rows)]
-                narrow = [*([table.totals.get("total_reductions_in_force")] if table.totals else []),
-                          *(row.get("reductions_in_force") for rows in table.rows.values() for row in rows)]
-                wide = re.search(r"\binvoluntar|\bterminat|\bexpired", clause, re.IGNORECASE)
-                if any(v and _same(v, shown, unit) for v in broad) and not any(v and _same(v, shown, unit) for v in narrow) and not wide:
-                    errors.append(_Error(
-                        sentence, f"{shown} is all involuntary exits, mostly terminations and expired appointments. Layoffs are "
-                        f"reductions_in_force only, {table.totals.get('total_reductions_in_force') or 'suppressed'} in total.", None))
-                    continue
-            if not any(_same(v, shown, unit) for v in known):
-                near = hedged and "averag" not in plain and any(
-                    abs(abs(v) / scale - values[i]) <= 0.03 * values[i] for v in known for scale in _SCALE.get(unit.lower(), (1.0,)))
-                same_unit = [values[j] for j, x in enumerate(found) if j != i and (x[2] or "") == unit]
-                combined = any(_same(sum(table.rows[s][0].get(k) or 0 for s in everyone), shown, unit)
-                               for k, v in (table.rows[everyone[0]][0].items() if len(everyone) > 1 else ()) if isinstance(v, (int, float)))
-                if not near and not combined and not _derived(
-                        shown, unit, [v for j, v in enumerate(values) if j != i], same_unit):
-                    errors.append(_Error(sentence, f"{m[0].strip()} is not in any tool result. Use a figure a tool returned, or leave it out.", None))
+    parent: tuple[int, list[str]] = (0, [])
+    for line in prose.split("\n"):
+        # "**IRS:** It lost 24,189. Separations reached 27,720." keeps talking about the IRS, and so do bullets nested under it.
+        indent = len(line) - len(line.lstrip())
+        carried = parent[1] if indent > parent[0] else []
+        for sentence in _sentences(line):
+            mentions = table.mentions(sentence)
+            everyone = list(dict.fromkeys(m.label for m in mentions))
+            found = [m for m in _NUMBER.finditer(sentence) if not _trivial(m) and not _LEVEL.match(sentence[m.start():])]
+            errors += _figure_errors(sentence, table, mentions, found, carried, known, loose, short_name)
+            errors += _ranking_errors(sentence, table, everyone, found, short_name)
+            if mentions:
+                carried = everyone if len(everyone) == 1 else []
+        if line.strip() and indent <= parent[0]:
+            parent = (indent, carried)
+    return errors
+
+
+# A sentence that goes on about the name before it: "It lost 24,189", or a nested "- Net change: -24,189".
+_STILL = re.compile(r"\s*(?:[-*•]\s+)?[*_]*(?:(?:it|its|the (?:bureau|agency|department|command))\b|(?:net change|headcount|hires|separations|exits|quits|buyouts?)[*_]*:)", re.IGNORECASE)
+_AT_LEAST = re.compile(r"\b(?:over|more than|at least|above|exceed\w*|upwards of)\s+\*{0,2}[-\u2212]?\$?$", re.IGNORECASE)
+
+
+_LEVEL = re.compile(r"95%\s+(?:bootstrap\s+)?(?:range|interval|confidence|CI)\b", re.IGNORECASE)  # not a finding
+
+
+def _figure_errors(
+    sentence: str, table: _Table, mentions: list[_Mention], found: list[re.Match], carried: list[str], known: list[float],
+    loose: list[float], short_name: Callable[[str], str],
+) -> list[_Error]:
+    """Each figure against the row it is attached to."""
+    errors: list[_Error] = []
+    plain = _norm(sentence)
+    everyone = list(dict.fromkeys(m.label for m in mentions))
+    cuts = [0, *(m.end() for m in _CLAUSES.finditer(sentence)), len(sentence)]
+    values = [float(m[1].replace(",", "")) for m in found]
+    claims = _claims(sentence, mentions, found) if mentions else [(carried, _STILL.match(sentence) is not None) for _ in found]
+    blanked = sentence
+    for m in mentions:
+        blanked = blanked[:m.start] + " " * (m.end - m.start) + blanked[m.end:]
+    stranger = _OTHER_BODY.search(blanked) is not None
+    for i, m in enumerate(found):
+        shown, unit = m[1], m[2] or ""
+        hedged = _HEDGED.search(sentence[:m.start()]) is not None
+        left, right = next((a, b) for a, b in zip(cuts, cuts[1:]) if a <= m.start() < b)
+        clause = sentence[left:right]
+        subjects, settled = claims[i]
+        if len(subjects) == 1 and settled and not unit and _LOSS.search(sentence[:m.start(1)]):
+            # "falling by 912,131" when that is how many people are left
+            for row in table.rows[subjects[0]]:
+                change = _change(row)
+                if change and any(_same(row.get(k) or 0, shown, "") for k in ("headcount", "hc_start")) and not _same(change, shown, ""):
+                    errors.append(_Error(sentence, f"{shown} is the headcount of {short_name(subjects[0])}. The change is {change:+,}.",
+                                         sentence[:m.start(1)] + f"{abs(change):,}" + sentence[m.end(1):]))
+                    break
+        if _LAYOFF.search(sentence) and "reductions_in_force" in table.columns:
+            broad = [*([table.totals.get("total_involuntary_rif")] if table.totals else []),
+                     *(row.get("involuntary_rif") for rows in table.rows.values() for row in rows)]
+            narrow = [*([table.totals.get("total_reductions_in_force")] if table.totals else []),
+                      *(row.get("reductions_in_force") for rows in table.rows.values() for row in rows)]
+            wide = re.search(r"\binvoluntar|\bterminat|\bexpired", clause, re.IGNORECASE)
+            if any(v and _same(v, shown, unit) for v in broad) and not any(v and _same(v, shown, unit) for v in narrow) and not wide:
+                errors.append(_Error(
+                    sentence, f"{shown} is all involuntary exits, mostly terminations and expired appointments. Layoffs are "
+                    f"reductions_in_force only, {table.totals.get('total_reductions_in_force') or 'suppressed'} in total.", None))
                 continue
-            if table.averages and re.search(r"\baverag", clause, re.IGNORECASE) and "month" in clause.lower() and not any(
-                    _same(v, shown, unit) for v in [*table.averages, *_numbers(table.totals)]):
-                errors.append(_Error(sentence, f"{m[0].strip()} is not a monthly average a tool returned. Use monthly_average, or leave it out.", None))
-                continue
-            owners = table.owners(shown, unit)
-            if hedged or not subjects or not owners or set(owners) & set(subjects):
-                continue
-            if any(_same(v, shown, unit) for v in [*table.shared, *_numbers(said)]):
-                continue
-            if any(o not in subjects and table.hinted(o, clause, short_name) for o in owners) and "respectively" not in clause.lower():
-                continue  # the owner is named in a shortened form
-            other, keys = next(iter(owners.items()))
-            truth = [row[keys[0]] for s in subjects for row in table.rows[s] if isinstance(row.get(keys[0]), (int, float))]
-            repaired = None
-            if len(subjects) == 1 and len(truth) == 1:
-                places = len(shown.split(".")[1]) if "." in shown else 0
-                repaired = sentence[:m.start(1)] + f"{abs(truth[0]):,.{places}f}" + sentence[m.end(1):]
-            errors.append(_Error(
-                sentence,
-                f"{m[0].strip()} is {keys[0]} for {short_name(other)}, not for {short_name(subjects[0])}."
-                + (f" For {short_name(subjects[0])} it is {truth[0]:,}." if truth else ""), repaired))
+        if not any(_same(v, shown, unit) for v in known):
+            near = hedged and "averag" not in plain and any(
+                abs(abs(v) / scale - values[i]) <= 0.03 * values[i] for v in known for scale in _SCALE.get(unit.lower(), (1.0,)))
+            if _AT_LEAST.search(sentence[:m.start()]) and values[i] % 100 == 0 and subjects and all(
+                    any(values[i] <= abs(v) <= 5 * values[i] for v in _numbers(table.rows[name])) for name in subjects):
+                continue  # "both lost over 6,000"
+            same_unit = [values[j] for j, x in enumerate(found) if j != i and (x[2] or "") == unit]
+            combined = any(_same(sum(table.rows[s][0].get(k) or 0 for s in everyone), shown, unit)
+                           for k, v in (table.rows[everyone[0]][0].items() if len(everyone) > 1 else ()) if isinstance(v, (int, float)))
+            if not near and not combined and not _derived(
+                    shown, unit, [v for j, v in enumerate(values) if j != i], same_unit):
+                errors.append(_Error(sentence, f"{m[0].strip()} is not in any tool result. Use a figure a tool returned, or leave it out.", None))
+            continue
+        if table.averages and re.search(r"\baverag", clause, re.IGNORECASE) and "month" in clause.lower() and not any(
+                _same(v, shown, unit) for v in [*table.averages, *_numbers(table.totals)]):
+            errors.append(_Error(sentence, f"{m[0].strip()} is not a monthly average a tool returned. Use monthly_average, or leave it out.", None))
+            continue
+        owners = table.owners(shown, unit)
+        if hedged or not subjects or not owners or set(owners) & set(subjects):
+            continue
+        in_order = settled and len(subjects) == 1 and len(everyone) > 1
+        if not in_order and (stranger or any(o not in subjects and table.hinted(o, clause, short_name) for o in owners)):
+            continue  # another body is named, perhaps the owner in a form the table does not know
+        if any(_same(v, shown, unit) for v in loose):
+            continue
+        # The column is the one that also fits the sentence's other figures.
+        def fits(key: str) -> int:
+            return sum(1 for j, x in enumerate(found) for s in claims[j][0]
+                       for row in table.rows[s] if isinstance(row.get(key), (int, float)) and _same(row[key], x[1], x[2] or ""))
+        other, key = max(((o, k) for o, keys in owners.items() for k in keys), key=lambda pair: fits(pair[1]))
+        truth = [row[key] for row in table.rows[subjects[0]] if isinstance(row.get(key), (int, float))]
+        repaired = None
+        if settled and len(subjects) == 1 and len(truth) == 1:
+            places = len(shown.split(".")[1]) if "." in shown else 0
+            repaired = sentence[:m.start(1)] + f"{abs(truth[0]):,.{places}f}" + sentence[m.end(1):]
+        # Every name with its own figure, so a rewrite cannot give one name the other's number.
+        pairs = [f"{short_name(s)} {row[key]:,}" for s in everyone for row in table.rows[s][:1] if isinstance(row.get(key), (int, float))]
+        right = (f" The right pairs on {key}: {'; '.join(pairs)}." if len(pairs) > 1
+                 else f" For {short_name(subjects[0])} it is {truth[0]:,}." if truth else "")
+        errors.append(_Error(
+            sentence, f"{m[0].strip()} is {key} for {short_name(other)}, not for {short_name(subjects[0])}.{right}", repaired, settled))
+    return errors
+
+
+def _ranking_errors(
+    sentence: str, table: _Table, everyone: list[str], found: list[re.Match], short_name: Callable[[str], str],
+) -> list[_Error]:
+    """False claims of highest, lowest or most."""
+    errors: list[_Error] = []
+    if everyone:
         top = _TOP.search(sentence)
         subjects = everyone
         if len(subjects) > 1 and top and top.start() > sentence.lower().find(" and ") > 0 and not _NOT_TOP.search(sentence[:top.start()]):
@@ -443,16 +612,103 @@ def fix_rate_base(prose: str, sources: list[Source]) -> str:
 # Entry points for the agent loop
 # ---------------------------------------------------------------------------
 
-_PREDICTS = re.compile(r"\b(?:strongly|significantly|clearly|reliably)\s+(?:predict|explain|reduc|driv|affect)\w*|\brobust\b|\byes,[^.]{0,120}\bpredict", re.IGNORECASE)
+_MODEL_TOOLS = ("run_driver_attribution", "run_threshold_analysis", "run_bureau_diagnostic", "query_bureau_scatter")
+_FACTOR = re.compile(
+    r"\b(?:engagement|survey|scores?|climate|trust|leaders?hip|supervisors?|workload|satisfaction|intent|exposure|AI|span|permanent|retirement|"
+    r"senior-band|complexity|innovation|learning|momentum|factors?|traits?|model|predict\w*|correlat\w*)\b", re.IGNORECASE)
+_CAUSE = re.compile(
+    r"\b(?:drives?|driving|driven|drove|drivers?|caus(?:e|es|ed|ing)|increas(?:es|ed|ing)|reduc(?:es|ed|ing)|rais(?:es|ed|ing)|boost\w*|"
+    r"lower(?:s|ed|ing)|pull(?:s|ed|ing)?|push(?:es|ed|ing)?|exert\w*|pressures?|impact\w*|influenc\w*|effects?|affect\w*|protect(?:s|ive|ed)|"
+    r"fuel(?:s|ed|ing)?|contribut\w+ to|leads? to|led to|result(?:s|ed|ing)? in|shap(?:es|ed)|curb\w*|suppress(?:es|ing)|because of|due to|tipping point)\b", re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:no|not|nor|never|none|neither|cannot|can't|doesn't|don't|didn't|isn't|aren't|without|rather than|nothing|unable)\b", re.IGNORECASE)
+_RANKED = re.compile(
+    r"\b(?:strong(?:est|er)|top|leading|main|key|primary|biggest|largest|most important|dominant|critical|clearest)\b[^.;:\n]{0,40}"
+    r"\b(?:drivers?|predictors?|factors?|links?|relationships?|correlat\w+|associations?|signals?)\b", re.IGNORECASE)
+_CLAIMS_FIT = re.compile(r"\b(?:strongly|significantly|clearly|reliably)\s+(?:predict|explain|associat|link|correlat)\w*|\brobust\b|\byes\b,[^.]{0,120}\bpredict", re.IGNORECASE)
+_SAYS_NO = re.compile(
+    r"\b(?:not|n't|cannot|no better|worse than|never)\b[^.\n]{0,80}\b(?:predict\w*|guess\w*|forecast\w*)|\bno\b[^.\n]{0,40}\bpredict\w*|\bnot predictive\b|"
+    r"\bfails? to predict|\bpredict\w*[^.\n]{0,60}\bno better", re.IGNORECASE)
+_WHO = re.compile(r"\bwho\b|\b(?:which|what)\s+(?:kinds? of\s+)?(?:employees|people|staff|workers|individuals)\b|\bflight risks?\b|\bindividuals?\b", re.IGNORECASE)
+_NOT_PEOPLE = re.compile(r"\b(?:which|individual|specific|who)\b[^.\n]{0,40}\b(?:people|employees?|staff|quits?|person)\b|\bnot (?:a )?(?:person|people|employees|individuals)\b|\bbureaus?, not\b", re.IGNORECASE)
 
 
-def _unearned_prediction(prose: str, sources: list[Source]) -> str | None:
-    """The driver model's own verdict, when the prose claims more than the held-out fit supports."""
-    for _, _, result in sources:
-        cv = result.get("cv_r_squared")
-        if cv is not None and cv < 0.05 and result.get("fit_quality_note") and _PREDICTS.search(prose):
-            return str(result["fit_quality_note"])
+def claims_cause(text: str) -> bool:
+    """A cause word that is not being denied: "drives quits", but not "this does not show what drives quits"."""
+    return any(not _NEGATED.search(text[:m.start()]) for m in _CAUSE.finditer(text))
+
+
+def _model_results(sources: list[Source]) -> list[dict[str, Any]]:
+    return [r for name, _, r in sources if name in _MODEL_TOOLS and r.get("ok") is not False]
+
+
+def _overclaims(prose: str, sources: list[Source]) -> list[tuple[str, str]]:
+    """Sentences that turn a pattern across bureaus into a cause, a ranking or a prediction."""
+    if not _model_results(sources):
+        return []
+    weak = any(r.get("supports_factor_list") is False for r in _model_results(sources))
+    out = []
+    for sentence in _sentences(prose):
+        denied = _NEGATED.search(sentence) is not None
+        if _FACTOR.search(sentence) and claims_cause(sentence):
+            out.append((sentence, "It uses a cause word for a pattern across bureaus. Say one goes with the other, or drop it."))
+        elif weak and not denied and (_RANKED.search(sentence) or _CLAIMS_FIT.search(sentence)):
+            out.append((sentence, "It ranks or endorses factors, and the held-out fit does not support that. Drop the ranking."))
+    return out
+
+
+_NO_PATTERN = re.compile(r"\bno (?:clear|real|consistent|reliable|evidence|sign|tipping|single)\b|\bchance\b|\b(?:not|n't)\b[^.\n]{0,40}\b(?:show|clear|differ|locate|evidence)", re.IGNORECASE)
+_NO_REASON = re.compile(r"\bnot (?:the )?(?:reasons?|causes?|explanations?)\b|\b(?:cannot|can't|does not|doesn't|unable to)\b[^.\n]{0,40}\b(?:why|explain|predict)", re.IGNORECASE)
+_UNSURE = re.compile(r"\bincludes? zero\b|\bcross(?:es)? zero\b|\bno (?:clear|real|reliable)\b|\b(?:not|n't)\b[^.\n]{0,40}\b(?:show|clear|relationship)|\blittle\b", re.IGNORECASE)
+
+
+def _missing_verdict(prose: str, sources: list[Source]) -> tuple[str, bool] | None:
+    """What the answer must say and does not, and whether it belongs at the top."""
+    for name, _, result in sources:
+        if name not in _MODEL_TOOLS or result.get("ok") is False:
+            continue
+        line = result.get("trendline") or {}
+        if name == "run_driver_attribution" and result.get("verdict"):
+            if not result.get("supports_factor_list") and not _SAYS_NO.search(prose):
+                return result["verdict"], True
+            if result.get("fit_quality") == "Weak" and not re.search(r"\bweak", prose, re.IGNORECASE):
+                return result["verdict"], True
+        elif name == "run_threshold_analysis" and result.get("shape") == "no_clear_pattern" and not _NO_PATTERN.search(prose):
+            return result["summary"], True
+        elif name == "run_bureau_diagnostic" and result.get("profile_note") and not _NO_REASON.search(prose):
+            return result["profile_note"], False
+        elif name == "query_bureau_scatter" and line.get("reading") and line["r_low"] <= 0 <= line["r_high"] and not _UNSURE.search(prose):
+            return line["reading"], False
     return None
+
+
+# ---------------------------------------------------------------------------
+# Hidden cells
+# ---------------------------------------------------------------------------
+
+_FEW = r"(?:(?:fewer|less) than|under|below)\s+\*{0,2}(?:5|five)\*{0,2}\b|(?:<|&lt;)\s*5\b|\b(?:1|one)\s*(?:to|-|–)\s*(?:4|four)\b|\bn\s*<\s*5\b"
+_PEOPLE = r"(?:\s+(?:employees|people|staff|workers|individuals|members|persons|cases|records|hires|exits|separations|layoffs|quits|departures|buyouts|retirements|respondents))?"
+_SMALL_CLAIM = re.compile(rf"(?:{_FEW}){_PEOPLE}", re.IGNORECASE)
+_HIDDEN_NOTE = "Some values are hidden to protect small groups."
+
+
+# The rule itself, told whole: "under 5 people, plus a second value so the first cannot be worked out".
+_WHOLE_RULE = re.compile(r"\b(?:second|another|neighbo\w+|plus|larger|more than (?:5|five))\b", re.IGNORECASE)
+_ABOUT_HIDDEN = re.compile(r"\b(?:blank|hidden|suppress\w*|withheld|missing|privacy|n/a)\b", re.IGNORECASE)
+
+
+def _sizes_hidden_cells(prose: str, sources: list[Source], asked: str = "") -> list[str]:
+    """Sentences that say how many people a hidden value covers. Some cover dozens and are hidden for a neighbor's sake."""
+    if not (any(r.get("cells_suppressed") for _, _, r in sources) or _ABOUT_HIDDEN.search(asked)):
+        return []
+    return [s for s in _sentences(prose) if _SMALL_CLAIM.search(s) and not _WHOLE_RULE.search(s)]
+
+
+def _neutral(sentence: str) -> str | None:
+    """The sentence with its reason put neutrally, when the claim is an aside. None means drop it."""
+    said = re.sub(rf"((?:hidden|blank|suppressed)\s+)?\([^()]*?(?:{_FEW}){_PEOPLE}[^()]*\)",
+                  lambda m: f"{m[1]}to protect small groups" if m[1] else "(hidden to protect small groups)", sentence, flags=re.IGNORECASE)
+    said = re.sub(rf"\s*,?\s*\b(?:because|since|as|due to|for having)\b[^.;,]*?(?:{_FEW}){_PEOPLE}[^.;,]*", " to protect small groups", said, flags=re.IGNORECASE)
+    return said if not _SMALL_CLAIM.search(said) and re.search(r"\b(?:hidden|suppress\w*|withheld|masked|blank)\b", said, re.IGNORECASE) else None
 
 
 def _missing_layoffs(prose: str, sources: list[Source], asked: str) -> int | None:
@@ -471,31 +727,57 @@ def problems(
 ) -> list[str]:
     """Corrections only the model can make, for one rewrite."""
     wave = _wrong_wave(prose, sources)
-    verdict = _unearned_prediction(prose, sources)
+    verdict = _missing_verdict(prose, sources)
     found = [e.correction for e in row_errors(prose, sources, short_name, aliases, said)]
     layoffs = _missing_layoffs(prose, sources, asked)
+    claims = [f'"{sentence.strip()[:160]}": {why}' for sentence, why in _overclaims(prose, sources)]
     return [*([wave] if wave else []),
             *([f"The question is about layoffs. Lead with total_reductions_in_force, {layoffs:,}, and say who had the most of those."] if layoffs else []),
-            *([f'The answer claims a prediction the model does not make. Open with this verdict in plain words: "{verdict}"'] if verdict else []),
+            *([f'{"Open with" if verdict[1] else "Add"} this in plain words: "{verdict[0]}"'] if verdict else []),
+            *claims[:4],
+            *(["Do not say how many people a hidden value covers. Some cover more than 5 and are hidden so another cannot be worked out. "
+               'Write "hidden to protect small groups".'] if _sizes_hidden_cells(prose, sources, asked) else []),
             *list(dict.fromkeys(found))[:5]]
+
+
+def count_errors(
+    prose: str, sources: list[Source], short_name: Callable[[str], str], aliases: dict[str, list[str]], said: str = "",
+) -> int:
+    """Figures and claims known to be wrong, to compare a rewrite with the draft it replaces."""
+    return len(_overclaims(prose, sources)) + sum(e.certain for e in row_errors(prose, sources, short_name, aliases, said))
+
+
+def _swap(prose: str, sentence: str, fixed: str) -> str:
+    bullet = re.match(r"\s*(?:[-*\u2022]\s+)?", sentence)[0]
+    return prose.replace(sentence, fixed if not fixed or fixed.startswith(bullet) else bullet + fixed)
 
 
 def settle(
     prose: str, sources: list[Source], short_name: Callable[[str], str], aliases: dict[str, list[str]], said: str = "", asked: str = "",
 ) -> str:
     """Final repairs, after the model had its chance: put the right figure in, or drop the sentence."""
-    for error in row_errors(prose, sources, short_name, aliases, said):
-        bullet = re.match(r"\s*(?:[-*\u2022]\s+)?", error.sentence)[0]
-        fixed = error.repaired or ""
-        rest = prose.replace(error.sentence, fixed if not fixed or fixed.startswith(bullet) else bullet + fixed)
-        if len(_sentences(rest)) == 0:
-            return "I couldn't verify those figures. Please narrow the question."
-        prose = rest
+    for _ in range(12):  # one at a time, because a sentence can hold two wrong figures
+        error = next((e for e in row_errors(prose, sources, short_name, aliases, said) if e.certain), None)
+        if error is None:
+            break
+        prose = _swap(prose, error.sentence, error.repaired or "")
+    for sentence, _why in _overclaims(prose, sources):
+        prose = _swap(prose, sentence, "")
+    sized = _sizes_hidden_cells(prose, sources, asked)
+    for sentence in sized:
+        prose = _swap(prose, sentence, _neutral(sentence) or "")
+    if sized and not re.search(r"to protect small groups", prose):
+        prose = f"{prose.rstrip()}\n\n{_HIDDEN_NOTE}"
+    verdict = _missing_verdict(prose, sources)
+    if not _sentences(prose) and not verdict:
+        return "I couldn't verify those figures. Please narrow the question."
     if layoffs := _missing_layoffs(prose, sources, asked):
         prose = f"Layoffs, meaning reductions in force, came to **{layoffs:,}**.\n\n{prose}"
-    verdict = _unearned_prediction(prose, sources)
     if verdict:
-        prose = f"{verdict}\n\n{prose}"
+        prose = f"{verdict[0]}\n\n{prose}" if verdict[1] else f"{prose.rstrip()}\n\n{verdict[0]}"
+    if _WHO.search(asked) and not _NOT_PEOPLE.search(prose):
+        if note := next((r["unit_note"] for r in _model_results(sources) if r.get("unit_note")), None):
+            prose = f"{prose.rstrip()}\n\n{note}"
     if "$" not in prose:  # the pay caveat only belongs to an answer that shows pay
         prose = re.sub(r"(?im)^[^\n]*\bOPM (?:salary |pay )?figures cover annualized base[^\n]*$", "", prose)
     prose = re.sub(r"\n[ \t]*[-*\u2022]?[ \t]*(?=\n|$)", "\n", prose)
