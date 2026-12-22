@@ -237,6 +237,21 @@ def _vis_id(prefix: str = "vis") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
+_MEASURE_WORDS = re.compile(
+    r"\b(?:hir\w+|exits?|separations?|quits?|retire\w*|buyouts?|drp|resign\w*|lay-?offs?|laid off|rifs?|headcount|people|employees|staff|workforce|"
+    r"pay|paid|salar\w+|earn\w*|payroll|cost\w*|turnover|attrition|backfill\w*|engagement|morale|unhappy|ai|automat\w+|managers?|span|"
+    r"grow\w*|shr[aiu]nk\w*|los(?:e|ing|t|s)|stem|tenure|age|skills?)\b", re.IGNORECASE)
+
+
+def _followup_hint(question: str, history: list[dict[str, str]] | None) -> str:
+    """Tie a short follow-up to the question it follows. "Which department had the most?" names no measure of its own."""
+    asked = [str(m.get("content") or "") for m in history or [] if isinstance(m, dict) and m.get("role") == "user"]
+    if not asked or len(question.split()) > 9 or _MEASURE_WORDS.search(question):
+        return ""
+    subject = next((q for q in reversed(asked) if _MEASURE_WORDS.search(q)), asked[-1])
+    return f'\n\n[Follow-up to: "{subject[:200]}". Answer about that same measure, and keep its dates and filters unless this question changes them.]'
+
+
 def _enrich_followup_query(q: str, history: list[dict[str, str]] | None) -> str:
     """Resolve short conversational follow-ups ('what about NOAA?', 'break that down by function') from history."""
     if not history:
@@ -1039,7 +1054,7 @@ class ConversationalAnalyst:
                 return {"attached": True, "kind": visual["kind"], "title": visual["title"]}
             if name not in _PARAMETERS:
                 raise ValueError("Choose a declared analytics tool.")
-            args = dict(args)
+            args = self._with_sidebar_filters(turn, name, dict(args))
             result = self._query_over_mcp(turn.role, name, args)
             if result.get("ok") is False:
                 return result
@@ -1087,6 +1102,29 @@ class ConversationalAnalyst:
                 turn.sql.append(args.get("sql", ""))
             return {"error": str(exc)[:1200]}
 
+    @staticmethod
+    def _with_sidebar_filters(turn, name, args):
+        """Fill in what the question or the sidebar settles and the model left out."""
+        fields = _PARAMETERS.get(name, {}).get("properties", {})
+        if name == "query_workforce_summary" and not args.get("group_by"):
+            wanted = turn.asked.lower()
+            if re.search(r"\bbureaus?\b|\bsub-?agenc\w+\b|\bagencies\b", wanted) and "department" not in wanted:
+                args["group_by"] = "sub_agency"
+            elif re.search(r"\bjob functions?\b|\bfunctions\b", wanted):
+                args["group_by"] = "major_function"
+        asked = _extract_entities(turn.asked)
+        chosen = {k: str(turn.filters.get(k) or "").strip() for k in ("window", "department", "major_function")}
+        if chosen["window"] in _WINDOWS and "window" in fields and not asked["window_explicit"]:
+            args["window"] = chosen["window"]
+        if chosen["department"] in DEPARTMENTS_META and not (asked["departments"] or asked["sub_agencies"]):
+            if "departments" in fields and not args.get("departments") and not args.get("sub_agencies"):
+                args["departments"] = [chosen["department"]]
+            elif "department_code" in fields and not args.get("department_code") and not args.get("sub_agency_code"):
+                args["department_code"] = chosen["department"]
+        if chosen["major_function"] in MAJOR_FUNCTIONS and "major_functions" in fields and not asked["functions"] and not args.get("major_functions"):
+            args["major_functions"] = [chosen["major_function"]]
+        return args
+
     def _query_over_mcp(self, role, name, args):
         """The agent's path to data: an MCP tool call on a server bound to this role."""
         result, failed = call_analytics_tool(create_analytics_server(role, DATA_TOOLS, self._query), name, args)
@@ -1099,6 +1137,9 @@ class ConversationalAnalyst:
             raise ValueError("Unknown data tool")
         params = _PARAMETERS[name]
         kwargs = {k: v for k, v in args.items() if v is not None}
+        for k, v in kwargs.items():
+            if isinstance(v, list) and len(v) == 1 and params["properties"].get(k, {}).get("type") == "STRING":
+                kwargs[k] = v[0]
         _query_normalize_functions(kwargs)
         # Gracefully normalize common LLM casing/alias drift before strict schema validation.
         if "sort_order" in kwargs and isinstance(kwargs["sort_order"], str):
@@ -1987,10 +2028,11 @@ class ConversationalAnalyst:
             if active_bits:
                 scoped_q = f"{raw_q}\n\n[Active sidebar filters — apply these unless the user's question overrides them: {'; '.join(active_bits)}]"
         turn = _Turn(role, raw_q)
+        turn.filters = filters if isinstance(filters, dict) else {}
         response = None
         if self.llm_mode() == "gemini":
             try:
-                response = self._agent(scoped_q, history, turn)
+                response = self._agent(scoped_q + _followup_hint(raw_q, history), history, turn)
             except (OSError, ValueError, KeyError, IndexError, TypeError, _BudgetReached) as exc:
                 turn.failure = ("Monthly budget guard" if isinstance(exc, _BudgetReached)
                                 else "Gemini unavailable" + (f" (HTTP {exc.code})" if isinstance(exc, urllib.error.HTTPError) else ""))
@@ -2038,6 +2080,8 @@ class ConversationalAnalyst:
 
     def _local_answer(self, raw_q, history, role, filters: dict[str, Any] | None = None):
         q = _enrich_followup_query(raw_q, history)
+        if q == raw_q and (hint := re.search(r'Follow-up to: "(.*)"\. Answer about', _followup_hint(raw_q, history), re.DOTALL)):
+            q = f"{raw_q} ({hint[1]})"
         low = q.lower()
         ent = _extract_entities(q)
 

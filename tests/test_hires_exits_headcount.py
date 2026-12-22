@@ -1,0 +1,271 @@
+"""Hires, exits and headcount: every place that shows them says how far apart they are, with the right dates.
+
+Runs on the real warehouse, like test_analytics_platform.py.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+
+import duckdb
+import pytest
+from starlette.testclient import TestClient
+
+from people_mcp.analytics import chat
+from people_mcp.analytics.engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
+from people_mcp.analytics.governance import get_role
+from people_mcp.analytics.registry import WINDOW_TOOL_IDS, resolve_window
+from people_mcp.analytics.web_server import create_app
+
+pytestmark = pytest.mark.skipif(not DEFAULT_ANALYTICS_DB.exists(), reason="data/analytics.duckdb not built yet")
+SCOPES = {"enterprise_analyst": "1=1", "census_hrbp": "sub_agency_code = 'CM63'", "noaa_manager": "sub_agency_code = 'CM54'"}
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(chat.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("Unexpected network call"))
+
+
+@pytest.fixture()
+def engine(tmp_path):
+    return PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+
+
+@pytest.fixture()
+def client(tmp_path):
+    return TestClient(create_app(DEFAULT_ANALYTICS_DB, tmp_path / "state.sqlite", tmp_path / "audit.jsonl"))
+
+
+@pytest.mark.parametrize("window", WINDOW_TOOL_IDS)
+@pytest.mark.parametrize("role", SCOPES)
+def test_every_window_and_role_carries_both_figures_and_the_gap(engine, role, window):
+    base, start, end, _ = resolve_window(window)
+    with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as db:
+        net, hires, exits = db.execute(f"""
+            SELECT SUM(headcount) FILTER (period = '{end}') - SUM(headcount) FILTER (period = '{base}'),
+                   SUM(hires_total) FILTER (period BETWEEN '{start}' AND '{end}'), SUM(seps_total) FILTER (period BETWEEN '{start}' AND '{end}')
+            FROM cube_monthly_org WHERE {SCOPES[role]}""").fetchone()
+    for group in ("department", "sub_agency", "major_function"):
+        result = engine.query_workforce_summary(get_role(role), group_by=group, window=window, limit=5)
+        totals = result["totals"]
+        assert (totals["total_net_change"], totals["total_hires"], totals["total_seps"]) == (net, hires, exits), group
+        assert (totals["recorded_net_flow"], totals["change_not_in_records"]) == (hires - exits, net - hires + exits)
+        assert f"{hires - exits:+,}" in totals["reconciliation"] and f"{abs(net):,}" in totals["reconciliation"]
+        assert totals["reconciliation"] in result["caveats"]  # "How this was calculated" reads this list
+        assert result["period_months"] == [base, start, end]
+        for row in result["rows"]:
+            if row.get("change_not_in_records") is not None:
+                assert row["net_change"] == row["hires"] - row["separations"] + row["change_not_in_records"]
+    trend = engine.query_monthly_trend(get_role(role), window=window)
+    if "reconciliation" in trend["summary"]:
+        assert (trend["summary"]["net_change"], trend["summary"]["recorded_net_flow"]) == (net, hires - exits)
+        assert [r["period"] for r in trend["rows"]][0] == start
+
+
+def test_the_reason_given_fits_the_window(engine):
+    role = get_role("enterprise_analyst")
+
+    def reason(window, **scope):
+        return engine.query_workforce_summary(role, window=window, **scope)["totals"]["reconciliation"]
+
+    assert "last day was September 30, 2025" in reason("12m") and "last day was September 30, 2025" in reason("2025q4")
+    assert "10,000 Army records are missing" in reason("13m")
+    assert "repeats about 13,300 rows" in reason("3m") and "repeats about 13,300 rows" in reason("2026q2")
+    assert "OPM does not say why" in reason("2026q1")
+    assert "Defense" not in reason("6m", department_codes=["TR"]) and "Army" not in reason("6m", sub_agency_codes=["TR93"])
+
+
+def test_september_30_exits_explain_octobers_unrecorded_drop():
+    """The evidence behind the timing note: bureau by bureau, September buyouts track October's unexplained drop."""
+    with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as db:
+        r, bureaus = db.execute("""
+            WITH b AS (SELECT sub_agency_code, SUM(seps_drp) FILTER (period = '202509') AS wave,
+                SUM(headcount) FILTER (period = '202509') - SUM(headcount) FILTER (period = '202510')
+                + SUM(hires_total) FILTER (period = '202510') - SUM(seps_total) FILTER (period = '202510') AS unexplained
+                FROM cube_monthly_org GROUP BY 1)
+            SELECT corr(wave, unexplained), COUNT(*) FROM b WHERE wave >= 200""").fetchone()
+    assert bureaus == 70 and r > 0.9
+
+
+def test_cuts_and_csv_show_the_gap_too(engine, client):
+    role = get_role("enterprise_analyst")
+    for result in (engine.query_workforce_cut(role, dimension="state", include_attrition=True),
+                   engine.query_workforce_cut(role, dimension="age_band", include_attrition=True, window="6m")):
+        assert "Recorded hires minus recorded exits" in result["reconciliation"] and result["caveats"][0] == result["reconciliation"]
+    export = client.post("/api/export-csv", json={"visual_context": {"tool": "query_workforce_summary", "args": {"window": "12m"}}})
+    rows = list(csv.DictReader(io.StringIO(export.text)))
+    for row in rows:
+        net, flow, gap = (int(row[c]) for c in ("Net Headcount Change", "Recorded Hires Minus Exits", "Headcount Change Not In Hire Or Exit Records"))
+        assert flow == int(row["New Hires"]) - int(row["Total Separations"]) and net == flow + gap
+
+
+def test_offline_answers_state_the_gap(client):
+    for message in ("Compare hiring and separations by department", "Chart monthly hiring against total separations"):
+        body = client.post("/api/chat", json={"message": message, "filters": {"window": "12m"}}).json()
+        assert "-25,138" in body["answer_markdown"] and "116,999" in body["answer_markdown"], message
+        assert "-91,861" in body["answer_markdown"] and "shrink through attrition" not in body["answer_markdown"]
+        assert any("-91,861" in c for c in body["provenance"]["caveats"])
+
+
+def test_totals_cover_the_scope_not_the_top_rows(engine):
+    result = engine.query_workforce_summary(get_role("enterprise_analyst"), group_by="sub_agency", department_codes=["TR"],
+                                            window="6m", sort_by="net_change_pct", sort_order="asc", limit=5)
+    assert len(result["rows"]) == result["shown_totals"]["groups_shown"] == 5
+    assert result["totals"]["total_headcount"] == 83063 and result["totals"]["total_net_change"] == -2151
+    assert result["shown_totals"]["total_net_change"] == sum(r["net_change"] for r in result["rows"]) == -264
+
+
+def test_the_leader_is_ranked_over_every_bureau_not_the_page_shown(engine):
+    """Sorted by percentage, the ten rows shown leave out the IRS, which lost the most people."""
+    result = engine.query_workforce_summary(get_role("enterprise_analyst"), group_by="sub_agency", sort_by="net_change_pct",
+                                            sort_order="asc", limit=10)
+    assert "INTERNAL REVENUE SERVICE" not in {r["name"] for r in result["rows"]}
+    assert result["lowest"]["net_change"] == {"name": "INTERNAL REVENUE SERVICE", "value": -24189}
+    assert result["ranked_over"].startswith("all ") and len(result["rows"]) == 10
+
+
+def test_the_leader_on_each_measure_is_computed(engine):
+    result = engine.query_workforce_summary(get_role("census_hrbp"), group_by="major_function", sort_by="net_change", sort_order="asc")
+    assert result["rows"][0]["name"] == "Data, Math & Information Technology"
+    assert result["highest"]["separations"] == {"name": "General Operations & Administration", "value": 2638}
+    assert result["lowest"]["net_change"]["name"] == "Data, Math & Information Technology"
+
+
+def test_layoffs_are_separate_from_other_involuntary_exits(engine, client):
+    totals = engine.query_workforce_summary(get_role("enterprise_analyst"))["totals"]
+    assert (totals["total_involuntary_rif"], totals["total_reductions_in_force"]) == (16001, 380)
+    answer = client.post("/api/chat", json={"message": "How many people were laid off?"}).json()["answer_markdown"]
+    history = [{"role": "user", "content": "How many people were laid off?"}, {"role": "assistant", "content": answer}]
+    follow = client.post("/api/chat", json={"message": "Which department had the most?", "history": history}).json()["answer_markdown"]
+    assert "Health & Human Services had the most, **335**" in follow
+    assert "**380 employees** were laid off" in answer and "mostly terminations and expired appointments" in answer
+
+
+def test_bureau_that_was_folded_into_another_is_flagged(engine):
+    result = engine.query_workforce_summary(get_role("enterprise_analyst"), group_by="sub_agency", sort_by="net_change", limit=10)
+    assert "T2COM" in result["bureau_moves"] and "FUTURES COMMAND" in result["bureau_moves"]
+    assert "REVENUE" not in result["bureau_moves"]
+
+
+# --- the live agent, with only the provider faked --------------------------------------------------
+
+def run_agent(client, monkeypatch, *parts, message="Compare hiring and separations by department over the last year", **body):
+    script, seen = iter(parts), []
+
+    def generate(self, payload, turn):
+        seen.append(json.loads(json.dumps(payload["contents"])))
+        return {"role": "model", "parts": [next(script)]}
+
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", generate)
+    return client.post("/api/chat", json={"message": message, **body}).json(), seen
+
+
+def call(name, **args):
+    return {"functionCall": {"name": name, "args": args}}
+
+
+# The chart request the live model sent, word for word. It asked for both measures and got one bar per department.
+HIRING_CHART = dict(kind="chart", chart_type="grouped_bar", title="Hiring and Separations by Department",
+                    subtitle="Hires vs Separations across the 7 tracked departments (Sep 2025 – Sep 2026)", unit="count", x_key="name",
+                    y_keys=["hires", "separations"], columns=["name", "hires", "separations"])
+
+
+@pytest.mark.parametrize("change", [{}, {"y_keys": ["hires"]}, {"y_keys": ["hires"], "columns": []},
+                                    {"y_keys": ["hires"], "columns": [], "title": "Hiring vs Separations (Past Year)"}])
+def test_a_comparison_chart_draws_both_sides(client, monkeypatch, change):
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", window="12m"),
+                        call("attach_visual", **{**HIRING_CHART, **change}), {"text": "Exits beat hires from October 2025 to September 2026."})
+    chart, = body["visuals"]
+    assert [s["name"] for s in chart["series"]] == ["New Hires", "Total Separations"]
+    assert all(len(s["points"]) == 7 for s in chart["series"]) and chart["unit"] == "count" and chart["chart_type"] == "grouped_bar"
+    assert "Past Year" not in chart["title"] and chart["subtitle"].endswith("October 2025 to September 2026")
+
+
+def test_separations_are_a_count_not_a_ratio():
+    assert chat._column_format("separations", [{"separations": 5}]) == "int"  # "sepaRATIOns"
+    assert chat._column_format("backfill_ratio", [{"backfill_ratio": 0.5}]) == "ratio"
+
+
+def test_charts_match_their_titles_and_dates(client, monkeypatch):
+    def drawn(**config):
+        body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m"),
+                            call("attach_visual", kind="chart", chart_type="horizontal_bar", x_key="name", **config),
+                            {"text": "Headcount fell from August 2025 to September 2026."})
+        return body["visuals"][0]
+
+    extra = drawn(title="Buyout Exits by Department", y_keys=["drp_exits", "net_change"])
+    assert [s["name"] for s in extra["series"]] == ["Deferred Resignations"] and extra["subtitle"] == "September 2025 to September 2026"
+    change = drawn(title="Headcount Change (Sep 2025 – Sep 2026)", y_keys=["net_change"], series_by="name")
+    assert len(change["series"]) == 1 and len(change["series"][0]["points"]) == 7
+    assert change["title"] == "Headcount Change" and change["subtitle"] == "End of August 2025 to end of September 2026"
+
+
+def test_one_number_is_not_charted_and_a_table_keeps_the_asked_columns(client, monkeypatch):
+    body, seen = run_agent(client, monkeypatch, call("query_workforce_summary", group_by="sub_agency"),
+                           call("attach_visual", kind="chart", title="Workforce Change", x_key="name", y_keys=["net_change_pct"]),
+                           {"text": "NOAA shrank from August 2025 to September 2026."}, message="How is my workforce changing?", role_id="noaa_manager")
+    assert body["visuals"] == [] and seen[-1][-1]["parts"][0]["functionResponse"]["response"]["attached"] is False
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary"),
+                        call("attach_visual", **{**HIRING_CHART, "kind": "table", "columns": ["name", "headcount", "hires", "separations"]}),
+                        {"text": "Here is the table as of September 2026."}, message="Put headcount, hires and exits in a table")
+    assert [c["key"] for c in body["visuals"][0]["columns"]] == ["name", "headcount", "hires", "separations"]
+
+
+def test_a_wrong_figure_goes_back_to_the_model_once(client, monkeypatch):
+    body, seen = run_agent(
+        client, monkeypatch, call("query_workforce_summary", window="12m"),
+        {"text": "Labor had the highest separation rate at 12.71% in September 2026."},
+        {"text": "Labor had the highest separation rate at 16.0% in September 2026."})
+    assert "12.71% is total_sep_rate_pct for Commerce, not for Labor" in seen[-1][-1]["parts"][0]["text"]
+    assert "16.0%" in body["answer_markdown"] and "12.71" not in body["answer_markdown"]
+
+
+def test_sidebar_filters_survive_a_follow_up(client, monkeypatch):
+    """The live model dropped the Treasury filter on a follow-up and charted Army bureaus."""
+    filters = {"department": "TR", "window": "6m"}
+    tool = call("query_workforce_summary", group_by="sub_agency", window="13m")
+    done = {"text": "Exits were mostly quits from April 2026 to September 2026."}
+    body, seen = run_agent(client, monkeypatch, tool, done, message="Is that quits or retirements?", filters=filters)
+    rows = seen[-1][-1]["parts"][0]["functionResponse"]["response"]["rows"]
+    assert rows and {r["code"][:2] for r in rows} == {"TR"}
+    assert body["visual_context"]["args"]["window"] == "6m" and body["visual_context"]["args"]["departments"] == ["TR"]
+    asked = call("query_workforce_summary", window="13m", departments=["CM"])
+    body, _ = run_agent(client, monkeypatch, asked, done, message="And Commerce since August 2025 to September 2026?", filters=filters)
+    assert body["visual_context"]["args"] == {"window": "13m", "departments": ["CM"]}
+
+
+@pytest.mark.parametrize("role", ["census_hrbp", "noaa_manager"])
+def test_the_prompt_gives_a_scoped_role_no_outside_figures(engine, role):
+    """Worked examples in the prompt carried Treasury payroll and Census attrition to every role."""
+    prompt = chat._system(get_role(role), engine.governed_schema())
+    for figure in ("94,317", "37,852", "22,802", "16,748", "1.46B", "15.0%", "78K"):
+        assert figure not in prompt
+    assert "including the September 2025" not in prompt
+
+
+def test_a_question_about_bureaus_is_grouped_by_bureau(client, monkeypatch):
+    _, seen = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m", sort_by="net_change", limit=10),
+                        {"text": "The IRS lost the most from August 2025 to September 2026."}, message="Which bureaus lost the most people?")
+    rows = seen[-1][-1]["parts"][0]["functionResponse"]["response"]["rows"]
+    assert rows[0]["name"] == "INTERNAL REVENUE SERVICE"
+
+
+def test_a_short_follow_up_keeps_the_measure_it_follows(client, monkeypatch):
+    history = [{"role": "user", "content": "How many layoffs were there?"}, {"role": "assistant", "content": "There were 380."}]
+    _, seen = run_agent(client, monkeypatch, {"text": "HHS."}, message="Which department had the most?", history=history)
+    assert 'Follow-up to: "How many layoffs were there?"' in seen[0][-1]["parts"][0]["text"]
+    for own_measure in ("Which department has the best pay?", "How many people retired?"):
+        assert chat._followup_hint(own_measure, history) == ""
+    assert chat._followup_hint("Which department had the most?", []) == ""
+
+
+def test_a_title_that_promises_an_undrawn_measure_is_replaced(client, monkeypatch):
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", departments=["TR", "DL"]),
+                        call("attach_visual", kind="chart", chart_type="grouped_bar", x_key="name", title="Treasury and Labor Quits and Pay",
+                             subtitle="Quits and average pay", y_keys=["core_vol_attrition_pct"]),
+                        {"text": "Treasury quits ran higher from September 2025 to September 2026."}, message="Compare Treasury and Labor on quits and pay")
+    chart, = body["visuals"]
+    assert chart["title"] == "Core Voluntary Quits (%) by Department" and chart["subtitle"] == "September 2025 to September 2026"
