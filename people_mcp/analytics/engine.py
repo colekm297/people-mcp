@@ -660,9 +660,12 @@ class PeopleAnalyticsEngine:
                 **flows,
                 **({"recent_months": RECENT_MONTHS_NOTE} if end == "202609" else {}),
                 "total_months": len(vis),
-                "monthly_average": {k: round(sum(float(r.get(k) or 0) for r in events) / len(events), d) for k, d in (
-                    ("hires", 0), ("separations", 0), ("core_vol_quits", 0), ("drp_exits", 0), ("monthly_sep_rate_pct", 2),
-                    ("core_vol_rate_pct", 2), ("drp_rate_pct", 2))} if len(events) > 1 else {},
+                # No average rests on under 5 people, whether it is a count or the rate built on it.
+                "monthly_average": {k: round(sum(float(r.get(k) or 0) for r in events) / len(events), d) for k, count, d in (
+                    ("hires", "hires", 0), ("separations", "separations", 0), ("core_vol_quits", "core_vol_quits", 0),
+                    ("drp_exits", "drp_exits", 0), ("monthly_sep_rate_pct", "separations", 2),
+                    ("core_vol_rate_pct", "core_vol_quits", 2), ("drp_rate_pct", "drp_exits", 2))
+                    if suppress_scalar(sum(int(r.get(count) or 0) for r in events)) is not None} if len(events) > 1 else {},
                 "months_hires_exceeded": [r["month_label"] for r in vis if int(r.get("hires") or 0) > int(r.get("separations") or 0)],
                 "months_hires_exceed_seps": sum(1 for r in vis if int(r.get("hires") or 0) > int(r.get("separations") or 0)),
                 "months_seps_exceed_hires": sum(1 for r in vis if int(r.get("separations") or 0) > int(r.get("hires") or 0)),
@@ -2029,6 +2032,10 @@ class PeopleAnalyticsEngine:
         from .drivers import compute_threshold_curve
         with self._connect() as con:
             res = compute_threshold_curve(con, predictor=predictor, outcome=outcome, quarter=quarter)
+        for b in res.get("bins", []):
+            # The model once gave a bin's mean as its upper edge. The edges are what an answer needs.
+            b.pop("predictor_mean", None)
+            b["range"] = f"{b['predictor_min']:g} to {b['predictor_max']:g}"
         self._audit(role, "run_threshold_analysis", {"predictor": predictor, "outcome": outcome}, "allow", {"rows": len(res.get("bins", []))})
         return {
             "layer": "Layer 3 Non-Linear Threshold Analysis",

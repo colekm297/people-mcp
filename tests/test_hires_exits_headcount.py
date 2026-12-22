@@ -133,6 +133,19 @@ def test_the_leader_on_each_measure_is_computed(engine):
     assert result["lowest"]["net_change"]["name"] == "Data, Math & Information Technology"
 
 
+def test_monthly_averages_are_supplied_and_respect_small_groups(engine):
+    average = engine.query_monthly_trend(get_role("enterprise_analyst"), department_codes=["TR"], window="13m")["summary"]["monthly_average"]
+    assert (average["separations"], average["hires"]) == (round(30805 / 13), round(5517 / 13))
+    small = engine.query_monthly_trend(get_role("enterprise_analyst"), sub_agency_codes=["CM59"], window="6m")["summary"]
+    for key, value in small["monthly_average"].items():
+        assert small.get(f"total_{key}") is not None or key not in ("hires", "separations"), (key, value)
+
+
+def test_quartiles_are_described_by_their_edges(engine):
+    bins = engine.run_threshold_analysis(get_role("enterprise_analyst"), predictor="workload_reasonable")["bins"]
+    assert bins[0]["range"].endswith(" to 63.18") and "predictor_mean" not in bins[0]
+
+
 def test_layoffs_are_separate_from_other_involuntary_exits(engine, client):
     totals = engine.query_workforce_summary(get_role("enterprise_analyst"))["totals"]
     assert (totals["total_involuntary_rif"], totals["total_reductions_in_force"]) == (16001, 380)
