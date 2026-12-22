@@ -150,9 +150,9 @@ _PAY_COL_FRAGMENTS = ("pay", "salary", "comp", "wage")
 
 
 def get_role(role_id: str | None) -> AnalyticsRole:
-    rid = (role_id or DEFAULT_ROLE_ID).strip()
+    rid = DEFAULT_ROLE_ID if role_id is None else role_id.strip() if isinstance(role_id, str) else ""
     if rid not in ANALYTICS_ROLES:
-        raise AnalyticsAccessDenied(f"Unknown role '{rid}'")
+        raise AnalyticsAccessDenied("Unknown role.")
     return ANALYTICS_ROLES[rid]
 
 

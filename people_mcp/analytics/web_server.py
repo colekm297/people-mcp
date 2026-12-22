@@ -28,7 +28,7 @@ from starlette.staticfiles import StaticFiles
 
 from .chat import ConversationalAnalyst
 from .engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
-from .governance import ANALYTICS_ROLES, DEFAULT_ROLE_ID, AnalyticsAccessDenied, get_role
+from .governance import ANALYTICS_ROLES, DEFAULT_ROLE_ID, AnalyticsAccessDenied, AnalyticsRole, get_role
 from .semantic import get_catalog_payload
 from .storage import DEFAULT_STATE_DB, AnalyticsStore, dedupe_visuals
 
@@ -39,6 +39,25 @@ _VISITOR_RE = re.compile(r"^[a-f0-9]{16,32}$")
 
 def _is_truthy(val: str | None) -> bool:
     return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class _BadRequest(ValueError):
+    """The request body is not the JSON object the endpoint expects."""
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        raise _BadRequest("Invalid JSON body") from None
+    if not isinstance(body, dict):
+        raise _BadRequest("Expected a JSON object")
+    return body
+
+
+def _requested_role(value: Any) -> AnalyticsRole:
+    """An omitted role means the demo default. Anything else must name a known role exactly."""
+    return get_role(DEFAULT_ROLE_ID if value is None else value)
 
 
 def _client_ip(request: Request, *, trust_proxy: bool) -> str:
@@ -173,17 +192,12 @@ def create_app(
                 )
             hourly.append(now)
         arrivals.append(now)
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "Expected a JSON object"}, status_code=400)
+        body = await _json_object(request)
         message = str(body.get("message") or "").strip()
         if not message:
             return JSONResponse({"error": "Message cannot be empty"}, status_code=400)
-        role_id = body.get("role_id") or DEFAULT_ROLE_ID
-        session_id = body.get("session_id")
+        role_id = _requested_role(body.get("role_id")).id
+        session_id = str(body.get("session_id") or "").strip() or None
         history = body.get("history") if isinstance(body.get("history"), list) else None
         filters = body.get("filters") if isinstance(body.get("filters"), dict) else None
         vid = _vid(request)
@@ -296,14 +310,11 @@ def create_app(
 
     async def create_pin(request: Request):
         vid = _vid(request)
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        body = await _json_object(request)
         visual = body.get("visual")
         if not isinstance(visual, dict):
             return JSONResponse({"error": "visual object is required"}, status_code=400)
-        role_id = str(body.get("role_id") or DEFAULT_ROLE_ID)
+        role_id = _requested_role(body.get("role_id")).id
         question = str(body.get("question") or "")
         provenance = body.get("provenance") if isinstance(body.get("provenance"), dict) else {}
         try:
@@ -322,19 +333,13 @@ def create_app(
 
     async def refresh_pins(request: Request):
         vid = _vid(request)
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        role_dict, refreshed = _refresh_pins_for_role(body.get("role_id") or DEFAULT_ROLE_ID, visitor_id=vid)
+        body = await _json_object(request)
+        role_dict, refreshed = _refresh_pins_for_role(_requested_role(body.get("role_id")).id, visitor_id=vid)
         return JSONResponse({"role": role_dict, "pins": refreshed})
 
     async def reorder_pins(request: Request):
         vid = _vid(request)
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        body = await _json_object(request)
         pin_ids = body.get("pin_ids")
         if not isinstance(pin_ids, list):
             return JSONResponse({"error": "pin_ids list is required"}, status_code=400)
@@ -343,13 +348,13 @@ def create_app(
 
     async def list_sessions_endpoint(request: Request):
         vid = _vid(request)
-        role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
+        role_id = _requested_role(request.query_params.get("role_id")).id
         return JSONResponse({"sessions": store.list_sessions(role_id=role_id, limit=30, visitor_id=vid)})
 
     async def get_session_endpoint(request: Request):
         vid = _vid(request)
         session_id = request.path_params["session_id"]
-        role_id = request.query_params.get("role_id") or DEFAULT_ROLE_ID
+        role_id = _requested_role(request.query_params.get("role_id")).id
         session = store.get_session(session_id, role_id=role_id, visitor_id=vid)
         if not session:
             return JSONResponse({"error": "Conversation not found"}, status_code=404)
@@ -384,14 +389,11 @@ def create_app(
 
     async def visualize_endpoint(request: Request):
         vid = _vid(request)
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        body = await _json_object(request)
         vctx = body.get("visual_context")
         if not isinstance(vctx, dict):
             return JSONResponse({"error": "visual_context is required"}, status_code=400)
-        role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        role = _requested_role(body.get("role_id"))
         question = str(body.get("question") or "")
         session_id = str(body.get("session_id") or "").strip()
         message_id = body.get("message_id")
@@ -412,14 +414,11 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     async def export_csv_endpoint(request: Request):
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        body = await _json_object(request)
         vctx = body.get("visual_context")
         if not isinstance(vctx, dict):
             return JSONResponse({"error": "visual_context is required"}, status_code=400)
-        role = get_role(body.get("role_id") or DEFAULT_ROLE_ID)
+        role = _requested_role(body.get("role_id"))
         try:
             filename, csv_text = await run_in_threadpool(analyst.export_csv_context, role, vctx)
             return Response(
@@ -451,7 +450,14 @@ def create_app(
         Route("/api/pins/{pin_id:str}", remove_pin, methods=["DELETE"]),
         Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
-    app = Starlette(debug=False, routes=routes)
+    async def denied(_request: Request, exc: Exception):
+        return JSONResponse({"error": str(exc), "access_denied": True}, status_code=403)
+
+    async def bad_request(_request: Request, exc: Exception):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    app = Starlette(debug=False, routes=routes,
+                    exception_handlers={AnalyticsAccessDenied: denied, _BadRequest: bad_request})
     app.add_middleware(_VisitorIsolationMiddleware, enabled=public_mode)
     return app
 

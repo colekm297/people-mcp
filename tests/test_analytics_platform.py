@@ -1823,3 +1823,21 @@ def test_switching_role_inside_a_session_starts_a_new_one(client):
     assert chart.status_code == 200
     saved = client.get(f"/api/sessions/{second['session_id']}?role_id=noaa_manager").json()["session"]
     assert saved["messages"][1]["payload"]["visuals"] == []
+
+
+@pytest.mark.parametrize("role", ["admin", "ENTERPRISE_ANALYST", "", 0, False, True, [], ["enterprise_analyst"], {"id": 1}])
+def test_crafted_roles_are_refused_everywhere(client, role):
+    table = {"tool": "query_workforce_summary", "args": {}}
+    for path, body in (("/api/chat", {"message": "How many people work at NOAA?"}), ("/api/visualize", {"visual_context": table}),
+                       ("/api/export-csv", {"visual_context": table}), ("/api/pins/refresh", {}),
+                       ("/api/pins", {"visual": {"kind": "chart"}})):
+        response = client.post(path, json={**body, "role_id": role})
+        assert response.status_code == 403 and response.json()["access_denied"], (path, role, response.text)
+
+
+def test_bad_bodies_and_unknown_query_roles_get_client_errors(client):
+    for path in ("/api/chat", "/api/visualize", "/api/export-csv", "/api/pins", "/api/pins/refresh", "/api/pins/reorder"):
+        assert client.post(path, json=[1]).status_code == 400
+        assert client.post(path, content=b"{not json").status_code == 400
+    for path in ("/api/pins", "/api/sessions", "/api/sessions/sess_x"):
+        assert client.get(f"{path}?role_id=admin").status_code == 403
