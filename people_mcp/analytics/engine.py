@@ -15,7 +15,7 @@ import duckdb
 from ..config import PROJECT_ROOT
 from ..domain import MIN_CELL, REDACTED
 from ..privacy import suppress_scalar
-from .drivers import QUARTER_WINDOWS, compute_driver_attribution
+from .drivers import QUARTER_WINDOWS, UNIT_NOTE, compute_driver_attribution, correlation_with_range
 from .governance import (
     ALLOWED_SQL_VIEWS,
     AnalyticsAccessDenied,
@@ -1545,7 +1545,7 @@ class PeopleAnalyticsEngine:
         }
 
     # ------------------------------------------------------------------
-    # LAYER 3: HIERARCHICAL DRIVER ATTRIBUTION & SEMANTIC CATALOG
+    # LAYER 3: BUREAU FACTOR MODEL & SEMANTIC CATALOG
     # ------------------------------------------------------------------
 
     def run_driver_attribution(
@@ -1558,7 +1558,7 @@ class PeopleAnalyticsEngine:
         sub_agency_code: str | None = None,
         major_function: str | None = None,
     ) -> dict[str, Any]:
-        """Quarterly hierarchical driver attribution with transparent parent fallback."""
+        """Which factors go with an outcome across bureaus, when the held-out fit supports naming any."""
         with self._connect() as con:
             s2d = self._sub_to_dept(con)
             try:
@@ -1592,9 +1592,6 @@ class PeopleAnalyticsEngine:
                     requested_level=res["requested_level"], local_context=res.get("local_context"),
                 )
                 res = parent
-            if role.scope_value:
-                # Parent benchmark coefficients are permitted, individual peer rows are not.
-                res.pop("scatter_points", None)
 
         self._audit(
             role,
@@ -1604,7 +1601,7 @@ class PeopleAnalyticsEngine:
             summary={"model_level": res["model_level"], "fallback_used": res["fallback_used"], "sample_units": res["sample_units"]},
         )
         return {
-            "layer": "Layer 3 Hierarchical Driver Attribution",
+            "layer": "Layer 3 Bureau Factor Model",
             **res,
             "datasets": [
                 "OPM Federal Employee Viewpoint Survey (FEVS 2024)",
@@ -1612,7 +1609,7 @@ class PeopleAnalyticsEngine:
                 "O*NET 31.1",
                 "Anthropic Economic Index (Dec 2026)",
             ],
-            "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai", "driver", "diagnos"]),
         }
 
     def query_fevs_history(
@@ -1891,8 +1888,8 @@ class PeopleAnalyticsEngine:
             "workload_reasonable": ("f.workload_reasonable", "2024 Reasonable Workload (% Positive)"),
             "pay_satisfaction": ("f.pay_satisfaction", "2024 Pay Satisfaction (% Positive)"),
             "intent_to_leave_pct": ("f.intent_to_leave_pct", "2024 Stated Intent to Leave (%)"),
-            "ai_exposure_pct": ("ROUND(100.0 * SUM(o.ai_exposure_sum) / NULLIF(SUM(o.ai_exposure_n), 0), 1)", "Observed AI Task Exposure (%)"),
-            "span_of_control": ("ROUND(AVG(o.span_of_control), 2)", "Manager Span of Control (ICs/Manager)"),
+            "ai_exposure_pct": ("ROUND(ARG_MIN(100.0 * o.ai_exposure_sum / NULLIF(o.ai_exposure_n, 0), o.period), 1)", "Observed AI Task Exposure (%)"),
+            "span_of_control": ("ROUND(ARG_MIN(o.span_of_control, o.period), 2)", "Manager Span of Control (ICs/Manager)"),
         }
         y_allowed = {
             "total_sep_pct": ("ROUND(100.0 * SUM(o.seps_total) / NULLIF(AVG(o.headcount), 0), 2)", "Total Separation Rate (%)"),
@@ -1902,7 +1899,7 @@ class PeopleAnalyticsEngine:
         }
         for metric, col in (("retirement_risk_pct", "retirement_risk_hc"), ("permanent_pct", "permanent_hc"),
                             ("senior_band_pct", "senior_band_hc"), ("stem_pct", "stem_hc")):
-            x_allowed[metric] = (f"100.0 * SUM(o.{col}) / NULLIF(SUM(o.headcount), 0)", metric.replace("_", " "))
+            x_allowed[metric] = (f"ARG_MIN(100.0 * o.{col} / NULLIF(o.headcount, 0), o.period)", metric.replace("_", " "))
         for metric in ("eei_intrinsic_work", "innovation_climate", "learning_development", "global_satisfaction",
                        "performance_confidence", "autonomy", "work_life_support", "org_recommend",
                        "eei_delta_22_24", "leaders_delta_22_24", "workload_delta_22_24", "intent_delta_22_24"):
@@ -1939,12 +1936,23 @@ class PeopleAnalyticsEngine:
         trendline = None
         if len(pts) >= 5:
             import numpy as np
+            pts.sort(key=lambda r: str(r["code"]))  # one order, so the resampled range matches the factor model's
             xs = np.array([float(r["x_val"]) for r in pts])
             ys = np.array([float(r["y_val"]) for r in pts])
             if np.std(xs) > 1e-6 and np.std(ys) > 1e-6:
                 slope, intercept = np.polyfit(xs, ys, 1)
                 r_val = float(np.corrcoef(xs, ys)[0, 1])
-                trendline = {"slope": round(float(slope), 4), "intercept": round(float(intercept), 4), "r": round(r_val, 3)}
+                _, r_low, r_high = correlation_with_range(xs, ys)
+                clear = r_low > 0 or r_high < 0
+                trendline = {
+                    "slope": round(float(slope), 4), "intercept": round(float(intercept), 4), "r": round(r_val, 3),
+                    "r_low": round(r_low, 2), "r_high": round(r_high, 2),
+                    "reading": (
+                        f"r = {r_val:+.2f}, 95% range {r_low:+.2f} to {r_high:+.2f}. "
+                        + (f"The two tend to move {'together' if r_val > 0 else 'in opposite directions'} across bureaus. A straight line fits "
+                           f"{100 * r_val**2:.0f}% of the variation. This is one pair out of many that could be checked, and it does not show a cause."
+                           if clear else "The range includes zero, so this does not show a relationship.")),
+                }
                 for r in pts:
                     pred = float(slope) * float(r["x_val"]) + float(intercept)
                     r["residual_pp"] = round(float(r["y_val"]) - pred, 2)
@@ -1979,6 +1987,7 @@ class PeopleAnalyticsEngine:
                 for r in top_residual_outliers
             ],
             "trendline": trendline,
+            "unit_note": UNIT_NOTE,
             "cells_suppressed": 0,
             "pay_redacted": False,
             "datasets": ["OPM FEVS 2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
@@ -1993,7 +2002,7 @@ class PeopleAnalyticsEngine:
         outcome: str = "core_voluntary_attrition_rate",
         quarter: str = "full_window",
     ) -> dict[str, Any]:
-        """Actual vs. predicted outcome & factor-by-factor residual decomposition for one bureau."""
+        """One bureau against the average, and against the model where the model earns an expectation."""
         from .drivers import diagnose_bureau
         with self._connect() as con:
             s2d = self._sub_to_dept(con)
@@ -2013,7 +2022,7 @@ class PeopleAnalyticsEngine:
             "leave_one_out_residual_pp": res.get("loo_residual_pp"),
             "enterprise_average_benchmark_pct": res.get("benchmark_pct"),
             "datasets": ["OPM FEVS 2022–2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "O*NET 31.1", "Anthropic Economic Index (Dec 2026)"],
-            "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai", "driver", "diagnos"]),
         }
 
     def run_threshold_analysis(
@@ -2024,7 +2033,7 @@ class PeopleAnalyticsEngine:
         outcome: str = "core_voluntary_attrition_rate",
         quarter: str = "full_window",
     ) -> dict[str, Any]:
-        """Non-linear quartile/bin inflection analysis across matched federal bureaus."""
+        """Outcome across headcount-balanced quartiles, with a test of whether they differ by more than chance."""
         if role.scope_value:
             reason = "Cross-bureau threshold analysis requires enterprise scope."
             self._audit(role, "run_threshold_analysis", {}, "deny", reason=reason)
@@ -2038,10 +2047,10 @@ class PeopleAnalyticsEngine:
             b["range"] = f"{b['predictor_min']:g} to {b['predictor_max']:g}"
         self._audit(role, "run_threshold_analysis", {"predictor": predictor, "outcome": outcome}, "allow", {"rows": len(res.get("bins", []))})
         return {
-            "layer": "Layer 3 Non-Linear Threshold Analysis",
+            "layer": "Layer 3 Quartile Comparison",
             **res,
             "datasets": ["OPM FEVS 2024", "OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
-            "caveats": get_relevant_caveats(["opm", "fevs", "ai"]),
+            "caveats": get_relevant_caveats(["opm", "fevs", "ai", "driver", "diagnos"]),
         }
 
     def lookup_semantic(self, query: str) -> dict[str, Any]:

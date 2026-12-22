@@ -76,7 +76,7 @@ DATA_CAVEATS: dict[str, str] = {
     "fevs_2024_final_baseline": (
         "OPM FEVS 2024 is the final centralized government-wide federal employee survey (OPM canceled 2025 and "
         "decentralized agency surveys in late 2026). All scores use official survey post-stratification weights and "
-        "serve as a pre-restructuring baseline predicting 2025–2026 retention outcomes."
+        "were collected before the 2025 restructuring, so they come before the exits they are compared with."
     ),
     "deidentified_progression_proxy": (
         "Public OPM microdata is fully de-identified with no individual employee IDs. Career progression is measured "
@@ -99,19 +99,19 @@ DATA_CAVEATS: dict[str, str] = {
         "EEOC OPM-to-SOC crosswalk."
     ),
     "model_validation_honesty": (
-        "Driver models are fit on a few dozen to ~87 bureaus. Every model reports in-sample R-squared next to a 5-fold "
-        "out-of-sample R-squared (averaged over 5 seeded reshuffles), and every driver carries a deterministic 200-draw "
-        "bootstrap 95% interval. When the out-of-sample number is near zero or negative, the drivers describe patterns in "
-        "this window and must not be used as a forecast. Ridge shrinks estimates toward zero, so intervals are conservative."
+        "The factor model compares up to 86 bureaus, not people. It is judged on bureaus it has not seen: 5-fold cross-validation "
+        "over 40 seeded shuffles, the same again without the most extreme bureau, and whole departments held out. Factors are listed "
+        "only when all three beat guessing the average. Otherwise the app shows each score's own correlation with a 95% range and says "
+        "how many hold up after testing all of them. The ranges come from 1,000 resamples of bureaus. In the model itself, ridge "
+        "shrinks effects toward zero, so a range there describes the shrunken estimate and can be too narrow."
     ),
     "bureau_diagnostics_association": (
-        "Bureau residuals and threshold bins are associations across bureaus, not causal effects, and a bin holds only a "
-        "handful of bureaus. A large residual means the model's factors do not explain that bureau, which often points to "
-        "mission, workforce-mix or DRP-targeting facts outside the data."
+        "Factor models, quartile comparisons and bureau comparisons describe what goes together across bureaus. They do not show causes "
+        "and say nothing about individual employees. Each quartile holds only a handful of bureaus, and a few large ones carry most of its weight."
     ),
     "small_cell_suppression": (
         "Every answer hides counts, rates and pay that rest on fewer than 5 people, plus a second cell when only one "
-        "is hidden, so a total in the same answer cannot be subtracted back. Hidden cells are blank or marked suppressed. "
+        "is hidden, so a total in the same answer cannot be subtracted back. Hidden cells are blank or marked suppressed, and the app does not say which is which. "
         "Each answer is checked on its own: comparing several differently filtered answers can still narrow down a small group."
     ),
     "drp_payroll_caveat": (
@@ -423,8 +423,8 @@ METRIC_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "org_change_drivers",
-        "name": "Org Change, Restructuring & Predictive Drivers",
-        "description": "Cross-dataset People Science connecting pre-restructuring 2024 climate and workforce structure to 2025–2026 exits.",
+        "name": "Org Change, Restructuring & Climate",
+        "description": "Restructuring measures, and tests of whether 2024 survey scores and workforce traits line up with 2025–2026 exits.",
         "metrics": [
             {
                 "id": "restructuring_impact_score",
@@ -436,33 +436,33 @@ METRIC_CATALOG: list[dict[str, Any]] = [
             },
             {
                 "id": "climate_attrition_drivers",
-                "name": "Hierarchical Climate-to-Attrition Driver Model",
+                "name": "Survey Scores and Exits: Bureau Factor Model",
                 "source": "OPM FEVS 2024 + OPM Dynamics + O*NET + Anthropic AI Index",
-                "definition": "Headcount-weighted Ridge regression estimating how 2024 climate levels, 2022 → 2024 climate momentum and workforce structure predict 2025–2026 voluntary quits and DRP exits. Runs at Enterprise, Department, or Executive-Function level (bureau x function cells), reports bootstrap 95% intervals and out-of-sample R-squared, and falls back transparently to the parent group when a cut is too small.",
+                "definition": "Ridge regression, weighted by the square root of headcount, asking whether 2024 survey scores, their 2022 → 2024 change and opening-month workforce traits line up with quits, deferred resignations, all exits or headcount change across bureaus. It lists factors only when it beats guessing the average on bureaus and departments it has not seen. In this data the government-wide model does not, for any outcome. It can run for all bureaus, one department or one job function, and falls back to the parent group when a cut is too small.",
                 "denominator": "Matched bureaus (minimum 10 units & 100 avg employees per bureau; 12 cells & 35 avg employees per function cell)",
                 "caveats": ["fevs_2024_final_baseline", "fevs_momentum_2022_2024", "drp_accounting", "model_validation_honesty"],
             },
             {
                 "id": "driver_model_validation",
-                "name": "Out-of-Sample Validation & Bootstrap 95% Intervals",
+                "name": "Held-Out Fit & 95% Ranges",
                 "source": "OPM FEVS + OPM Dynamics (model diagnostics)",
-                "definition": "5-fold cross-validated R-squared (shown next to in-sample R-squared with a Strong / Moderate / Weak / Not-predictive tier) and 200-draw deterministic bootstrap 95% confidence intervals on each driver's effect in outcome percentage points per standard deviation. A driver whose interval crosses zero is a hint, not a finding.",
+                "definition": "Cross-validated R² is measured three ways on bureaus the model has not seen, and the lowest one sets the tier (Strong, Moderate, Weak or Not predictive). Zero means no better than guessing the average. In-sample R² is shown only for contrast. 95% ranges come from 1,000 resamples of bureaus. A factor whose range includes zero is not a finding.",
                 "denominator": "Matched bureaus in the fitted model",
                 "caveats": ["model_validation_honesty"],
             },
             {
                 "id": "bureau_outlier_diagnostics",
-                "name": "Bureau Outlier Diagnostics & Residual Decomposition",
+                "name": "Bureau Comparison",
                 "source": "OPM FEVS + OPM Dynamics + O*NET + Anthropic AI Index",
-                "definition": "For one bureau: actual versus Enterprise-model expected rate, the residual in percentage points, its percentile among all matched bureaus, and a factor-by-factor split (coefficient x bureau z-score x outcome SD) of which factors push it above or below the federal benchmark, each paired with a playbook.",
+                "definition": "One bureau's rate against the average of matched bureaus, its rank, and where its workforce and survey scores differ most from the average bureau. An expected rate and a factor split appear only when the factor model holds up on bureaus it has not seen. The differences are not reasons.",
                 "denominator": "Matched bureaus in the Enterprise model",
                 "caveats": ["bureau_diagnostics_association", "model_validation_honesty"],
             },
             {
                 "id": "non_linear_threshold_analysis",
-                "name": "Non-Linear Threshold Analysis",
+                "name": "Quartile Comparison (Tipping-Point Check)",
                 "source": "OPM FEVS + OPM Dynamics + O*NET + Anthropic AI Index",
-                "definition": "Bureaus ranked on one driver (workload sustainability, supervisor effectiveness, span of control, AI task exposure, automation share) and cut into equal-headcount bins, showing the pooled attrition and DRP rate per bin so real inflection points and thresholds appear instead of an averaged straight line.",
+                "definition": "Bureaus ranked on one score and cut into four groups of equal headcount, with the pooled rate in each, a 95% range on the lowest-to-highest gap, and how often shuffled bureaus give groups that far apart. Four groups always have a largest step, so a step alone is never called a tipping point.",
                 "denominator": "Headcount-weighted matched bureaus per bin",
                 "caveats": ["bureau_diagnostics_association"],
             },
@@ -564,8 +564,8 @@ SUGGESTED_PROMPTS: list[dict[str, str]] = [
         "prompt": "Which departments saw the biggest Deferred Resignation wave versus regular voluntary quits since September 2025?",
     },
     {
-        "label": "2024 climate drivers of 2025–2026 attrition",
-        "prompt": "How did 2024 leadership trust, supervisor effectiveness, and workload predict 2025–2026 voluntary attrition?",
+        "label": "Did 2024 survey scores predict quits?",
+        "prompt": "Did 2024 leadership trust, supervisor effectiveness and workload scores predict 2025–2026 voluntary quits across bureaus?",
     },
     {
         "label": "Climate momentum 2022 → 2024",
@@ -573,19 +573,19 @@ SUGGESTED_PROMPTS: list[dict[str, str]] = [
     },
     {
         "label": "Why is this bureau an outlier?",
-        "prompt": "Why is the Census Bureau's voluntary attrition above or below what the model expects, and which factors push it up or down?",
+        "prompt": "How far is the Census Bureau's voluntary quit rate from the average bureau, and how does its workforce differ?",
     },
     {
-        "label": "Where does workload become a breaking point?",
-        "prompt": "At what workload sustainability level does voluntary attrition jump? Show it in equal-headcount bins.",
+        "label": "Is there a workload tipping point?",
+        "prompt": "Is there a workload score below which voluntary attrition is higher? Compare bureau quartiles.",
     },
     {
         "label": "AI automation vs. augmentation",
         "prompt": "Which functions have the highest AI task automation share versus augmentation share, and how do their attrition and hiring compare?",
     },
     {
-        "label": "How much can we trust the driver model?",
-        "prompt": "How well does the driver model predict attrition for bureaus it hasn't seen, and which drivers have 95% intervals that exclude zero?",
+        "label": "How far can we trust the factor model?",
+        "prompt": "How well does the factor model predict attrition for bureaus it hasn't seen?",
     },
     {
         "label": "AI task exposure & pay by function",
@@ -667,7 +667,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
             {"title": "DRP vs. regular quits", "prompt": "Compare Deferred Resignation take-up versus regular voluntary quits across all 7 departments."},
             {"title": "Monthly attrition trend", "prompt": "Chart the 12-month monthly separation rate trend comparing Defense and Treasury."},
             {"title": "Exit channel breakdown", "prompt": "Break down separations by reason (DRP, regular quits, retirements, and involuntary/RIF) across departments."},
-            {"title": "Why Census is an outlier", "prompt": "Diagnose why the Census Bureau is an outlier on core voluntary attrition compared to what the model expects."},
+            {"title": "How Census stands out", "prompt": "Diagnose how the Census Bureau stands out on core voluntary attrition and how its workforce differs from the average bureau."},
         ],
     },
     {
@@ -718,8 +718,8 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "prompts": [
             {"title": "3-year engagement trends", "prompt": "Chart how Employee Engagement Index scores moved from 2022 to 2024 across all 7 departments."},
             {"title": "Leadership trust vs. attrition", "prompt": "Plot 2024 leadership trust against 2025–2026 core voluntary attrition across all 86 matched bureaus."},
-            {"title": "What drives attrition", "prompt": "What are the top climate and structural drivers of voluntary attrition, and how honest is the out-of-sample model fit?"},
-            {"title": "Workload tipping points", "prompt": "Do workload sustainability scores show a tipping point for voluntary attrition across bureau quartiles?"},
+            {"title": "Do surveys predict quits?", "prompt": "Do 2024 survey scores and workforce traits predict voluntary quits at bureaus the model has not seen?"},
+            {"title": "Workload tipping point check", "prompt": "Do workload sustainability scores show a tipping point for voluntary attrition across bureau quartiles?"},
         ],
     },
     {
@@ -728,7 +728,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "prompts": [
             {"title": "Hardest-hit bureaus", "prompt": "Rank the federal bureaus with the highest overall restructuring impact, including DRP, RIF, and backfill ratios."},
             {"title": "STEM & senior talent drain", "prompt": "Which bureaus lost a disproportionate share of STEM or senior-band employees relative to their overall exits?"},
-            {"title": "What drove DRP take-up", "prompt": "What workforce and 2024 climate factors best explain why some bureaus saw much higher Deferred Resignation take-up?"},
+            {"title": "Do surveys predict DRP take-up?", "prompt": "Do 2024 survey scores and workforce traits predict which bureaus had higher Deferred Resignation take-up?"},
             {"title": "Pre-2025 climate momentum", "prompt": "Which departments were already losing engagement or leadership trust between 2022 and 2024 before restructuring hit?"},
         ],
     },
@@ -792,14 +792,14 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
         "formula": "Score (% Positive) = Survey-weighted (POSTWT) share of respondents answering 'Agree' or 'Strongly Agree'",
     },
     "driver_model": {
-        "term": "Hierarchical Driver Attribution & Validation",
-        "meaning": "Observational ridge regression linking 2022–2024 survey climate and workforce structure to 2025–2026 exits across matched bureaus. Because observational models can overfit small bureau counts, we report both in-sample R² and honest 5-fold out-of-sample CV R² plus 95% bootstrap confidence intervals.",
-        "formula": "Effect (pp per +1 SD) = Expected percentage-point shift in the outcome for a 1-standard-deviation higher factor score, holding other factors constant",
+        "term": "Factor Model and Held-Out Fit",
+        "meaning": "A ridge regression across up to 86 bureaus comparing 2024 survey scores and workforce traits with later exits. Each data point is a bureau, so it says nothing about which people quit. It is judged on bureaus it has not seen, and factors are listed only when it beats guessing the average there.",
+        "formula": "Cross-validated R² = 1 − (squared error on held-out bureaus ÷ squared error from guessing the average). Zero or below means no better than the average | r = correlation across bureaus, one score at a time, with a 95% range from resampling them",
     },
     "small_cell_suppression": {
-        "term": "Small-Cell Privacy Suppression (n < 5)",
-        "meaning": "Any count, rate or pay figure that rests on 1 to 4 people is hidden, along with a second cell when only one is hidden, so it cannot be recovered by subtracting from a total in the same answer. A hidden cell is therefore not always a small one.",
-        "formula": "If 1 <= group headcount < 5 -> hide count and dependent metrics + suppress next-smallest complementary cell",
+        "term": "Values Hidden to Protect Small Groups",
+        "meaning": "Any count, rate or pay figure that rests on 1 to 4 people is hidden, along with a second cell when only one is hidden, so it cannot be recovered by subtracting from a total in the same answer. A hidden cell is therefore not always a small one, and the app does not say which is which.",
+        "formula": "Hidden = any value resting on 1 to 4 people, plus a second value whenever only one would be hidden",
     },
 }
 

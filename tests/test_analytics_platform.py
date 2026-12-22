@@ -139,17 +139,18 @@ def test_layer2_controlled_sql_fallback_and_adversarial_blocking(engine: PeopleA
         engine.run_sql_fallback(mgr, "SELECT major_function, AVG(annual_pay) FROM v_emp_latest GROUP BY 1")
 
 
-def test_layer3_hierarchical_driver_attribution_and_fallback(engine: PeopleAnalyticsEngine) -> None:
+def test_layer3_factor_model_and_fallback(engine: PeopleAnalyticsEngine) -> None:
     ent = get_role("enterprise_analyst")
     hrbp = get_role("census_hrbp")
 
-    # Enterprise model clears statistical floor with no fallback
+    # The government-wide quits model does not beat guessing the average, so it returns no factor list.
     res_ent = engine.run_driver_attribution(ent, outcome="core_voluntary_attrition_rate")
     assert res_ent["fallback_used"] is False
     assert res_ent["sample_units"] >= 70
-    assert res_ent["r_squared"] > 0.1
-    assert len(res_ent["drivers"]) >= 5
-    assert len(res_ent["top_playbooks"]) >= 2
+    assert res_ent["r_squared"] > 0.1 > 0.05 > res_ent["cv_r_squared"]
+    assert res_ent["drivers"] == res_ent["top_playbooks"] == [] and res_ent["supports_factor_list"] is False
+    assert "do not predict quit rates" in res_ent["verdict"]
+    assert [r["factor_key"] for r in res_ent["relationships"]] == ["eei_overall", *(p[0] for p in drivers.PREDICTOR_SPECS)]
 
     # Scoped HRBP (Census CM63) transparently falls back to Enterprise model
     res_fb = engine.run_driver_attribution(hrbp, outcome="core_voluntary_attrition_rate")
@@ -289,18 +290,20 @@ def test_primary_and_complementary_suppression(engine, analytics_db):
 def test_driver_resampling_is_reproducible(analytics_db):
     a, b = (drivers.compute_driver_attribution(analytics_db) for _ in range(2))
     assert a["sample_units"] == 86  # DD16 changed names mid-window, but remains one bureau.
-    assert a["cv_r_squared"] == b["cv_r_squared"]
+    assert (a["cv_r_squared"], a["held_out_checks"], a["relationships"]) == (b["cv_r_squared"], b["held_out_checks"], b["relationships"])
     assert a["cv_r_squared"] <= a["r_squared"] + .05
+    assert all(r["ci_low"] <= r["correlation_r"] <= r["ci_high"] for r in a["relationships"])
 
-    def intervals(result):
-        return {r["factor_key"]: (r["ci_low"], r["ci_high"]) for r in result["drivers"]}
-
-    assert intervals(a) == intervals(b)
-    assert intervals(a) and all(lo <= hi for lo, hi in intervals(a).values())
+    c, d = (drivers.compute_driver_attribution(analytics_db, "drp_takeup_rate", department_code="DOD") for _ in range(2))
+    assert c["drivers"] and c["drivers"] == d["drivers"] and all(f["ci_low"] <= f["ci_high"] for f in c["drivers"])
+    e, f = (drivers.compute_threshold_curve(analytics_db) for _ in range(2))
+    assert e == f
 
 
 @pytest.mark.parametrize("bureau", ["TR93", "CM63"])
 def test_bureau_decomposition_and_held_out_outcome(analytics_db, monkeypatch, bureau):
+    # No government-wide model holds up today, so the factor split is tested as if one did.
+    monkeypatch.setattr(drivers, "_judge", lambda *a: ("Moderate", True, "This is a moderate fit."))
     result = drivers.diagnose_bureau(analytics_db, bureau)
     assert result["ok"] and result["contributions"]
     total = sum(f["contribution_pp"] for f in result["contributions"])
@@ -341,10 +344,10 @@ def test_function_model_and_sparse_department_fallback(analytics_db):
     full = drivers.compute_driver_attribution(analytics_db, major_function=function)
     sparse = drivers.compute_driver_attribution(analytics_db, department_code="CM", major_function=function)
     assert full["model_level"] == "function" and not full["fallback_used"]
-    assert full["drivers"] and full["sample_units"] >= drivers.MIN_FUNCTION_CELLS
+    assert full["relationships"] and full["sample_units"] >= drivers.MIN_FUNCTION_CELLS
     assert sparse["fallback_used"] and sparse["function_scope"] == "enterprise"
     assert function in sparse["fallback_reason"] and "CM" in sparse["fallback_reason"]
-    assert sparse["drivers"] == full["drivers"]
+    assert (sparse["drivers"], sparse["relationships"]) == (full["drivers"], full["relationships"])
 
 
 def ask(client, message, **kwargs):
@@ -703,13 +706,15 @@ def test_monthly_department_comparison_matches_all_24_rates(engine, analytics_db
     assert sorted((r["department_code"], r["period"], r["monthly_sep_rate_pct"]) for r in rows) == sorted(expected)
 
 
-def test_census_diagnostic_distinguishes_fitted_held_out_and_benchmark(engine):
+def test_census_comparison_gives_no_expected_rate_from_a_model_that_does_not_predict(engine):
     result = engine.run_bureau_diagnostic(get_role("enterprise_analyst"), "CM63")
     assert result["actual_rate_pct"] == result["actual_pct"] == 15.0
-    assert result["in_sample_fitted_expected_pct"] == result["predicted_pct"] == 8.56
-    assert result["leave_one_out_held_out_expected_pct"] == result["loo_predicted_pct"] == 3.51
-    assert result["leave_one_out_residual_pp"] == result["loo_residual_pp"] == 11.49
     assert result["enterprise_average_benchmark_pct"] == result["benchmark_pct"] == 3.88
+    assert result["rank_from_highest"] == 1 and result["supports_factor_list"] is False
+    assert result["in_sample_fitted_expected_pct"] is None and result["leave_one_out_held_out_expected_pct"] is None
+    assert result["contributions"] == [] and "not reasons" in result["profile_note"]
+    permanent = next(t for t in result["profile"] if t["factor_key"] == "permanent_pct")
+    assert permanent["bureau_value"] < 75 < 90 < permanent["average_bureau_value"]
 
 
 def test_split_answer_preserves_as_follows_and_strips_marker():
@@ -1511,12 +1516,12 @@ def test_qa_swarm_root_cause_regressions(tmp_path):
 
     # 13. Driver chart enforces unit='pp', CI whiskers, and <=8 rows even with custom y_keys;
     #     FEVS history enforces line chart with custom metric; mixed units stripped; >12 rows capped.
-    drv = engine.run_driver_attribution(ent, outcome="core_voluntary_attrition_rate", quarter="full_window")
+    drv = engine.run_driver_attribution(ent, outcome="drp_takeup_rate", quarter="full_window", department_code="DOD")
     drv_vis = analyst._render(
         {"tool": "driver_attribution", "args": {}, "visual_kind": "chart", "render_config": {"y_keys": ["standardized_beta"], "title": "Attrition Drivers"}},
         drv,
     )
-    assert drv_vis["unit"] == "pp"
+    assert drv_vis["unit"] == "pp" and "Driver" not in drv_vis["title"]
     assert len(drv_vis["series"][0]["points"]) <= 8
     assert drv_vis["series"][0]["points"][0]["meta"]["ci_low"] is not None
 

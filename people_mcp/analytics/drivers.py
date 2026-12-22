@@ -1,29 +1,27 @@
-"""Layer 3: Quarterly Hierarchical Driver Attribution Engine.
+"""Layer 3: do 2024 survey scores and workforce traits line up with 2025-2026 exits, bureau by bureau?
 
-Links real OPM FEVS organizational climate indices (2024 levels plus the
-2022 -> 2024 climate momentum) and real workforce structure traits (span of
-control, retirement exposure, AI task exposure, role complexity, permanent
-share, senior-band concentration) to 2025-2026 outcomes (Core Voluntary
-Attrition, Deferred Resignation Take-Up, Total Separation Rate, and Net
-Headcount Change).
+Links OPM FEVS climate scores (2024 levels and the 2022 -> 2024 change) and workforce traits
+(span of control, retirement exposure, AI task exposure, role complexity, permanent share,
+senior-band share) to four outcomes: voluntary quits, deferred resignations, all separations
+and headcount change. Each row is one bureau, so nothing here describes individual people.
 
-Statistical honesty built in:
-  * every driver carries a deterministic 200-draw bootstrap 95% interval
-    (np.random.default_rng(42)),
-  * every model reports a 5-fold out-of-sample R-squared next to the
-    in-sample one, with a plain-English fit tier,
-  * when a requested sub-cut lacks enough independent observations or
-    predictor variance to clear the statistical floor, the engine falls back
-    to the parent Department or Enterprise model and says so.
+How a result earns its wording:
+  * The ridge penalty is chosen inside each training fold, never on the held-out bureaus.
+  * Fit is judged on held-out bureaus (5-fold, 40 seeded shuffles), again without the most extreme
+    bureau, and again on whole departments the model has not seen.
+  * Factors are listed only when all three beat guessing the average. Otherwise the raw
+    one-at-a-time correlations are returned, in a fixed order, with 95% ranges and a correction for
+    testing all of them at once.
+  * A sub-cut that is too small falls back to its parent group and says so. This is a fallback
+    between separate models, not a multilevel model.
 
-Also exposes ``diagnose_bureau`` (why is this bureau above or below what the
-enterprise model expects) and ``compute_threshold_curve`` (headcount-balanced
-bins that expose non-linear inflection points).
+Also exposes ``diagnose_bureau`` (how one bureau compares) and ``compute_threshold_curve``
+(does the outcome differ across headcount-balanced bins by more than chance).
 """
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, NamedTuple
 
 import duckdb
 import numpy as np
@@ -36,31 +34,38 @@ MIN_UNITS_FOR_MODEL = 10
 MIN_FUNCTION_CELLS = 12
 MIN_UNIT_HEADCOUNT = 100
 MIN_FUNCTION_CELL_HEADCOUNT = 35
-RIDGE_ALPHA = 12.0
-BOOTSTRAP_ITERATIONS = 200
-BOOTSTRAP_SEED = 42
+RIDGE_ALPHAS = (1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0)
+RESAMPLES = 1000  # 200 left only 5 draws in each 2.5% tail
+SEED = 42
 CV_FOLDS = 5
-CV_REPEATS = 5
+CV_REPEATS = 40  # one shuffle of 86 bureaus can move R-squared by 0.1 or more
+MIN_HELD_OUT_R2 = 0.05  # below this the model is no better than guessing the average
+
+UNIT_NOTE = "Each data point is a bureau, not a person, so these results cannot say which employees quit."
 
 OUTCOME_SPECS: dict[str, dict[str, str]] = {
     "core_voluntary_attrition_rate": {
         "label": "Core Voluntary Attrition Rate",
         "description": "Non-DRP voluntary quits divided by average headcount (%)",
+        "plain": "quit rates",
         "higher_is": "worse",
     },
     "drp_takeup_rate": {
         "label": "Deferred Resignation (DRP) Take-Up Rate",
         "description": "DRP exits divided by average headcount (%)",
+        "plain": "deferred resignation rates",
         "higher_is": "restructuring",
     },
     "total_separation_rate": {
         "label": "Total Separation Rate",
         "description": "All separations divided by average headcount (%)",
+        "plain": "total separation rates",
         "higher_is": "worse",
     },
     "net_headcount_change_pct": {
         "label": "Net Headcount Change (%)",
         "description": "Percentage change in active headcount across the window",
+        "plain": "headcount changes",
         "higher_is": "growth",
     },
 }
@@ -94,8 +99,12 @@ PREDICTOR_SPECS: list[tuple[str, str, str]] = [
     ("senior_band_pct", "Senior-Band Concentration (GS-14/15 & SES)", "Structure (OPM)"),
 ]
 
+# The index is the average of its three parts, which are already predictors, so it stays out of the model.
+ENGAGEMENT_SPEC = ("eei_overall", "Overall Engagement (EEI)", "Climate (FEVS 2024)")
+
 # Columns the threshold curve can bin on beyond the model predictors.
 EXTRA_CURVE_SPECS: list[tuple[str, str, str]] = [
+    ENGAGEMENT_SPEC,
     ("avg_automation_pct", "AI Task Automation Share (Anthropic Index)", "Skills & AI"),
     ("avg_augmentation_pct", "AI Task Augmentation Share (Anthropic Index)", "Skills & AI"),
 ]
@@ -170,14 +179,16 @@ def _fetch_subagency_panel(
                 SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_total ELSE 0 END) AS seps_total,
                 SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_core_vol_quit ELSE 0 END) AS seps_core_vol_quit,
                 SUM(CASE WHEN period BETWEEN ? AND ? THEN seps_drp ELSE 0 END) AS seps_drp,
-                AVG(span_of_control) AS span_of_control,
-                100.0 * SUM(retirement_risk_hc) / NULLIF(SUM(headcount), 0) AS retirement_risk_pct,
-                100.0 * SUM(permanent_hc) / NULLIF(SUM(headcount), 0) AS permanent_pct,
-                100.0 * SUM(senior_band_hc) / NULLIF(SUM(headcount), 0) AS senior_band_pct,
-                100.0 * SUM(ai_exposure_sum) / NULLIF(SUM(ai_exposure_n), 0) AS avg_ai_exposure,
-                SUM(job_zone_sum) / NULLIF(SUM(job_zone_n), 0) AS avg_job_zone,
-                SUM(auto_share_sum) / NULLIF(SUM(auto_share_n), 0) AS avg_automation_pct,
-                SUM(aug_share_sum) / NULLIF(SUM(aug_share_n), 0) AS avg_augmentation_pct
+                -- Traits come from each bureau's first month here. An average over the window would
+                -- include months after the exits it is compared with.
+                ARG_MIN(span_of_control, period) AS span_of_control,
+                ARG_MIN(100.0 * retirement_risk_hc / NULLIF(headcount, 0), period) AS retirement_risk_pct,
+                ARG_MIN(100.0 * permanent_hc / NULLIF(headcount, 0), period) AS permanent_pct,
+                ARG_MIN(100.0 * senior_band_hc / NULLIF(headcount, 0), period) AS senior_band_pct,
+                ARG_MIN(100.0 * ai_exposure_sum / NULLIF(ai_exposure_n, 0), period) AS avg_ai_exposure,
+                ARG_MIN(job_zone_sum / NULLIF(job_zone_n, 0), period) AS avg_job_zone,
+                ARG_MIN(auto_share_sum / NULLIF(auto_share_n, 0), period) AS avg_automation_pct,
+                ARG_MIN(aug_share_sum / NULLIF(aug_share_n, 0), period) AS avg_augmentation_pct
             FROM cube_monthly_org
             WHERE period BETWEEN ? AND ?
             GROUP BY department_code, agency_code, sub_agency_code
@@ -249,12 +260,12 @@ def _fetch_function_panel(
                 100.0 * SUM(CASE WHEN c.period BETWEEN ? AND ? THEN c.seps_core_vol_quit ELSE 0 END) / NULLIF(AVG(c.headcount), 0) AS core_voluntary_attrition_rate,
                 100.0 * SUM(CASE WHEN c.period BETWEEN ? AND ? THEN c.seps_drp ELSE 0 END) / NULLIF(AVG(c.headcount), 0) AS drp_takeup_rate,
                 100.0 * SUM(CASE WHEN c.period BETWEEN ? AND ? THEN c.seps_total ELSE 0 END) / NULLIF(AVG(c.headcount), 0) AS total_separation_rate,
-                AVG(c.span_of_control) AS span_of_control,
-                100.0 * SUM(c.retirement_risk_hc) / NULLIF(SUM(c.headcount), 0) AS retirement_risk_pct,
-                100.0 * SUM(c.permanent_hc) / NULLIF(SUM(c.headcount), 0) AS permanent_pct,
-                100.0 * SUM(c.senior_band_hc) / NULLIF(SUM(c.headcount), 0) AS senior_band_pct,
-                100.0 * SUM(c.ai_exposure_sum) / NULLIF(SUM(c.ai_exposure_n), 0) AS avg_ai_exposure,
-                SUM(c.job_zone_sum) / NULLIF(SUM(c.job_zone_n), 0) AS avg_job_zone
+                ARG_MIN(c.span_of_control, c.period) AS span_of_control,
+                ARG_MIN(100.0 * c.retirement_risk_hc / NULLIF(c.headcount, 0), c.period) AS retirement_risk_pct,
+                ARG_MIN(100.0 * c.permanent_hc / NULLIF(c.headcount, 0), c.period) AS permanent_pct,
+                ARG_MIN(100.0 * c.senior_band_hc / NULLIF(c.headcount, 0), c.period) AS senior_band_pct,
+                ARG_MIN(100.0 * c.ai_exposure_sum / NULLIF(c.ai_exposure_n, 0), c.period) AS avg_ai_exposure,
+                ARG_MIN(c.job_zone_sum / NULLIF(c.job_zone_n, 0), c.period) AS avg_job_zone
             FROM cube_monthly_org_function c
             WHERE c.period BETWEEN ? AND ? AND {where_sql}
             GROUP BY c.department_code, c.sub_agency_code, c.major_function
@@ -287,300 +298,262 @@ def _fetch_function_panel(
 # Weighted ridge core
 # ---------------------------------------------------------------------------
 
-def _ridge_beta(X: np.ndarray, y_z: np.ndarray, wn: np.ndarray) -> np.ndarray:
-    """Weighted standardized ridge: argmin sum wn*(y - X b)^2 + alpha*|b|^2."""
-    Xw = X * wn[:, None]
-    A = X.T @ Xw + RIDGE_ALPHA * np.eye(X.shape[1])
-    return np.linalg.solve(A, Xw.T @ y_z)
+class _Ridge(NamedTuple):
+    alpha: float
+    beta: np.ndarray  # outcome points per 1 SD of each predictor
+    fill: np.ndarray
+    mu: np.ndarray
+    sd: np.ndarray  # infinite where a predictor does not vary, so it contributes nothing
+    y_mean: float
+
+    def z(self, raw: np.ndarray) -> np.ndarray:
+        return (np.where(np.isnan(raw), self.fill, raw) - self.mu) / self.sd
+
+    def predict(self, raw: np.ndarray) -> np.ndarray:
+        return self.y_mean + self.z(raw) @ self.beta
 
 
-def _prepare_design(
-    rows: list[dict[str, Any]],
-    outcome_key: str,
-    predictors: list[tuple[str, str, str]],
-) -> dict[str, Any] | None:
-    """Standardize outcome and predictors with sqrt(headcount) weights."""
+def _fit_ridge(raw: np.ndarray, y: np.ndarray, w: np.ndarray, alpha: float | None = None) -> _Ridge:
+    """Weighted standardized ridge. Filling, scaling and the penalty all come from these rows only.
+
+    Without `alpha`, the penalty is the one that best predicts each row when that row is left out.
+    """
+    wt = w / w.sum()
+    known = ~np.isnan(raw)
+    fill = np.where(known, raw, 0.0).sum(axis=0) / np.maximum(known.sum(axis=0), 1)
+    X = np.where(known, raw, fill)
+    mu = wt @ X
+    sd = np.sqrt(np.maximum(wt @ (X - mu) ** 2, 0.0))
+    sd = np.where(sd < 1e-5, np.inf, sd)
+    y_mean = float(wt @ y)
+    root = np.sqrt(wt * len(y))  # weights sum to n, so the penalty means the same at every sample size
+    A, t = (X - mu) / sd * root[:, None], (y - y_mean) * root
+    U, s, Vt = np.linalg.svd(A, full_matrices=False)
+    Ut = U.T @ t
+    if alpha is None:
+        def left_out_error(a: float) -> float:
+            shrink = s**2 / (s**2 + a)
+            leverage = U**2 @ shrink + wt  # the last term is the average, which each row also moves
+            return float(np.sum(((t - U @ (shrink * Ut)) / (1.0 - np.minimum(leverage, 0.99))) ** 2))
+        alpha = min(RIDGE_ALPHAS, key=left_out_error)
+    return _Ridge(alpha, Vt.T @ (s / (s**2 + alpha) * Ut), fill, mu, sd, y_mean)
+
+
+def _held_out_r2(raw: np.ndarray, y: np.ndarray, w: np.ndarray, folds: list[np.ndarray]) -> float:
+    """R-squared on held-out rows, against guessing the training rows' average."""
+    miss = base = 0.0
+    for test in folds:
+        train = np.setdiff1d(np.arange(len(y)), test)
+        fit = _fit_ridge(raw[train], y[train], w[train])
+        miss += float(np.sum(w[test] * (y[test] - fit.predict(raw[test])) ** 2))
+        base += float(np.sum(w[test] * (y[test] - fit.y_mean) ** 2))
+    return 1.0 - miss / base if base > 1e-12 else 0.0
+
+
+def _cross_validated_r2(raw: np.ndarray, y: np.ndarray, w: np.ndarray) -> float | None:
+    """Five folds, averaged over seeded shuffles. Negative means worse than guessing the average."""
+    n = len(y)
+    if n < 10:
+        return None
+    rng = np.random.default_rng(SEED)
+    orders = (rng.permutation(n) for _ in range(CV_REPEATS))
+    return float(np.mean([_held_out_r2(raw, y, w, [o[f::CV_FOLDS] for f in range(CV_FOLDS)]) for o in orders]))
+
+
+def _validate(raw: np.ndarray, y: np.ndarray, w: np.ndarray, departments: list[str]) -> dict[str, float | None]:
+    """Held-out fit three ways: at random, without the most extreme unit, and on unseen departments."""
+    n = len(y)
+    keep = np.arange(n) != int(np.argmax(w * (y - np.average(y, weights=w)) ** 2))
+    groups = np.array(departments)
+    names = np.unique(groups)
+    return {
+        "random_folds": _cross_validated_r2(raw, y, w),
+        "without_most_extreme_bureau": _cross_validated_r2(raw[keep], y[keep], w[keep]),
+        "unseen_departments": _held_out_r2(raw, y, w, [np.flatnonzero(groups == g) for g in names]) if len(names) >= 3 else None,
+    }
+
+
+def _judge(checks: dict[str, float | None], r2_in: float, n: int, outcome: str) -> tuple[str, bool, str]:
+    """(tier, whether factors may be listed, the verdict in plain words).
+
+    The lowest of the three held-out checks decides. The fit on the bureaus it was trained on never does.
+    """
+    plain = OUTCOME_SPECS[outcome]["plain"]
+    cv, alone, unseen = checks["random_folds"], checks["without_most_extreme_bureau"], checks["unseen_departments"]
+    if cv is None:
+        return "Not estimable", False, (
+            f"There are too few bureaus ({n}) to test the model on ones it has not seen, so there is no order of importance to give.")
+
+    def against_average(value: float) -> str:
+        return "worse than" if value < -MIN_HELD_OUT_R2 else "no better than"
+
+    no = f"These survey scores and workforce traits do not predict {plain} across these {n} bureaus."
+    if cv < MIN_HELD_OUT_R2:
+        text = (f"{no} On bureaus it has not seen, the model does {against_average(cv)} guessing the average (cross-validated R² {cv:.2f}, "
+                f"against {r2_in:.2f} on the bureaus it was fitted to), so there is no order of importance to give.")
+        if alone is not None and alone >= MIN_HELD_OUT_R2:
+            text += f" Leaving out the single most extreme bureau lifts that only to {alone:.2f}, which is weak."
+        return "Not predictive", False, text
+    if alone is not None and alone < MIN_HELD_OUT_R2:
+        return "Not predictive", False, (
+            f"{no} The fit rests on one bureau: cross-validated R² is {cv:.2f} with every bureau and {alone:.2f} without the most extreme one, "
+            "so there is no order of importance to give.")
+    if unseen is not None and unseen < MIN_HELD_OUT_R2:
+        return "Weak", False, (
+            f"The fit is weak at best, so there is no order of importance to give. Cross-validated R² for {plain} is {cv:.2f}, but on a department "
+            f"the model has not seen it is {unseen:.2f}, {against_average(unseen)} guessing the average. What it picks up is mostly differences between departments.")
+    lowest = min(v for v in (cv, alone, unseen) if v is not None)
+    tier = "Strong" if lowest >= 0.40 else "Moderate" if lowest >= 0.20 else "Weak"
+    return tier, True, (
+        f"This is a {tier.lower()} fit: cross-validated R² {cv:.2f}, and {lowest:.2f} on the hardest of the held-out checks, against {r2_in:.2f} "
+        f"on the bureaus it was fitted to. The factors listed go together with {plain}. That does not show they cause them.")
+
+
+def correlation_with_range(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    """Plain correlation with a 95% range from resampling the rows. Every row counts once."""
+    rng = np.random.default_rng(SEED)
+    idx = rng.integers(0, len(x), (RESAMPLES, len(x)))
+    xb, yb = x[idx], y[idx]
+    xb, yb = xb - xb.mean(axis=1, keepdims=True), yb - yb.mean(axis=1, keepdims=True)
+    scale = np.sqrt((xb**2).sum(axis=1) * (yb**2).sum(axis=1))
+    r = (xb * yb).sum(axis=1)[scale > 0] / scale[scale > 0]
+    low, high = np.percentile(r, [2.5, 97.5])
+    return float(np.corrcoef(x, y)[0, 1]), float(low), float(high)
+
+
+def _relationships(rows: list[dict[str, Any]], outcome_key: str) -> list[dict[str, Any]]:
+    """Each score on its own against the outcome, in a fixed order that says nothing about size.
+
+    `holds_up` asks whether a correlation this large would still be rare if all of them were tested
+    on shuffled outcomes at once (a permutation test on the largest correlation).
+    """
+    y = np.array([float(r[outcome_key]) for r in rows])
+    out: list[dict[str, Any]] = []
+    columns: list[np.ndarray] = []
+    for col, label, cat in [ENGAGEMENT_SPEC, *PREDICTOR_SPECS]:
+        have = np.array([r.get(col) is not None for r in rows])
+        if have.sum() < max(6, int(0.7 * len(rows))):
+            continue
+        x = np.array([float(r[col]) for r, ok in zip(rows, have) if ok])
+        if np.std(x) < 1e-5 or np.std(y[have]) < 1e-6:
+            continue
+        r_value, low, high = correlation_with_range(x, y[have])
+        filled = np.zeros(len(rows))
+        filled[have] = (x - x.mean()) / x.std()
+        columns.append(filled)
+        out.append({"factor_key": col, "factor_label": label, "category": cat, "correlation_r": round(r_value, 2),
+                    "ci_low": round(low, 2), "ci_high": round(high, 2), "range_excludes_zero": bool(low > 0 or high < 0)})
+    if out:
+        rng = np.random.default_rng(SEED)
+        Z, yz = np.column_stack(columns) / len(y), (y - y.mean()) / y.std()
+        largest = np.array([np.abs(yz[rng.permutation(len(y))] @ Z).max() for _ in range(RESAMPLES)])
+        for row, seen in zip(out, np.abs(yz @ Z)):
+            row["holds_up_after_testing_all"] = bool(np.mean(largest >= seen - 1e-12) < 0.05)
+    return out
+
+
+def _relationships_note(found: list[dict[str, Any]]) -> str:
+    total, held = len(found), [r["factor_label"] for r in found if r["holds_up_after_testing_all"]]
+    clear = sum(r["range_excludes_zero"] for r in found)
+    return (f"Correlations across bureaus, one score at a time, in a fixed order. {clear} of {total} have a 95% range that excludes zero. "
+            + (f"After allowing for testing all {total} at once, {len(held)} still stand{'s' if len(held) == 1 else ''} out: {', '.join(held)}."
+               if held else f"After allowing for testing all {total} at once, none stands out from chance."))
+
+
+def _prepare_design(rows: list[dict[str, Any]], outcome_key: str) -> dict[str, Any] | None:
+    """Rows, outcome, predictors and sqrt(headcount) weights. Nothing is filled or scaled here."""
     valid = [r for r in rows if r.get(outcome_key) is not None and (r.get("avg_hc") or 0) > 0]
     # DuckDB GROUP BY order is not stable; fix the order so seeded folds/resamples reproduce exactly.
     valid.sort(key=lambda r: (str(r.get("sub_agency_code")), str(r.get("major_function") or "")))
     n = len(valid)
     if n < 6:
         return None
-
-    w_raw = np.array([math.sqrt(max(float(r["avg_hc"]), 1.0)) for r in valid], dtype=float)
-    w = w_raw / np.sum(w_raw)
-    y_raw = np.array([float(r[outcome_key]) for r in valid], dtype=float)
-    y_mean = float(np.sum(w * y_raw))
-    y_std = float(math.sqrt(max(np.sum(w * (y_raw - y_mean) ** 2), 1e-12)))
-    if y_std < 1e-6:
+    y = np.array([float(r[outcome_key]) for r in valid])
+    w = np.sqrt([max(float(r["avg_hc"]), 1.0) for r in valid])
+    w = w / w.sum()
+    y_std = math.sqrt(float(w @ (y - w @ y) ** 2))
+    kept, columns = [], []
+    for spec in PREDICTOR_SPECS:
+        column = np.array([np.nan if r.get(spec[0]) is None else float(r[spec[0]]) for r in valid])
+        if np.sum(~np.isnan(column)) >= max(6, int(0.7 * n)) and np.nanstd(column) >= 1e-5:
+            kept.append(spec)
+            columns.append(column)
+    if not kept or y_std < 1e-6:
         return None
-    y_z = (y_raw - y_mean) / y_std
-
-    kept: list[tuple[str, str, str]] = []
-    raw_cols: list[np.ndarray] = []
-    z_cols: list[np.ndarray] = []
-    mus: list[float] = []
-    sds: list[float] = []
-    col_means: list[float] = []
-    imputed: list[np.ndarray] = []
-    biv_r: list[float] = []
-
-    for col, label, cat in predictors:
-        vals = [r.get(col) for r in valid]
-        non_null = [float(v) for v in vals if v is not None]
-        if len(non_null) < max(6, int(0.7 * n)):
-            continue
-        col_mean = sum(non_null) / len(non_null)
-        arr = np.array([float(v) if v is not None else col_mean for v in vals], dtype=float)
-        mu = float(np.sum(w * arr))
-        sd = float(math.sqrt(max(np.sum(w * (arr - mu) ** 2), 1e-12)))
-        if sd < 1e-5:
-            continue
-        z = (arr - mu) / sd
-        r_val = float(np.sum(w * z * y_z))
-        kept.append((col, label, cat))
-        raw_cols.append(arr)
-        z_cols.append(z)
-        mus.append(mu)
-        sds.append(sd)
-        col_means.append(col_mean)
-        imputed.append(np.array([v is None for v in vals], dtype=bool))
-        biv_r.append(max(-0.99, min(0.99, r_val)))
-
-    if not z_cols:
-        return None
-
-    return {
-        "valid": valid,
-        "n": n,
-        "w": w,
-        "wn": w * n,  # scale weights to sum to n for an interpretable ridge penalty
-        "y_raw": y_raw,
-        "y_mean": y_mean,
-        "y_std": y_std,
-        "y_z": y_z,
-        "kept": kept,
-        "raw": np.column_stack(raw_cols),
-        "X": np.column_stack(z_cols),
-        "mu": np.array(mus),
-        "sd": np.array(sds),
-        "col_means": np.array(col_means),
-        "imputed": np.column_stack(imputed),
-        "biv_r": biv_r,
-    }
+    return {"valid": valid, "n": n, "y": y, "w": w, "y_std": y_std, "kept": kept, "raw": np.column_stack(columns)}
 
 
-def _bootstrap_betas(D: dict[str, Any]) -> np.ndarray:
-    """200 deterministic bureau-level resamples; returns (B, p) standardized betas."""
-    rng = np.random.default_rng(BOOTSTRAP_SEED)
-    n, p = D["n"], D["X"].shape[1]
-    out = np.empty((BOOTSTRAP_ITERATIONS, p))
-    for b in range(BOOTSTRAP_ITERATIONS):
-        idx = rng.integers(0, n, n)
-        out[b] = _ridge_beta(D["X"][idx], D["y_z"][idx], D["wn"][idx])
+def _resampled_effects(D: dict[str, Any], fit: _Ridge) -> np.ndarray:
+    """Refit on resampled bureaus at the chosen penalty. Effects stay in points per full-sample SD."""
+    rng = np.random.default_rng(SEED)
+    out = np.empty((RESAMPLES, len(fit.beta)))
+    unit = np.where(np.isinf(fit.sd), 0.0, fit.sd)
+    for b in range(RESAMPLES):
+        idx = rng.integers(0, D["n"], D["n"])
+        again = _fit_ridge(D["raw"][idx], D["y"][idx], D["w"][idx], fit.alpha)
+        out[b] = again.beta / again.sd * unit
     return out
 
 
-def _cross_validated_r2(D: dict[str, Any]) -> float | None:
-    """Out-of-sample weighted R-squared: 5-fold, repeated over 5 seed-42 shuffles and averaged.
-
-    Each fold re-standardizes on its own training rows, so nothing about the
-    held-out bureaus leaks into the fit. Negative values are real: they mean the
-    model predicts worse than just using the average.
-    """
-    n = D["n"]
-    if n < 10:
-        return None
-    rng = np.random.default_rng(BOOTSTRAP_SEED)
-    raw, y_raw, w = D["raw"], D["y_raw"], D["w"]
-    ybar = float(np.sum(w * y_raw))
-    sst = float(np.sum(w * (y_raw - ybar) ** 2))
-    if sst < 1e-12:
-        return None
-    scores: list[float] = []
-    for _ in range(CV_REPEATS):  # repeated 5-fold: one random split is too noisy at ~87 units
-        order = rng.permutation(n)
-        pred = np.full(n, np.nan)
-        for f in range(CV_FOLDS):
-            test = order[f::CV_FOLDS]
-            if len(test) == 0:
-                continue
-            train = np.setdiff1d(np.arange(n), test)
-            wt = w[train] / np.sum(w[train])
-            yt = y_raw[train]
-            ym = float(np.sum(wt * yt))
-            ys = float(math.sqrt(max(np.sum(wt * (yt - ym) ** 2), 1e-12)))
-            Xt = raw[train]
-            mu = np.sum(wt[:, None] * Xt, axis=0)
-            sd = np.sqrt(np.maximum(np.sum(wt[:, None] * (Xt - mu) ** 2, axis=0), 1e-12))
-            live = sd >= 1e-5
-            Zt = np.where(live, (Xt - mu) / sd, 0.0)
-            Zs = np.where(live, (raw[test] - mu) / sd, 0.0)
-            beta = _ridge_beta(Zt, (yt - ym) / ys, wt * len(train))
-            pred[test] = ym + ys * (Zs @ beta)
-        if np.isnan(pred).any():
-            return None
-        scores.append(1.0 - float(np.sum(w * (y_raw - pred) ** 2)) / sst)
-    return float(np.mean(scores))
-
-
-def _fit_quality(r2_in: float, r2_cv: float | None) -> tuple[str, str]:
-    """Plain-English tier from the OUT-OF-SAMPLE number, never the in-sample one."""
-    if r2_cv is None:
-        return "Not estimable", (
-            f"Too few units to cross-validate. In-sample R-squared is {r2_in:.2f}, "
-            "which overstates what a new bureau would show; treat this as descriptive only."
-        )
-    if r2_cv >= 0.40:
-        tier = "Strong"
-        msg = "predicts held-out bureaus well"
-    elif r2_cv >= 0.20:
-        tier = "Moderate"
-        msg = "predicts held-out bureaus somewhat better than the average"
-    elif r2_cv >= 0.05:
-        tier = "Weak"
-        msg = "barely beats guessing the average on held-out bureaus"
-    else:
-        tier = "Not predictive"
-        msg = "does no better than guessing the average on held-out bureaus"
-    note = (
-        f"In-sample R-squared {r2_in:.2f} but 5-fold out-of-sample R-squared {r2_cv:.2f}: the model {msg}. "
-        "Read the drivers as patterns in this window, not as a forecast."
-    )
-    return tier, note
-
-
-def _signal_strength(r: float, n: int) -> str:
-    # Approximate two-sided t-stat on the bivariate correlation
-    t_stat = abs(r) * math.sqrt(max(n - 2, 1) / max(1.0 - r * r, 1e-6))
-    if t_stat >= 2.6:
-        return "Strong"
-    if t_stat >= 1.9:
-        return "Moderate"
-    if t_stat >= 1.2:
-        return "Suggestive"
-    return "Weak"
-
-
-def _weighted_ols(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> tuple[float, float]:
-    xm = float(np.sum(w * x))
-    ym = float(np.sum(w * y))
-    var = float(np.sum(w * (x - xm) ** 2))
-    slope = float(np.sum(w * (x - xm) * (y - ym)) / var) if var > 1e-12 else 0.0
-    return slope, ym - slope * xm
-
-
-def _fit_weighted_ridge(
-    rows: list[dict[str, Any]],
-    outcome_key: str,
-    predictors: list[tuple[str, str, str]],
-    *,
-    bootstrap: bool = True,
-    keep_design: bool = False,
-) -> dict[str, Any]:
-    """Fit sqrt(headcount)-weighted standardized Ridge OLS + bootstrap CIs + 5-fold CV."""
-    D = _prepare_design(rows, outcome_key, predictors)
+def _fit_model(rows: list[dict[str, Any]], outcome_key: str, *, factors: bool = True) -> dict[str, Any]:
+    """Fit, test on held-out bureaus, and list factors only when that test supports it."""
+    D = _prepare_design(rows, outcome_key)
     if D is None:
         n_valid = len([r for r in rows if r.get(outcome_key) is not None and (r.get("avg_hc") or 0) > 0])
         return {"ok": False, "n": n_valid}
-
-    n, X, y_z, wn, w, y_std = D["n"], D["X"], D["y_z"], D["wn"], D["w"], D["y_std"]
-    beta = _ridge_beta(X, y_z, wn)
-    y_hat = X @ beta
-    ss_res = float(np.sum(w * (y_z - y_hat) ** 2))
-    r_squared = max(0.0, min(0.99, 1.0 - ss_res))
-
-    cv_r2 = _cross_validated_r2(D)
-    fit_tier, fit_note = _fit_quality(r_squared, cv_r2)
-
-    if bootstrap:
-        boots = _bootstrap_betas(D)
-        lo, hi = np.percentile(boots * y_std, [2.5, 97.5], axis=0)
-        sign_stab = np.mean(np.sign(boots) == np.sign(beta), axis=0)
-    else:
-        lo = hi = sign_stab = None
-
-    drivers = []
-    for i, (col, label, cat) in enumerate(D["kept"]):
-        b = float(beta[i])
-        r = D["biv_r"][i]
-        pp_per_sd = round(b * y_std, 2)
-        d: dict[str, Any] = {
-            "factor_key": col,
-            "factor_label": label,
-            "category": cat,
-            "standardized_beta": round(b, 3),
-            "outcome_pp_per_sd": pp_per_sd,
-            "correlation_r": round(r, 3),
-            "signal_strength": _signal_strength(r, n),
-            "direction": "increases_outcome" if b > 0 else "reduces_outcome",
-            "playbook": get_playbook_for_driver(col),
-        }
-        if lo is not None:
-            ci_low, ci_high = round(float(lo[i]), 2), round(float(hi[i]), 2)
-            d["ci_low"] = ci_low
-            d["ci_high"] = ci_high
-            d["ci_excludes_zero"] = bool(ci_low > 0 or ci_high < 0)
-            d["bootstrap_sign_stability_pct"] = round(100.0 * float(sign_stab[i]), 1)
-        drivers.append(d)
-
-    order = sorted(range(len(drivers)), key=lambda i: abs(drivers[i]["standardized_beta"]), reverse=True)
-    drivers = [drivers[i] for i in order]
-
-    # Scatter of the #1 driver vs the outcome across every modeled unit
-    top_idx = order[0]
-    top_col, top_label, _ = D["kept"][top_idx]
-    xs = D["raw"][:, top_idx]
-    slope, intercept = _weighted_ols(xs, D["y_raw"], w)
-    scatter_points = [
-        {
-            "x": round(float(xs[k]), 2),
-            "y": round(float(D["y_raw"][k]), 2),
-            "n": int(round(float(row["avg_hc"]))),
-            "label": row.get("label") or row.get("sub_agency") or row.get("sub_agency_code"),
-            "department_code": row.get("department_code"),
-        }
-        for k, row in enumerate(D["valid"])
-    ]
-    xm = float(np.sum(w * xs))
-    xsd = float(math.sqrt(max(np.sum(w * (xs - xm) ** 2), 1e-12)))
-    scatter = {
-        "scatter_points": scatter_points,
-        "scatter_trendline": {
-            "slope": round(slope, 4),
-            "intercept": round(intercept, 3),
-            "weighted_r": round(float(D["biv_r"][top_idx]), 3),
-            "x_min": round(float(np.min(xs)), 2),
-            "x_max": round(float(np.max(xs)), 2),
-        },
-        "scatter_predictor": {
-            "factor_key": top_col,
-            "factor_label": top_label,
-            "x_sd": round(xsd, 3),
-        },
-    }
+    raw, y, w, n = D["raw"], D["y"], D["w"], D["n"]
+    fit = _fit_ridge(raw, y, w)
+    r2_in = max(0.0, 1.0 - float(w @ (y - fit.predict(raw)) ** 2) / D["y_std"] ** 2)
+    checks = _validate(raw, y, w, [str(r.get("department_code")) for r in D["valid"]])
+    tier, supported, verdict = _judge(checks, r2_in, n, outcome_key)
 
     out: dict[str, Any] = {
         "ok": True,
         "n_units": n,
         "total_employees": int(round(sum(float(r["avg_hc"]) for r in D["valid"]))),
-        "outcome_mean": round(D["y_mean"], 2),
-        "outcome_std": round(y_std, 2),
-        "r_squared": round(r_squared, 3),
-        "cv_r_squared": None if cv_r2 is None else round(cv_r2, 3),
-        "fit_quality": fit_tier,
-        "fit_quality_note": fit_note,
-        "drivers": drivers,
-        **scatter,
+        "outcome_mean": round(fit.y_mean, 2),
+        "r_squared": round(r2_in, 3),
+        "cv_r_squared": None if checks["random_folds"] is None else round(checks["random_folds"], 3),
+        "held_out_checks": {k: None if v is None else round(v, 2) + 0.0 for k, v in checks.items()},
+        "fit_quality": tier,
+        "supports_factor_list": supported,
+        "verdict": verdict,
+        "drivers": [],
+        "relationships": [],
+        "_design": D,
+        "_fit": fit,
     }
-    if keep_design:
-        out["_design"] = D
-        out["_beta"] = beta
+    if not factors:
+        return out
+    if not supported:
+        found = _relationships(D["valid"], outcome_key)
+        return {**out, "relationships": found, "relationships_note": _relationships_note(found)}
+
+    effects = _resampled_effects(D, fit)
+    low, high = np.percentile(effects, [2.5, 97.5], axis=0)
+    stable = np.mean(np.sign(effects) == np.sign(fit.beta), axis=0)
+    for i, (col, label, cat) in enumerate(D["kept"]):
+        have = ~np.isnan(raw[:, i])
+        clear = bool(round(float(low[i]), 2) > 0 or round(float(high[i]), 2) < 0)
+        out["drivers"].append({
+            "factor_key": col,
+            "factor_label": label,
+            "category": cat,
+            "goes_with": f"{'higher' if fit.beta[i] > 0 else 'lower'} {OUTCOME_SPECS[outcome_key]['plain']}",
+            "outcome_pp_per_sd": round(float(fit.beta[i]), 2),
+            "ci_low": round(float(low[i]), 2),
+            "ci_high": round(float(high[i]), 2),
+            "ci_excludes_zero": clear,
+            "bootstrap_sign_stability_pct": round(100.0 * float(stable[i]), 1),
+            "correlation_r": round(float(np.corrcoef(raw[have, i], y[have])[0, 1]), 2),
+            "playbook": get_playbook_for_driver(col) if clear else [],
+        })
+    out["drivers"].sort(key=lambda d: abs(d["outcome_pp_per_sd"]), reverse=True)
     return out
 
 
 # ---------------------------------------------------------------------------
-# Hierarchical driver attribution
+# Model with parent-group fallback
 # ---------------------------------------------------------------------------
 
 def _resolve_function(name: str | None) -> str | None:
@@ -605,7 +578,7 @@ def compute_driver_attribution(
     top_n: int = 8,
     major_function: str | None = None,
 ) -> dict[str, Any]:
-    """Run hierarchical driver attribution with transparent parent-group fallback."""
+    """Fit the smallest group that can support a model, falling back to its parent and saying so."""
     if outcome not in OUTCOME_SPECS:
         outcome = "core_voluntary_attrition_rate"
     if quarter not in QUARTER_WINDOWS:
@@ -634,7 +607,7 @@ def compute_driver_attribution(
     fit: dict[str, Any] = {"ok": False}
 
     def ent_fit() -> dict[str, Any]:
-        return _fit_weighted_ridge(_fetch_subagency_panel(con, start_p, end_p), outcome, PREDICTOR_SPECS)
+        return _fit_model(_fetch_subagency_panel(con, start_p, end_p), outcome)
 
     if major_function:
         # Function-level structural model: sub_agency x major_function cells.
@@ -655,7 +628,7 @@ def compute_driver_attribution(
                 cells = _fetch_function_panel(con, start_p, end_p, department_code=dept, major_function=fn)
                 n_seen[scope_name] = len(cells)
                 if len(cells) >= MIN_FUNCTION_CELLS:
-                    cand = _fit_weighted_ridge(cells, outcome, PREDICTOR_SPECS)
+                    cand = _fit_model(cells, outcome)
                     if cand.get("ok"):
                         fit, model_level, function_scope = cand, "function", scope_name
                         break
@@ -681,12 +654,12 @@ def compute_driver_attribution(
         if department_code:
             dept_rows = _fetch_subagency_panel(con, start_p, end_p, department_code=department_code)
             if len(dept_rows) >= MIN_UNITS_FOR_MODEL:
-                fit = _fit_weighted_ridge(dept_rows, outcome, PREDICTOR_SPECS)
+                fit = _fit_model(dept_rows, outcome)
                 if fit.get("ok"):
                     model_level = "department"
                     fallback_reason = (
-                        f"A single bureau ({sub_agency_code}) cannot estimate cross-organization climate "
-                        f"drivers on its own; automatically fell back to the parent department model "
+                        f"A single bureau ({sub_agency_code}) cannot be compared across organizations "
+                        f"on its own; automatically fell back to the parent department model "
                         f"({department_code}, {fit['n_units']} matched bureaus)."
                     )
         if not fit.get("ok"):
@@ -695,12 +668,12 @@ def compute_driver_attribution(
             fallback_reason = (
                 f"Sub-agency ({sub_agency_code}) and its parent department had fewer than "
                 f"{MIN_UNITS_FOR_MODEL} matched survey bureaus; automatically fell back to the "
-                f"7-department Enterprise driver model ({fit.get('n_units', 0)} matched bureaus)."
+                f"7-department Enterprise model ({fit.get('n_units', 0)} matched bureaus)."
             )
     elif department_code:
         dept_rows = _fetch_subagency_panel(con, start_p, end_p, department_code=department_code)
         if len(dept_rows) >= MIN_UNITS_FOR_MODEL:
-            fit = _fit_weighted_ridge(dept_rows, outcome, PREDICTOR_SPECS)
+            fit = _fit_model(dept_rows, outcome)
             model_level = "department"
         if not fit.get("ok"):
             fit = ent_fit()
@@ -752,19 +725,19 @@ def compute_driver_attribution(
         "sample_units": fit.get("n_units", 0),
         "total_employees_modeled": fit.get("total_employees", 0),
         "outcome_mean_pct": fit.get("outcome_mean"),
-        "r_squared": fit.get("r_squared"),
-        "cv_r_squared": fit.get("cv_r_squared"),
+        "verdict": fit.get("verdict"),
         "fit_quality": fit.get("fit_quality"),
-        "fit_quality_note": fit.get("fit_quality_note"),
-        "bootstrap": {"iterations": BOOTSTRAP_ITERATIONS, "seed": BOOTSTRAP_SEED, "interval": "95% percentile"},
-        "cv_folds": CV_FOLDS,
+        "supports_factor_list": fit.get("supports_factor_list", False),
+        "cv_r_squared": fit.get("cv_r_squared"),
+        "r_squared": fit.get("r_squared"),
+        "held_out_checks": fit.get("held_out_checks"),
         "drivers": drivers,
+        "relationships": fit.get("relationships", []),
+        "relationships_note": fit.get("relationships_note"),
+        "unit_note": UNIT_NOTE,
         "local_context": local_context,
-        "scatter_points": fit.get("scatter_points", []),
-        "scatter_trendline": fit.get("scatter_trendline"),
-        "scatter_predictor": fit.get("scatter_predictor"),
         "top_playbooks": [
-            {"factor": d["factor_label"], "direction": d["direction"], "actions": d["playbook"]}
+            {"factor": d["factor_label"], "goes_with": d["goes_with"], "actions": d["playbook"]}
             for d in drivers[:3]
             if d.get("playbook")
         ],
@@ -781,11 +754,11 @@ def diagnose_bureau(
     outcome: str = "core_voluntary_attrition_rate",
     quarter: str = "full_window",
 ) -> dict[str, Any]:
-    """Explain one bureau's gap to what the Enterprise model expects, factor by factor.
+    """How far one bureau is from the average, and from the model where the model earns an expectation.
 
-    contribution_j = beta_j * z_j * y_std, in outcome percentage points. The
-    contributions sum exactly to (predicted - federal benchmark); the residual
-    (actual - predicted) is what the model cannot explain.
+    With a model that holds up on held-out bureaus, contribution_j = beta_j * z_j, and the
+    contributions sum to (fitted - average). Otherwise there is no expected value and no factor
+    split: only how the bureau ranks and where its workforce and scores differ from the average.
     """
     if outcome not in OUTCOME_SPECS:
         outcome = "core_voluntary_attrition_rate"
@@ -794,7 +767,7 @@ def diagnose_bureau(
     start_p, end_p, window_label = QUARTER_WINDOWS[quarter]
 
     rows = _fetch_subagency_panel(con, start_p, end_p)
-    fit = _fit_weighted_ridge(rows, outcome, PREDICTOR_SPECS, bootstrap=False, keep_design=True)
+    model = _fit_model(rows, outcome, factors=False)
     base = {
         "sub_agency_code": sub_agency_code,
         "outcome_key": outcome,
@@ -802,10 +775,10 @@ def diagnose_bureau(
         "quarter": quarter,
         "window_label": window_label,
     }
-    if not fit.get("ok"):
+    if not model.get("ok"):
         return {**base, "ok": False, "error": "Enterprise model could not be fit for this window."}
 
-    D, beta = fit["_design"], fit["_beta"]
+    D, fit = model["_design"], model["_fit"]
     idx = next((i for i, r in enumerate(D["valid"]) if r["sub_agency_code"] == sub_agency_code), None)
     if idx is None:
         return {
@@ -815,110 +788,90 @@ def diagnose_bureau(
                 f"30+ respondents and {MIN_UNIT_HEADCOUNT}+ average employees)."
             ),
         }
-    row = D["valid"][idx]
-    y_std, y_mean, n = D["y_std"], D["y_mean"], D["n"]
+    row, y, n = D["valid"][idx], D["y"], D["n"]
+    actual, average = float(y[idx]), fit.y_mean
+    z = fit.z(D["raw"][idx])
+    imputed = np.isnan(D["raw"][idx])
+    rank = int(np.sum(y > actual)) + 1
+    plain = OUTCOME_SPECS[outcome]["plain"]
 
-    z_i = D["X"][idx]
-    contrib = beta * z_i * y_std
-    predicted = y_mean + float(np.sum(contrib))
-    actual = float(D["y_raw"][idx])
-    residual = actual - predicted
-
-    all_pred = y_mean + (D["X"] @ beta) * y_std
-    resid_all = D["y_raw"] - all_pred
-    w = D["w"]
-    resid_sd = float(math.sqrt(max(np.sum(w * (resid_all - np.sum(w * resid_all)) ** 2), 1e-12)))
-
-    # Honest check: refit without this bureau and predict it out-of-sample.
-    loo_pred = loo_resid = None
-    D2 = _prepare_design([r for r in rows if r["sub_agency_code"] != sub_agency_code], outcome, PREDICTOR_SPECS)
-    if D2 is not None:
-        b2 = _ridge_beta(D2["X"], D2["y_z"], D2["wn"])
-        z2 = []
-        for j, (col, _l, _c) in enumerate(D2["kept"]):
-            v = row.get(col)
-            v = D2["col_means"][j] if v is None else float(v)
-            z2.append((v - D2["mu"][j]) / D2["sd"][j])
-        loo_pred = D2["y_mean"] + D2["y_std"] * float(np.array(z2) @ b2)
-        loo_resid = actual - loo_pred
-
-    contributions = []
-    for j, (col, label, cat) in enumerate(D["kept"]):
-        c = float(contrib[j])
-        contributions.append({
+    traits = [
+        {
             "factor_key": col,
             "factor_label": label,
             "category": cat,
-            "bureau_value": round(float(D["raw"][idx, j]), 2),
-            "federal_benchmark_value": round(float(D["mu"][j]), 2),
-            "z_score": round(float(z_i[j]), 2),
-            "standardized_beta": round(float(beta[j]), 3),
-            "contribution_pp": round(c, 2),
-            "effect": "raises_outcome" if c > 0 else "lowers_outcome",
-            "imputed": bool(D["imputed"][idx, j]),
-            "playbook": get_playbook_for_driver(col),
-        })
-    contributions.sort(key=lambda d: abs(d["contribution_pp"]), reverse=True)
-    above = [c for c in contributions if c["contribution_pp"] > 0][:3]
-    below = [c for c in contributions if c["contribution_pp"] < 0][:3]
-
-    higher_is = OUTCOME_SPECS[outcome]["higher_is"]
-    resid_z = residual / resid_sd
-    if abs(resid_z) < 0.5:
-        verdict = "in_line_with_model"
-    else:
-        verdict = "above_expected" if residual > 0 else "below_expected"
-
-    pct_rank = 100.0 * float(np.mean(D["y_raw"] < actual))
-    resid_rank = 100.0 * float(np.mean(resid_all < residual))
-    label_unit = OUTCOME_SPECS[outcome]["label"]
-    top_up = above[0]["factor_label"] if above else None
-    headline = (
-        f"{row['sub_agency']} runs {actual:.1f}% {label_unit.lower()} against {predicted:.1f}% expected by the "
-        f"Enterprise model ({residual:+.1f} pp, {pct_rank:.0f}th percentile of {n} bureaus)."
-    )
-    if top_up:
-        headline += f" Biggest factor pushing it above the federal benchmark: {top_up} ({above[0]['contribution_pp']:+.1f} pp)."
-
-    return {
+            "bureau_value": round(float(row[col]), 2),
+            "average_bureau_value": round(float(fit.mu[j]), 2),
+            "z_score": round(float(z[j]), 2),
+        }
+        for j, (col, label, cat) in enumerate(D["kept"]) if not imputed[j]
+    ]
+    out = {
         **base,
         "ok": True,
         "sub_agency": row["sub_agency"],
         "department_code": row["department_code"],
         "department": row.get("department"),
         "sample_units": n,
-        "outcome_higher_is": higher_is,
+        "outcome_higher_is": OUTCOME_SPECS[outcome]["higher_is"],
         "actual_pct": round(actual, 2),
-        "predicted_pct": round(predicted, 2),
-        "residual_pp": round(residual, 2),
-        "benchmark_pct": round(y_mean, 2),
-        "benchmark_label": "Square-root headcount-weighted federal average across modeled bureaus",
-        "gap_to_benchmark_pp": round(actual - y_mean, 2),
-        "residual_sd_pp": round(resid_sd, 2),
-        "residual_z": round(resid_z, 2),
-        "verdict": verdict,
-        "percentile_rank": round(pct_rank, 1),
-        "residual_percentile_rank": round(resid_rank, 1),
-        "loo_predicted_pct": None if loo_pred is None else round(loo_pred, 2),
-        "loo_residual_pp": None if loo_resid is None else round(loo_resid, 2),
-        "r_squared": fit["r_squared"],
-        "cv_r_squared": fit["cv_r_squared"],
-        "fit_quality": fit["fit_quality"],
-        "fit_quality_note": fit["fit_quality_note"],
+        "benchmark_pct": round(average, 2),
+        "benchmark_label": "Square-root headcount-weighted average across matched bureaus",
+        "gap_to_benchmark_pp": round(actual - average, 2),
+        "rank_from_highest": rank,
+        "percentile_rank": round(100.0 * float(np.mean(y < actual)), 1),
+        "fit_quality": model["fit_quality"],
+        "supports_factor_list": model["supports_factor_list"],
+        "verdict": model["verdict"],
+        "cv_r_squared": model["cv_r_squared"],
+        "r_squared": model["r_squared"],
+        "held_out_checks": model["held_out_checks"],
+        "unit_note": UNIT_NOTE,
+        "predicted_pct": None,
+        "loo_predicted_pct": None,
+        "loo_residual_pp": None,
+        "contributions": [],
+        "profile": [],
+        "headline": f"{row['sub_agency']} is at {actual:.1f}%, against an average of {average:.1f}%. It ranks {rank} of {n} bureaus, highest first.",
+    }
+    if not model["supports_factor_list"]:
+        return {
+            **out,
+            "profile": sorted(traits, key=lambda t: abs(t["z_score"]), reverse=True)[:6],
+            "profile_note": (
+                "The model cannot say why, because its fit does not hold up on bureaus or departments it has not seen. The profile lists "
+                "where this bureau differs most from the average bureau, in standard deviations. These are differences, not reasons."),
+        }
+
+    # Refit without this bureau and predict it from the others.
+    others = np.arange(n) != idx
+    without = _fit_ridge(D["raw"][others], y[others], D["w"][others])
+    expected = float(without.predict(D["raw"][idx][None, :])[0])
+    parts = {t["factor_key"]: t for t in traits}
+    contributions = [
+        {
+            **parts[col],
+            "contribution_pp": round(float(fit.beta[j] * z[j]), 2),
+            "goes_with": f"{'higher' if fit.beta[j] * z[j] > 0 else 'lower'} {plain}",
+        }
+        for j, (col, _label, _cat) in enumerate(D["kept"]) if col in parts
+    ]
+    contributions.sort(key=lambda d: abs(d["contribution_pp"]), reverse=True)
+    return {
+        **out,
+        "predicted_pct": round(float(fit.predict(D["raw"][idx][None, :])[0]), 2),
+        "loo_predicted_pct": round(expected, 2),
+        "loo_residual_pp": round(actual - expected, 2),
         "contributions": contributions,
-        "top_factors_above_benchmark": above,
-        "top_factors_below_benchmark": below,
-        "playbook_actions": [
-            {"factor": c["factor_label"], "contribution_pp": c["contribution_pp"], "actions": c["playbook"]}
-            for c in above
-            if c["playbook"]
-        ],
-        "headline": headline,
+        "contributions_note": (
+            "How the model splits its own fitted value, in points above or below the average. The split describes the model, "
+            "not causes, and is only as good as the fit."),
+        "headline": f"{out['headline']} From the other bureaus, the model would expect {expected:.1f}%.",
     }
 
 
 # ---------------------------------------------------------------------------
-# Non-linear threshold analysis
+# Threshold analysis
 # ---------------------------------------------------------------------------
 
 def compute_threshold_curve(
@@ -928,11 +881,11 @@ def compute_threshold_curve(
     quarter: str = "full_window",
     n_bins: int = 4,
 ) -> dict[str, Any]:
-    """Headcount-balanced bins on a predictor: where does the outcome actually bend?
+    """Headcount-balanced bins on a predictor: does the outcome differ across them by more than chance?
 
     Bureaus are sorted by the predictor and cut so every bin holds roughly the same
     number of employees. Each bin reports the pooled (headcount-weighted) outcome and
-    DRP rate, so a real threshold shows up as a step rather than being averaged away.
+    DRP rate. Four bins always have a largest step, so none is called a tipping point.
     """
     if outcome not in OUTCOME_SPECS:
         outcome = "core_voluntary_attrition_rate"
@@ -959,7 +912,7 @@ def compute_threshold_curve(
     if len(rows) < n_bins * 3:
         return {**base, "ok": False, "error": f"Only {len(rows)} bureaus carry '{predictor}'; need {n_bins * 3}+."}
 
-    rows.sort(key=lambda r: float(r[predictor]))
+    rows.sort(key=lambda r: (float(r[predictor]), str(r["sub_agency_code"])))  # one order, so resamples reproduce
     hc = np.array([float(r["avg_hc"]) for r in rows])
     total = float(hc.sum())
     mid = (np.cumsum(hc) - hc / 2.0) / total  # headcount midpoint of each bureau, 0..1
@@ -993,68 +946,63 @@ def compute_threshold_curve(
     if len(bins) >= 1:
         bins[0]["label"] += " (lowest)"
         bins[-1]["label"] += " (highest)" if len(bins) > 1 else ""
-    for i, b in enumerate(bins):
-        b["step_from_prev_pp"] = None if i == 0 else round(b["outcome_pct"] - bins[i - 1]["outcome_pct"], 2)
 
-    vals = [b["outcome_pct"] for b in bins]
-    diffs = [vals[i] - vals[i - 1] for i in range(1, len(vals))]
-    total_abs = sum(abs(d) for d in diffs) or 1e-9
-    big = max(range(len(diffs)), key=lambda i: abs(diffs[i])) if diffs else 0
-    monotonic = all(d >= -1e-9 for d in diffs) or all(d <= 1e-9 for d in diffs)
-    big_share = abs(diffs[big]) / total_abs if diffs else 0.0
-    if not monotonic:
-        lo_i, hi_i = int(np.argmin(vals)), int(np.argmax(vals))
-        shape = "u_shaped" if 0 < lo_i < len(vals) - 1 else "inverted_u" if 0 < hi_i < len(vals) - 1 else "non_monotonic"
-    elif len(diffs) >= 2 and big_share >= 0.6:
-        shape = "threshold"
-    else:
-        shape = "roughly_linear"
-
-    w = np.sqrt(hc) / np.sqrt(hc).sum()
+    # Could bins this far apart, or a lowest-to-highest gap this large, come from which bureaus happen to be here?
     xs_all = np.array([float(r[predictor]) for r in rows])
     ys_all = np.array([float(r[outcome]) for r in rows])
-    xm, ym = float(np.sum(w * xs_all)), float(np.sum(w * ys_all))
-    sx = math.sqrt(max(float(np.sum(w * (xs_all - xm) ** 2)), 1e-12))
-    sy = math.sqrt(max(float(np.sum(w * (ys_all - ym) ** 2)), 1e-12))
-    corr = float(np.sum(w * (xs_all - xm) * (ys_all - ym)) / (sx * sy))
 
+    def binned(order: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        order = order[np.argsort(xs_all[order], kind="stable")]
+        h, v = hc[order], ys[order]
+        k = np.minimum(((np.cumsum(h) - h / 2.0) / h.sum() * n_bins).astype(int), n_bins - 1)
+        size = np.bincount(k, h, n_bins)
+        return np.divide(np.bincount(k, h * v, n_bins), size, out=np.full(n_bins, np.nan), where=size > 0)
+
+    n, everyone, rng = len(rows), np.arange(len(rows)), np.random.default_rng(SEED)
+    spread_seen = np.ptp(binned(everyone, ys_all))
+    shuffled = [np.nan_to_num(np.nanmax(v) - np.nanmin(v)) for v in (binned(everyone, ys_all[rng.permutation(n)]) for _ in range(RESAMPLES))]
+    by_chance = float(np.mean(np.array(shuffled) >= spread_seen - 1e-12))
+    resampled = np.array([binned(rng.integers(0, n, n), ys_all) for _ in range(RESAMPLES)])
+    gap_low, gap_high = (float(v) for v in np.nanpercentile(resampled[:, -1] - resampled[:, 0], [2.5, 97.5]))
+    r_value, r_low, r_high = correlation_with_range(xs_all, ys_all)
+
+    vals = [b["outcome_pct"] for b in bins]
+    steps = [round(b - a, 2) for a, b in zip(vals, vals[1:])]
     label, category = specs[predictor]
-    spread = vals[-1] - vals[0]
-    summary = (
-        f"Moving from the lowest to the highest {label} bin shifts {OUTCOME_SPECS[outcome]['label'].lower()} "
-        f"by {spread:+.2f} pp ({vals[0]:.2f}% to {vals[-1]:.2f}%)."
-    )
-    if shape == "threshold" and diffs:
-        a, b = bins[big], bins[big + 1]
-        summary += (
-            f" Most of that ({big_share * 100:.0f}%) happens in one step, between {label} of "
-            f"{a['predictor_max']:.1f} and {b['predictor_min']:.1f} ({diffs[big]:+.2f} pp)."
-        )
-    elif shape in ("u_shaped", "inverted_u", "non_monotonic"):
-        summary += " The relationship is not a straight line; read the bins, not a single slope."
+    plain = OUTCOME_SPECS[outcome]["plain"]
+    gap = vals[-1] - vals[0]
+    differs, slopes = by_chance < 0.05, gap_low > 0 or gap_high < 0
+    direction = all(d >= 0 for d in steps) or all(d <= 0 for d in steps)
+    shape = "no_clear_pattern" if not differs else "steady" if slopes and direction else "uneven"
+    ends = f"{vals[0]:.2f}% in the lowest group and {vals[-1]:.2f}% in the highest ({gap:+.2f} pp, 95% range {gap_low:+.2f} to {gap_high:+.2f})"
+    chance = f"Shuffling the bureaus gives groups at least this far apart {by_chance * 100:.0f}% of the time"
+    summary = {
+        "no_clear_pattern": f"There is no clear pattern and no tipping point. Pooled {plain} are {ends}. {chance}, so the ups and downs between groups may be chance.",
+        "uneven": f"The groups differ by more than chance, but not in a straight line. Pooled {plain} are {ends}. {chance}. This does not locate a tipping point.",
+        "steady": f"Pooled {plain} are {ends} and move the same way across every group. {chance}. This does not locate a tipping point.",
+    }[shape]
 
     return {
         **base,
         "ok": True,
         "predictor_label": label,
         "predictor_category": category,
-        "n_bureaus": len(rows),
+        "n_bureaus": n,
         "n_bins": len(bins),
         "total_employees": int(round(total)),
-        "binning": "Headcount-balanced: bureaus sorted by predictor, cut into equal-employee bins",
+        "binning": "Headcount-balanced: bureaus sorted by predictor, cut into equal-employee bins. A few large bureaus carry most of the weight in each.",
+        "verdict": summary,
+        "shape": shape,
         "bins": bins,
         "overall_outcome_pct": round(pooled(rows, outcome), 2),
-        "spread_pp": round(spread, 2),
-        "monotonic": monotonic,
-        "shape": shape,
-        "largest_step": None if not diffs else {
-            "from_bin": bins[big]["label"],
-            "to_bin": bins[big + 1]["label"],
-            "step_pp": round(diffs[big], 2),
-            "share_of_total_movement_pct": round(big_share * 100, 1),
-            "predictor_range": [bins[big]["predictor_max"], bins[big + 1]["predictor_min"]],
-        },
-        "weighted_correlation": round(corr, 3),
+        "gap_pp": round(gap, 2),
+        "gap_low": round(gap_low, 2),
+        "gap_high": round(gap_high, 2),
+        "chance_of_groups_this_far_apart": round(by_chance, 3),
+        "correlation_r": round(r_value, 2),
+        "correlation_low": round(r_low, 2),
+        "correlation_high": round(r_high, 2),
         "summary": summary,
+        "unit_note": UNIT_NOTE,
         "caveat": "Bins are bureau-level groupings (association, not causation); each bin holds only a handful of bureaus.",
     }

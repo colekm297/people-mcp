@@ -12,7 +12,7 @@ import duckdb
 import pytest
 from starlette.testclient import TestClient
 
-from people_mcp.analytics import chat
+from people_mcp.analytics import answer_checks, chat
 from people_mcp.analytics.engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
 from people_mcp.analytics.governance import get_role
 from people_mcp.analytics.registry import WINDOW_TOOL_IDS, resolve_window
@@ -282,3 +282,100 @@ def test_a_title_that_promises_an_undrawn_measure_is_replaced(client, monkeypatc
                         {"text": "Treasury quits ran higher from September 2025 to September 2026."}, message="Compare Treasury and Labor on quits and pay")
     chart, = body["visuals"]
     assert chart["title"] == "Core Voluntary Quits (%) by Department" and chart["subtitle"] == "September 2025 to September 2026"
+
+
+# --- survey scores and exits --------------------------------------------------------------------------
+
+OUTCOMES = {"core_voluntary_attrition_rate": "seps_core_vol_quit", "drp_takeup_rate": "seps_drp", "total_separation_rate": "seps_total"}
+
+
+@pytest.mark.parametrize("window", [w for w in WINDOW_TOOL_IDS])
+@pytest.mark.parametrize("outcome", [*OUTCOMES, "net_headcount_change_pct"])
+def test_no_window_or_outcome_lists_factors_its_fit_does_not_support(engine, window, outcome):
+    result = engine.run_driver_attribution(get_role("enterprise_analyst"), outcome=outcome, quarter=window.upper() if "q" in window else window)
+    checks = [v for v in result["held_out_checks"].values() if v is not None]
+    assert result["supports_factor_list"] == bool(result["drivers"]) == (not result["relationships"])
+    if min(checks) < 0.05 - 0.005:
+        assert result["drivers"] == result["top_playbooks"] == []
+    assert not answer_checks.claims_cause(result["verdict"]) and "not a person" in result["unit_note"]
+    assert "standardized_beta" not in json.dumps(result) and "signal_strength" not in json.dumps(result)
+
+
+def test_every_reported_correlation_and_rate_matches_the_warehouse(engine):
+    result = engine.run_driver_attribution(get_role("enterprise_analyst"))
+    with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as db:
+        for key in ("eei_overall", "workload_reasonable", "intent_to_leave_pct"):
+            r, n = db.execute(f"""
+                WITH o AS (SELECT sub_agency_code, AVG(headcount) hc, 100.0 * SUM(seps_core_vol_quit) FILTER (period >= '202509') / AVG(headcount) rate
+                           FROM cube_monthly_org GROUP BY 1 HAVING AVG(headcount) >= 100)
+                SELECT corr(f.{key}, o.rate), COUNT(*) FROM o JOIN fevs_subagency f USING (sub_agency_code)
+                WHERE f.fevs_match_level = 'sub_agency' AND f.fevs_respondents >= 30""").fetchone()
+            row = next(x for x in result["relationships"] if x["factor_key"] == key)
+            assert n == result["sample_units"] and row["correlation_r"] == pytest.approx(r, abs=0.006)
+    scatter = engine.query_bureau_scatter(get_role("enterprise_analyst"), x_metric="eei_overall")["trendline"]
+    engagement = result["relationships"][0]
+    assert (round(scatter["r"], 2), scatter["r_low"], scatter["r_high"]) == (engagement["correlation_r"], engagement["ci_low"], engagement["ci_high"])
+
+
+def test_no_quartile_comparison_claims_a_tipping_point(engine):
+    from people_mcp.analytics.drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
+    for key, *_ in PREDICTOR_SPECS + EXTRA_CURVE_SPECS:
+        for outcome in ("core_voluntary_attrition_rate", "drp_takeup_rate"):
+            curve = engine.run_threshold_analysis(get_role("enterprise_analyst"), predictor=key, outcome=outcome)
+            assert curve["shape"] in ("no_clear_pattern", "uneven", "steady") and "largest_step" not in curve
+            assert (curve["shape"] == "no_clear_pattern") == (curve["chance_of_groups_this_far_apart"] >= 0.05)
+            assert "no tipping point" in curve["summary"] or "does not locate a tipping point" in curve["summary"]
+
+
+ENGAGEMENT = "Does low engagement predict who quits?"
+
+
+def test_the_engagement_question_gets_a_plain_no(client, monkeypatch):
+    """The answer the live model gave, word for word, on the tool result as it is now."""
+    claims = ("Turnover is driven more strongly by immediate supervisor effectiveness, workload sustainability, and AI task exposure.\n\n"
+              "- **Stronger Retention Drivers:** Immediate supervisor effectiveness and workload exert a much stronger downward pull on core voluntary attrition.\n"
+              "- **AI Task Exposure:** Higher observed AI exposure increases core voluntary turnover, a key pressure point.")
+    chart = dict(kind="chart", chart_type="horizontal_bar", title="Drivers of Core Voluntary Attrition", unit="ratio", x_key="factor_label", y_keys=["standardized_beta"])
+    body, seen = run_agent(client, monkeypatch, call("run_driver_attribution", outcome="core_vol_attrition_pct"), call("attach_visual", **chart),
+                           {"text": claims}, {"text": claims}, message=ENGAGEMENT)
+    sent = json.dumps(seen[1])
+    assert "do not predict quit rates" in sent and "standardized_beta" not in sent and '"top_playbooks": []' in sent
+    answer = body["answer_markdown"]
+    assert answer.startswith("These survey scores and workforce traits do not predict quit rates") and "not a person" in answer
+    assert not any(word in answer.lower() for word in ("driven", "pull", "increases", "pressure"))
+    visual, = body["visuals"]
+    assert visual["title"] == "Each Survey Score Against Quit Rates" and visual["unit"] == "score"
+    points = visual["series"][0]["points"]
+    assert points[0]["x"] == "Overall Engagement (EEI)" and all(p["meta"]["ci_low"] <= p["y"] <= p["meta"]["ci_high"] for p in points)
+
+
+def test_offline_answers_about_exits_claim_no_cause(client):
+    for question in (ENGAGEMENT, "What drives attrition?", "What predicts deferred resignations in Defense?", "Diagnose IRS on deferred resignations",
+                     "Why is Census an outlier on attrition?", "Is there a workload tipping point for quits?", "Plot 2024 leadership trust vs. voluntary attrition"):
+        body = client.post("/api/chat", json={"message": question}).json()
+        prose = body["answer_markdown"].replace("tipping point", "")
+        assert not any(answer_checks.claims_cause(s) for s in answer_checks._sentences(prose)), prose
+        titles = " ".join(f"{v['title']} {v['subtitle']}" for v in body["visuals"])
+        assert not answer_checks.claims_cause(titles), titles
+
+
+# --- a rewrite must not break what was right ------------------------------------------------------------
+
+def test_a_correct_first_draft_beats_a_rewrite_that_breaks_it(client, monkeypatch):
+    """"Fell by 15,898 and 10,489" came back from a correction as "10,489 and 10,489"."""
+    right = ("The United States Army Futures Command and U.S. Army Training and Doctrine Command fell by 15,898 and 10,489 from August 2025 to September 2026.")
+    asked = call("query_workforce_summary", window="13m", group_by="sub_agency", sort_by="net_change", sort_order="asc", limit=10)
+    body, seen = run_agent(client, monkeypatch, asked, {"text": right}, message="Which bureaus lost the most people?")
+    assert len(seen) == 2 and right[:-1] in body["answer_markdown"]  # no correction is asked for
+    broken = right.replace("15,898", "10,489")
+    invented = f"{right} The IRS lost 31,313."
+    body, seen = run_agent(client, monkeypatch, asked, {"text": invented}, {"text": f"{broken} The IRS lost 31,313."}, message="Which bureaus lost the most people?")
+    assert len(seen) == 3 and "15,898 and 10,489" in body["answer_markdown"] and "31,313" not in body["answer_markdown"]
+
+
+def test_tool_results_with_hidden_cells_say_so_neutrally(client, monkeypatch):
+    wrong = "NIST (fewer than 5 layoffs) and others are blank as of September 2026."
+    body, seen = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m", group_by="sub_agency", departments=["CM"]),
+                           {"text": wrong}, {"text": wrong}, message="Which Commerce bureaus had layoffs?")
+    assert "hidden to protect small groups" in json.dumps(seen[1])
+    assert "fewer than 5" not in body["answer_markdown"] and "hidden to protect small groups" in body["answer_markdown"]

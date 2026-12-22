@@ -18,7 +18,7 @@ import duckdb
 from ..config import PROJECT_ROOT
 from ..server import call_analytics_tool, create_analytics_server
 from . import answer_checks
-from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
+from .drivers import EXTRA_CURVE_SPECS, OUTCOME_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .registry import (
     DIMENSIONS,
@@ -360,13 +360,13 @@ def _declarations():
     add("query_fevs_climate", "2024 weighted FEVS climate and intent to leave.",
         dict(**org, level=_enum("department", "sub_agency"), limit=limit))
     add("query_fevs_history", "Weighted FEVS by department in 2022, 2023 and 2024.", dict(departments=org["departments"]))
-    add("run_driver_attribution", "Hierarchical ridge drivers, 95% bootstrap intervals, five-fold CV R², parent fallback.",
+    add("run_driver_attribution", "Do survey scores and workforce traits line up with exits across bureaus? Returns a verdict first. Lists factors only when the model beats guessing the average on bureaus it has not seen; otherwise each score's own correlation with a 95% range, in a fixed order. Use it for any question about what predicts, explains or drives exits.",
         dict(**model, department_code=_TEXT, sub_agency_code=_TEXT, major_function=fn_enum))
-    add("run_bureau_diagnostic", "One bureau, actual vs leave-one-out prediction, residual and factor contributions.",
+    add("run_bureau_diagnostic", "One bureau's rate against the average bureau, its rank, and how its workforce and scores differ. An expected rate and factor split appear only when the model holds up on bureaus it has not seen.",
         dict(**model, sub_agency_code=_TEXT), "sub_agency_code")
-    add("run_threshold_analysis", "Headcount-balanced quartiles across matched bureaus.",
+    add("run_threshold_analysis", "Outcome across headcount-balanced quartiles of one score, with a test of whether they differ by more than chance.",
         dict(**model, predictor=_enum(*(p[0] for p in PREDICTOR_SPECS + EXTRA_CURVE_SPECS))), "predictor")
-    add("query_bureau_scatter", "Matched bureaus with OLS trendline. Choose any FEVS climate score or structural percentage as x.",
+    add("query_bureau_scatter", "Matched bureaus with OLS trendline and a 95% range on r. Choose any FEVS climate score or structural percentage as x.",
         dict(departments=org["departments"], x_metric=_TEXT, y_metric=_enum(*_OUTCOMES)))
     add("query_restructuring_impact", "13m restructuring impact by bureau (>=250 starting staff): DRP, involuntary/RIF, STEM and senior drain, backfill. Pass sort_by='stem_drain_ratio' or 'senior_drain_ratio' when asked about STEM/senior drain.",
         dict(**org, sort_by=_enum("restructuring_impact_score", "stem_drain_ratio", "senior_drain_ratio", "drp_takeup_pct", "involuntary_rif_pct", "backfill_ratio", "net_change_pct"),
@@ -421,7 +421,17 @@ Lead with the result. Double-check every digit, rank, inequality, and sign again
 - For who is near retirement use retirement_risk_pct from query_workforce_summary, not SQL. ALWAYS call it "estimated retirement-risk share (age 55+ or 20+ years of service)" — never claim verified retirement eligibility.
 - For growing bureaus or lowest/highest rankings (e.g. lowest backfill ratio, positive net growth, biggest percent movers), use query_workforce_summary with sort_by, sort_order="asc"|"desc", and positive_only=true (NEVER write SQL UNION). For STEM or senior talent drain rankings, call query_restructuring_impact with sort_by="stem_drain_ratio" or "senior_drain_ratio".
 Distinguish core voluntary quits from DRP, reported pay from all staff, association from causation.
-For drivers mention validation (in-sample R² vs 5-fold CV R²) and fallback when applicable. Interpret 5-fold CV R² accurately: a positive CV R² (e.g. +0.18 or +0.20) indicates modest positive out-of-sample explanatory signal (NOT a predictive failure!), whereas CV R² <= 0 means no out-of-sample predictive signal. For bureau diagnostics always report actual_rate_pct, in_sample_fitted_expected_pct, leave_one_out_held_out_expected_pct (and leave_one_out_residual_pp), and top contributing factors — never confuse enterprise_average_benchmark_pct with expected rates. Stay strictly observational: NEVER use causal verbs ("drove", "caused") for ridge regression associations and NEVER speculate about unmeasured external causes (such as private-sector demand or statutory pay caps) not present in tool output.
+SURVEY SCORES, WORKFORCE TRAITS AND EXITS (run_driver_attribution, run_threshold_analysis, run_bureau_diagnostic, query_bureau_scatter):
+- Open with the tool's verdict in plain words. Judge the model by cv_r_squared and held_out_checks, never by r_squared. Zero or below means no better than guessing the average.
+- When supports_factor_list is false, say the scores do not predict the outcome across bureaus in this data. Name no driver, key factor or strongest link, and do not rank the relationships. You may give one or two correlations the user asked about, each with its 95% range, and say none stands out from chance when relationships_note says so.
+- When the fit is weak, use the word weak.
+- Never use cause words for these results: drives, driven, driver, increases, reduces, pull, push, pressure, impact, effect, protects, fuels. Write "goes with higher quits" or "bureaus with higher X had lower Y".
+- Each data point is a bureau. When the user asks who, or about employees, say these results cannot say which people quit.
+- For one bureau give actual_rate_pct and the average. Give an expected rate only when leave_one_out_held_out_expected_pct is not null. The profile lists differences, not reasons.
+- Never call a step between quartiles a tipping point or threshold.
+- Do not suggest a follow-up question about what drove or caused something.
+Never speculate about causes outside the data, such as private-sector demand or pay caps.
+Blank or suppressed values are hidden to protect small groups. Some hold more than 5 people and are hidden only so another cannot be worked out. Write "hidden to protect small groups". Never say or imply how many people a hidden value covers.
 When calling attach_visual, ALWAYS supply a concise, plain-English title (never leave title empty).
 When comparing automated vs augmented AI tasks, cite concrete examples from BOTH top_automated_tasks and top_augmented_tasks returned by query_ai_tasks.
 Never query information_schema or system catalogs in SQL — use only the exact governed tables and columns below.
@@ -433,14 +443,14 @@ Keep the entire answer concise and scannable (~70 to 120 words) so the question,
 A short follow-up keeps the previous answer's measure and filters: after an answer about buyout payroll, "Which department was biggest?" means the biggest buyout payroll.
 Do NOT pull in extra unasked metrics. Before making ANY universal statement ("all agencies", "every department"), check EVERY row in the tool response so there are no exceptions.
 When introducing specialized federal terms (like Deferred Resignations / DRP), briefly clarify in plain English what it is (e.g., "the 2025 Deferred Resignation buyout program") so a general reader immediately follows.
-For any data-backed answer comparing 2 or more groups, showing a trend over time, or reporting payroll impact, drivers, diagnostics, or scatter relationships, ALWAYS call attach_visual once with the single cleanest chart (unit="usd_m" for $M/$B payroll columns, unit="pp" for percentage-point driver effects) so the right-hand chart column fills automatically alongside your prose. NEVER mix incompatible units (like percentages and years) in one bar chart — plot ONE unit cleanly. Skip attach_visual ONLY on access denials, conceptual definitions, or single-number lookups (e.g. headcount of one bureau). Do NOT attach unsolicited tables — only use kind="table" when the user explicitly asks for a table.
+For any data-backed answer comparing 2 or more groups, showing a trend over time, or reporting payroll impact, survey-and-exit results, bureau comparisons, or scatter relationships, ALWAYS call attach_visual once with the single cleanest chart (unit="usd_m" for $M/$B payroll columns, unit="pp" for percentage-point changes) so the right-hand chart column fills automatically alongside your prose. NEVER mix incompatible units (like percentages and years) in one bar chart — plot ONE unit cleanly. Skip attach_visual ONLY on access denials, conceptual definitions, or single-number lookups (e.g. headcount of one bureau). Do NOT attach unsolicited tables — only use kind="table" when the user explicitly asks for a table.
 When the user explicitly asks for a table (without asking for a chart), ALWAYS set kind="table" (never kind="chart").
 For an individual bureau use group_by=sub_agency. Do not repeat successful lookups or attachments.
 Call attach_visual as a function call — NEVER print raw JSON objects, code blocks, or Markdown tables in your prose reply.
 Omit source_args, sql, rows and points when referring to the latest tool (except when the same tool ran twice in one turn, in which case pass source_args to pick the exact call). The server supplies the data.
 Never reproduce the visual as a Markdown table or JSON snippet in prose.
-Use x_key and y_keys from actual rows (for horizontal_bar, bar, grouped_bar, stacked_bar, and diverging charts ALWAYS set x_key to the human label column such as 'name', NEVER a numeric column like 'headcount' or a raw code), series_by to split a line or grouped bar by group (e.g. department_code or name when comparing multiple departments over time), or columns for tables. For driver, threshold,
-diagnostic, scatter or FEVS history charts the defaults are tailored. No numeric findings in visual titles or subtitles.
+Use x_key and y_keys from actual rows (for horizontal_bar, bar, grouped_bar, stacked_bar, and diverging charts ALWAYS set x_key to the human label column such as 'name', NEVER a numeric column like 'headcount' or a raw code), series_by to split a line or grouped bar by group (e.g. department_code or name when comparing multiple departments over time), or columns for tables. For run_driver_attribution, run_threshold_analysis,
+run_bureau_diagnostic, scatter or FEVS history charts the defaults are tailored and the server writes the first three titles. No numeric findings in visual titles or subtitles.
 Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using 2-3 short, specific next questions.
 Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor.
 Bureaus: {", ".join(k+"="+v[0] for k,v in BUREAU_ALIASES.items())}.
@@ -493,8 +503,11 @@ def _split_answer(text):
     return prose.strip(), followups if len(followups) >= 2 else []
 
 
+_OUTCOME_WORDS = {key: spec["plain"] for key, spec in OUTCOME_SPECS.items()}
+
+
 def _result_rows(result):
-    return result.get("rows") or result.get("drivers") or result.get("contributions") or result.get("bins") or []
+    return next((result[k] for k in ("rows", "drivers", "relationships", "contributions", "profile", "bins") if result.get(k)), [])
 
 
 def _render_config(config, result):
@@ -829,6 +842,7 @@ class _Turn:
         self.denied = None
         self.failure = None
         self.corrected = False
+        self.first_draft = ""
         self.redraw = False  # a chart attached with the corrected answer replaces the first one
         self.asked = question  # as typed, without the sidebar hint the agent sees
         self.filters = {}
@@ -841,7 +855,7 @@ class _Turn:
             layers.append({
                 "Layer 1 Pre-Aggregated Cube": "Pre-Aggregated Cube",
                 "Layer 2 Controlled SQL Fallback": "Governed SQL Fallback",
-                "Layer 3 Hierarchical Driver Attribution": "Hierarchical Driver Model",
+                "Layer 3 Bureau Factor Model": "Bureau Factor Model",
                 "Layer 3 Semantic Catalog": "Semantic Catalog",
             }.get(layer, layer))
         redacted = not self.role.can_see_pay or any(r.get("pay_redacted") for r in results)
@@ -979,12 +993,18 @@ class ConversationalAnalyst:
                 if problems and not turn.corrected and step < 6:
                     turn.corrected = True
                     turn.redraw = True
+                    turn.first_draft = prose
                     contents.extend([content, {"role": "user", "parts": [{"text":
                         "Some statements do not match the tool results. Correct them, keep the rest, and send the whole "
                         "answer again with the same FOLLOWUPS line. " + " ".join(problems)}]}])
                     payload.pop("toolConfig", None)  # a missing figure may need one more query
                     recheck = True
                     continue
+                if turn.first_draft:
+                    # A rewrite can break a figure that was right. Keep whichever version has fewer known errors.
+                    errors = [answer_checks.count_errors(text, turn.sources, _short_name, _ENTITY_ALIASES, said) for text in (turn.first_draft, prose)]
+                    if errors[0] < errors[1]:
+                        prose = turn.first_draft
                 prose = answer_checks.settle(prose, turn.sources, _short_name, _ENTITY_ALIASES, said, turn.asked)
                 if not turn.visuals and not turn.denied and turn.sources:
                     q_low = (turn.question or "").lower()
@@ -1216,7 +1236,12 @@ class ConversationalAnalyst:
                     "Do not run MEDIAN(pay_median) or AVG(pay_median) over cube rows (that computes an unweighted median of sub-agency medians). "
                     "Use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for true employee-level median pay, or SUM(pay_sum)/NULLIF(SUM(pay_reported_hc),0) for weighted average pay."
                 )
-        return getattr(self.engine, name)(role, **kwargs)
+        result = getattr(self.engine, name)(role, **kwargs)
+        if result.get("cells_suppressed"):
+            result["hidden_note"] = (
+                "Blank values are hidden to protect small groups. Some are larger and hidden only so another cannot be worked out, "
+                "so do not say how many people any of them covers.")
+        return result
 
     def _attach(self, turn, args):
         name = args.get("source_tool")
@@ -1458,7 +1483,8 @@ class ConversationalAnalyst:
         if tool in ("driver_attribution", "bureau_diagnostic", "threshold_analysis", "bureau_scatter"):
             built = defaults[tool](result, spec)
             custom_title = (config.get("title") or "").strip()
-            if custom_title and custom_title.lower() not in ("governed sql", tool.replace("_", " ")):
+            # A model-written title such as "Top Drivers of Attrition" claims more than these results show.
+            if tool == "bureau_scatter" and custom_title and custom_title.lower() not in ("governed sql", "bureau scatter") and not answer_checks.claims_cause(custom_title):
                 built["title"] = custom_title
             built["provenance"] = visual["provenance"]
             return built
@@ -2396,14 +2422,14 @@ class ConversationalAnalyst:
                 "kind": "table",
                 "title": "Controlled Read-Only SQL Result",
                 "query_spec": {"tool": "governed_sql", "args": {"sql": raw_sql}, "visual_kind": "table"},
-                "subtitle": f"Scoped to {role.scope_summary} | n < 5 suppression applied",
+                "subtitle": f"Scoped to {role.scope_summary} | Values hidden to protect small groups",
                 "columns": [{"key": c, "label": c.replace("_", " ").title(), "format": "text"} for c in res["columns"]],
                 "rows": res["rows"],
             }
             return {
                 "answer_markdown": (
                     f"Executed a controlled read-only query under **{role.label}** returning **{len(res['rows'])} rows**"
-                    + (f" ({res['cells_suppressed']} small cells suppressed)." if res["cells_suppressed"] else ".")
+                    + (f" ({res['cells_suppressed']} rows have values hidden to protect small groups)." if res["cells_suppressed"] else ".")
                 ),
                 "access_denied": False,
                 "visuals": [tbl],
@@ -2422,33 +2448,28 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
-        # 3. Bureau Outlier Diagnostic ("diagnose IRS", "why is Census an outlier")
-        if any(k in low for k in ("diagnos", "outlier", "why did ", "why is ")) and (subs or role.scope_level == "sub_agency_code"):
+        # 3. Bureau comparison ("diagnose IRS", "why is Census an outlier")
+        if any(k in low for k in ("diagnos", "outlier", "stands out", "average bureau", "why did ", "why is ")) and (subs or role.scope_level == "sub_agency_code"):
             target_sub = subs[0] if subs else role.scope_value
             if target_sub:
                 outcome = "drp_takeup_rate" if any(k in low for k in ("drp", "deferred")) else "core_voluntary_attrition_rate"
                 res = self.engine.run_bureau_diagnostic(role, target_sub, outcome=outcome)
                 qspec = {"tool": "bureau_diagnostic", "visual_kind": "chart", "args": {"sub_agency_code": target_sub, "outcome": outcome}}
-                visuals = [self._build_diagnostic_chart(res, qspec)] if res.get("contributions") else []
+                visuals = [self._build_diagnostic_chart(res, qspec)] if _result_rows(res) else []
                 if res.get("ok"):
-                    top_pos = res.get("top_factors_above_benchmark", [])[:2]
-                    top_neg = res.get("top_factors_below_benchmark", [])[:2]
-                    pos_txt = ", ".join(f"**{c['factor_label']}** ({c['contribution_pp']:+.2f} pp)" for c in top_pos) or "none"
-                    neg_txt = ", ".join(f"**{c['factor_label']}** ({c['contribution_pp']:+.2f} pp)" for c in top_neg) or "none"
-                    loo_bit = (
-                        f" Left out of the fit entirely, the model expects **{res['loo_predicted_pct']:.2f}%** "
-                        f"(out-of-sample residual **{res['loo_residual_pp']:+.2f} pp**)."
-                        if res.get("loo_predicted_pct") is not None
-                        else ""
-                    )
+                    name = _short_name(res["sub_agency"])
                     draft = (
-                        f"**{_short_name(res['sub_agency'])}** recorded **{res['actual_pct']:.2f}%** on {res['outcome_label']} "
-                        f"versus a model-expected **{res['predicted_pct']:.2f}%** (residual **{res['residual_pp']:+.2f} pp**, "
-                        f"{res['percentile_rank']:.0f}th percentile of {res['sample_units']} matched federal bureaus).{loo_bit}\n\n"
-                        f"- **Factors pushing attrition above benchmark:** {pos_txt}\n"
-                        f"- **Protective factors pulling attrition below benchmark:** {neg_txt}\n\n"
-                        f"*Model honesty note:* {res.get('fit_quality_note', '')}"
+                        f"**{name}** is at **{res['actual_pct']:.2f}%** on {res['outcome_label']}, against an average of "
+                        f"**{res['benchmark_pct']:.2f}%**. It ranks {res['rank_from_highest']} of {res['sample_units']} matched bureaus, highest first.\n\n"
                     )
+                    if res["contributions"]:
+                        listed = "; ".join(f"{c['factor_label']} ({c['contribution_pp']:+.2f} pp)" for c in res["contributions"][:3])
+                        draft += (f"Fitted on the other bureaus, the model would expect **{res['loo_predicted_pct']:.2f}%**. "
+                                  f"The largest parts of its fitted value are {listed}. These are patterns, not causes.\n\n{res['verdict']}")
+                    else:
+                        listed = "\n".join(f"- **{t['factor_label']}:** {t['bureau_value']:.1f}, average bureau {t['average_bureau_value']:.1f}" for t in res["profile"][:3])
+                        draft += ("The model cannot say why, because its fit does not hold up on bureaus or departments it has not seen. "
+                                  f"Where {name} differs most from the average bureau:\n\n{listed}\n\nThese are differences, not reasons.")
                 else:
                     draft = res.get("reason", f"No matched FEVS diagnostic profile exists for {target_sub}.")
                 out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
@@ -2459,8 +2480,8 @@ class ConversationalAnalyst:
                     "visual_context": {
                         "tool": "run_bureau_diagnostic",
                         "args": {"sub_agency_code": target_sub, "outcome": out_short, "window": "13m"},
-                        "row_count": len(res.get("contributions") or []),
-                    } if res.get("contributions") else None,
+                        "row_count": len(_result_rows(res)),
+                    } if _result_rows(res) else None,
                     "provenance": {
                         "engine_layer": res["layer"],
                         "tools_called": ["run_bureau_diagnostic"],
@@ -2470,16 +2491,16 @@ class ConversationalAnalyst:
                         "cells_suppressed": 0,
                         "fallback_note": None,
                         "caveats": res["caveats"],
-                        "sql_preview": f"Residual decomposition for {target_sub} ({outcome})",
+                        "sql_preview": f"Bureau comparison for {target_sub} ({outcome})",
                         "llm_mode": "local",
                     },
                     "followups": [
-                        f"Run the same outlier diagnostic for {_short_name(res.get('sub_agency', target_sub))} on Deferred Resignations",
+                        f"Compare {_short_name(res.get('sub_agency', target_sub))} with the average bureau on Deferred Resignations",
                         "Plot 2024 leadership trust vs. voluntary attrition across matched bureaus",
                     ],
                 }
 
-        # 4. Non-Linear Threshold / Inflection Curve
+        # 4. Quartile comparison
         if any(k in low for k in ("threshold", "inflection", "tipping point", "quartile", "bucket", "spike")):
             pred = "workload_reasonable" if "workload" in low else (
                 "span_of_control" if "span" in low else (
@@ -2496,16 +2517,9 @@ class ConversationalAnalyst:
             chart = self._build_threshold_chart(res, qspec)
             bins = res.get("bins", [])
             if res.get("ok") and len(bins) >= 2:
-                b0, b_last = bins[0], bins[-1]
-                draft = (
-                    f"{res.get('summary', '')} Across **{res.get('n_bureaus', 0)} matched bureaus** "
-                    f"(shape: **{str(res.get('shape', '')).replace('_', ' ')}**), the lowest bin "
-                    f"({b0['label']}, {b0['predictor_min']:.1f}–{b0['predictor_max']:.1f}) averaged **{b0['outcome_pct']:.2f}%** "
-                    f"versus **{b_last['outcome_pct']:.2f}%** in the highest bin ({b_last['label']}, "
-                    f"{b_last['predictor_min']:.1f}–{b_last['predictor_max']:.1f})."
-                )
+                draft = f"{res['summary']} This compares {res['n_bureaus']} matched bureaus in four groups of equal headcount, sorted by {res['predictor_label'].lower()}."
             else:
-                draft = "Not enough bureaus in scope to compute quartile thresholds."
+                draft = "There are not enough bureaus in scope to compare quartiles."
             out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
             return {
                 "answer_markdown": draft,
@@ -2525,7 +2539,7 @@ class ConversationalAnalyst:
                     "cells_suppressed": 0,
                     "fallback_note": None,
                     "caveats": res["caveats"],
-                    "sql_preview": f"Quartile threshold curve: {pred} -> {outcome}",
+                    "sql_preview": f"Quartile comparison: {outcome} by {pred}",
                     "llm_mode": "local",
                 },
                 "followups": [],
@@ -2555,10 +2569,10 @@ class ConversationalAnalyst:
             qspec = {"tool": "bureau_scatter", "visual_kind": "chart", "args": {"x_metric": x_m, "y_metric": y_m, "department_codes": depts}}
             chart = self._build_scatter_chart(res, qspec)
             tl = res.get("trendline") or {}
-            r_str = f" (r = {tl['r']:+.2f})" if tl.get("r") is not None else ""
+            reading = f" {tl['reading']}" if tl.get("reading") else ""
             draft = (
                 f"Across **{len(res['rows'])} matched federal bureaus**, here is the bureau-by-bureau relationship between "
-                f"**{res['x_label']}** and **{res['y_label']}**{r_str}. Bubble size reflects active headcount, and the dashed line shows the linear trend."
+                f"**{res['x_label']}** and **{res['y_label']}**.{reading} Bubble size reflects active headcount, and the dashed line shows the linear trend."
             )
             return {
                 "answer_markdown": draft,
@@ -2584,7 +2598,7 @@ class ConversationalAnalyst:
                 "followups": [],
             }
 
-        # 6. Hierarchical Driver Attribution (with Bootstrap 95% CIs + 5-fold CV R²)
+        # 6. Survey scores and workforce traits against exits
         if any(k in low for k in ("driver", "predict", "why are people leaving", "what drives", "what drove", "explain attrition", "explain drp", "explain why", "factors best explain", "link climate", "correlat")):
             outcome = "drp_takeup_rate" if any(k in low for k in ("drp", "deferred resignation")) else (
                 "net_headcount_change_pct" if "headcount change" in low or "shrink" in low else (
@@ -2604,31 +2618,20 @@ class ConversationalAnalyst:
             )
             qspec = {"tool": "driver_attribution", "visual_kind": "chart", "args": {"outcome": outcome, "quarter": quarter, "department_code": d_code, "sub_agency_code": s_code, "major_function": m_fn}}
             chart = self._build_driver_chart(res, qspec)
-            top = res["drivers"][:2]
-            bullets = []
-            for d in top:
-                verb = "higher" if d["standardized_beta"] > 0 else "lower"
-                sign = "+" if d["outcome_pp_per_sd"] > 0 else ""
-                ci_txt = ""
-                if d.get("ci_low") is not None and d.get("ci_high") is not None:
-                    ci_txt = f" (95% CI {d['ci_low']:+.2f} to {d['ci_high']:+.2f})"
-                bullets.append(
-                    f"- **{d['factor_label']}** ({d['category']}): associated with {verb} {res['outcome_label'].lower()} "
-                    f"by **{sign}{d['outcome_pp_per_sd']:.2f} pp per SD**{ci_txt}."
-                )
-            cv_val = res.get("cv_r_squared")
-            cv_note = (
-                f"5-fold CV R² is **{cv_val:.2f}** ({res.get('fit_quality', 'Checked')}): treat as observational patterns in this window, not a forecast."
-                if cv_val is not None and cv_val <= 0
-                else (f"5-fold CV R² is **{cv_val:.2f}** ({res.get('fit_quality', 'Checked')}), showing modest out-of-sample signal." if cv_val is not None else "")
-            )
+            if res["drivers"]:
+                listed = [
+                    f"- **{d['factor_label']}** goes with {d['goes_with']}: **{d['outcome_pp_per_sd']:+.2f} pp per SD** (95% range {d['ci_low']:+.2f} to {d['ci_high']:+.2f})."
+                    for d in res["drivers"] if d["ci_excludes_zero"]
+                ][:3] or ["- No single factor has a range that excludes zero."]
+                tail = ""
+            else:
+                shown = [r for r in res["relationships"] if r["factor_key"] in ("eei_overall", "workload_reasonable")]
+                listed = [f"- **{r['factor_label']}:** r = {r['correlation_r']:+.2f} (95% range {r['ci_low']:+.2f} to {r['ci_high']:+.2f})" for r in shown]
+                held = sum(r["holds_up_after_testing_all"] for r in res["relationships"])
+                tail = f"\n\nOne at a time, {held or 'none'} of the {len(res['relationships'])} scores and traits stands out from chance once all are tested." if listed else ""
+            note = f"\n\n{res['unit_note']}"
             fb_line = f" {res['fallback_reason']}" if res["fallback_used"] else ""
-            draft = (
-                f"Across **{res['sample_units']} matched bureaus** ({res['total_employees_modeled']:,} employees), "
-                f"2022–2024 climate and workforce factors explain **{res['r_squared']*100:.1f}%** of in-sample variance in {res['outcome_label']}:\n\n"
-                + "\n".join(bullets)
-                + f"\n\n{cv_note}{fb_line}".rstrip()
-            )
+            draft = f"{res['verdict']}\n\n" + "\n".join(listed) + tail + note + fb_line
             out_short = next((k for k, v in _OUTCOMES.items() if v == outcome), "core_vol_attrition_pct")
             win_short = quarter.lower() if quarter != "full_window" else "13m"
             return {
@@ -2638,7 +2641,7 @@ class ConversationalAnalyst:
                 "visual_context": {
                     "tool": "run_driver_attribution",
                     "args": {k: v for k, v in {"outcome": out_short, "window": win_short, "department_code": d_code, "sub_agency_code": s_code, "major_function": m_fn}.items() if v is not None},
-                    "row_count": len(res["drivers"]),
+                    "row_count": len(_result_rows(res)),
                 },
                 "provenance": {
                     "engine_layer": res["layer"],
@@ -2649,7 +2652,7 @@ class ConversationalAnalyst:
                     "cells_suppressed": 0,
                     "fallback_note": res["fallback_reason"],
                     "caveats": res["caveats"],
-                    "sql_preview": f"Weighted Ridge + 200x Bootstrap CIs (n={res['sample_units']}, R²={res['r_squared']}, CV-R²={res.get('cv_r_squared')})",
+                    "sql_preview": f"Weighted ridge, {res['fit_quality']} (n={res['sample_units']}, cross-validated R²={res.get('cv_r_squared')}, in-sample R²={res['r_squared']})",
                     "llm_mode": "local",
                 },
                 "followups": [],
@@ -4103,32 +4106,44 @@ class ConversationalAnalyst:
 
     @staticmethod
     def _build_driver_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
-        all_drivers = list(res["drivers"])
-        all_drivers.sort(key=lambda d: abs(float(d.get("outcome_pp_per_sd") or 0.0)), reverse=True)
-        drivers = all_drivers[:8]
-        cv_bit = f" | 5-fold CV R² = {res['cv_r_squared']:.2f}" if res.get("cv_r_squared") is not None else ""
+        """Factors when the fit supports them. Otherwise every 2024 survey score on its own, in a fixed order."""
+        plain = _OUTCOME_WORDS[res["outcome_key"]]
+        fit = f"Cross-validated R² = {res['cv_r_squared']:.2f}" if res.get("cv_r_squared") is not None else "Too few bureaus to test"
+        if res["drivers"]:
+            return {
+                "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
+                "title": f"What Goes With Higher or Lower {plain.title()}",
+                "subtitle": f"{res['fit_quality']} fit, not causes | {res['sample_units']} bureaus | 95% range shown | {fit}",
+                "x_label": "Difference per 1 SD (pp)", "y_label": "", "unit": "pp",
+                "series": [{
+                    "name": "Difference per 1 SD",
+                    "color": "green",
+                    "points": [
+                        {
+                            "x": d["factor_label"], "y": d["outcome_pp_per_sd"], "n": res["sample_units"],
+                            "meta": {"r": d["correlation_r"], "category": d["category"], "ci_low": d["ci_low"], "ci_high": d["ci_high"]},
+                        }
+                        for d in res["drivers"][:8]
+                    ],
+                }],
+                "query_spec": qspec,
+            }
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
-            "title": f"Top Drivers of {res['outcome_label']}",
-            "subtitle": f"Effect (pp per +1 SD) with 95% Bootstrap CI | {res['sample_units']} bureaus (R² = {res['r_squared']:.2f}{cv_bit})",
-            "x_label": "Outcome Impact (pp per +1 SD)", "y_label": "", "unit": "pp",
+            "title": f"Each Survey Score Against {plain.title()}",
+            "subtitle": f"Correlation across {res['sample_units']} bureaus, one at a time, with 95% range | "
+                        + (f"The full model fails on departments it has not seen (R² = {res['held_out_checks']['unseen_departments']:.2f})"
+                           if res["fit_quality"] == "Weak" else f"Together they do not predict it ({fit[0].lower()}{fit[1:]})"),
+            "x_label": "Correlation (-1 to 1)", "y_label": "", "unit": "score",
             "series": [{
-                "name": "Standardized Effect",
+                "name": "Correlation",
                 "color": "green",
                 "points": [
                     {
-                        "x": d["factor_label"],
-                        "y": d["outcome_pp_per_sd"],
-                        "n": res["sample_units"],
-                        "meta": {
-                            "r": d["correlation_r"],
-                            "strength": d["signal_strength"],
-                            "category": d["category"],
-                            "ci_low": d.get("ci_low"),
-                            "ci_high": d.get("ci_high"),
-                        },
+                        "x": r["factor_label"], "y": r["correlation_r"], "n": res["sample_units"],
+                        "meta": {"category": r["category"], "ci_low": r["ci_low"], "ci_high": r["ci_high"]},
                     }
-                    for d in drivers
+                    for r in res["relationships"] if r["category"] == "Climate (FEVS 2024)"
                 ],
             }],
             "query_spec": qspec,
@@ -4136,19 +4151,20 @@ class ConversationalAnalyst:
 
     @staticmethod
     def _build_diagnostic_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
-        contribs = sorted(res.get("contributions", []), key=lambda c: abs(float(c.get("contribution_pp") or 0.0)), reverse=True)[:8]
+        """The model's split of its own expected value when it earns one, else how the bureau differs from the average one."""
+        name = _short_name(res.get("sub_agency", "Bureau"))
+        split = bool(res.get("contributions"))
+        rows, key = (res["contributions"], "contribution_pp") if split else (res.get("profile") or [], "z_score")
+        rate = f"{res.get('actual_pct') or 0:.1f}% against an average of {res.get('benchmark_pct') or 0:.1f}%"
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
-            "title": f"Why {_short_name(res.get('sub_agency', 'Bureau'))} Differs from Benchmark",
-            "subtitle": f"Actual {res.get('actual_pct', 0):.2f}% vs. Fitted {res.get('predicted_pct', 0):.2f}% ({res.get('outcome_label', '')})",
-            "x_label": "Contribution vs. Federal Benchmark (pp)", "y_label": "", "unit": "pp",
+            "title": f"How the Model Splits {name}'s Fitted Rate" if split else f"How {name} Differs From the Average Bureau",
+            "subtitle": f"{res.get('outcome_label', '')}: {rate} | " + (f"{res['fit_quality']} fit, not causes" if split else "Differences, not reasons"),
+            "x_label": "Points above or below average" if split else "Standard deviations from the average bureau", "y_label": "", "unit": "pp" if split else "score",
             "series": [{
-                "name": "Factor Contribution",
+                "name": "Share of fitted value" if split else "SDs from average",
                 "color": "green",
-                "points": [
-                    {"x": c["factor_label"], "y": c["contribution_pp"], "meta": {"category": c.get("category", "")}}
-                    for c in contribs
-                ],
+                "points": [{"x": c["factor_label"], "y": c[key], "meta": {"category": c.get("category", "")}} for c in rows[:8]],
             }],
             "query_spec": qspec,
         }
@@ -4156,22 +4172,19 @@ class ConversationalAnalyst:
     @staticmethod
     def _build_threshold_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
         bins = res.get("bins", [])
+        labels = [f"{b['label']} ({b['predictor_min']:.0f}–{b['predictor_max']:.0f})" for b in bins]
+        pattern = {"no_clear_pattern": "No clear pattern", "uneven": "Differs, not in a straight line", "steady": "Moves one way"}.get(res.get("shape", ""), "")
+        measures = [(res.get("outcome_label", "Outcome"), "green", "outcome_pct")]
+        if res.get("outcome_key") != "drp_takeup_rate":
+            measures.append(("DRP Take-Up Rate", "ochre", "drp_takeup_pct"))
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "grouped_bar",
             "title": f"{res.get('outcome_label', 'Attrition')} by {res.get('predictor_label', 'Factor')} Quartile",
-            "subtitle": f"Headcount-balanced quartiles across {res.get('n_bureaus', 0)} matched bureaus ({str(res.get('shape', '')).replace('_', ' ')})",
+            "subtitle": f"{pattern} | {res.get('n_bureaus', 0)} matched bureaus in four groups of equal headcount",
             "x_label": res.get("predictor_label", ""), "y_label": "Rate (%)", "unit": "pct",
             "series": [
-                {
-                    "name": res.get("outcome_label", "Outcome"),
-                    "color": "green",
-                    "points": [{"x": f"{b['label']} ({b['predictor_min']:.0f}–{b['predictor_max']:.0f})", "y": b["outcome_pct"], "n": b["employees"]} for b in bins],
-                },
-                {
-                    "name": "DRP Take-Up Rate",
-                    "color": "ochre",
-                    "points": [{"x": f"{b['label']} ({b['predictor_min']:.0f}–{b['predictor_max']:.0f})", "y": b["drp_takeup_pct"], "n": b["employees"]} for b in bins],
-                },
+                {"name": label, "color": color, "points": [{"x": x, "y": b[key], "n": b["employees"]} for x, b in zip(labels, bins)]}
+                for label, color, key in measures
             ],
             "query_spec": qspec,
         }
@@ -4179,7 +4192,7 @@ class ConversationalAnalyst:
     @staticmethod
     def _build_scatter_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
         tl = res.get("trendline")
-        r_str = f" | Linear correlation r = {tl['r']:+.2f}" if tl and tl.get("r") is not None else ""
+        r_str = f" | r = {tl['r']:+.2f}, 95% range {tl['r_low']:+.2f} to {tl['r_high']:+.2f}" if tl and tl.get("r") is not None else ""
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "scatter",
             "title": f"{res['x_label']} vs. {res['y_label']}",
