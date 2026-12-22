@@ -1942,30 +1942,9 @@ async function boot() {
   fitPlaceholder();
   if (Speech) els.micBtn.hidden = false;
 
-  const [rolesRes, catRes] = await Promise.allSettled([fetch("api/roles"), fetch("api/catalog")]);
-  if (rolesRes.status === "fulfilled" && rolesRes.value.ok) {
-    const rData = await rolesRes.value.json();
-    state.roles = rData.roles || [];
-    state.roleId = rData.default_role || "enterprise_analyst";
-    state.defaultRoleId = state.roleId;
-    [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
-      sel.innerHTML = "";
-      const group = document.createElement("optgroup");
-      group.label = "Demo roles · No sign-in required";
-      state.roles.forEach((r) => group.appendChild(option(r.id, r.short_label || r.label)));
-      sel.appendChild(group);
-      sel.value = state.roleId;
-    });
-    paintRole();
-  }
-
-  if (catRes.status === "fulfilled" && catRes.value.ok) {
-    state.catalog = await catRes.value.json();
-  }
-  fillFilterSelects();
-
-  await refreshPinCount();
-  loadSessions();
+  // Bind every UI listener synchronously before initial fetches so Ask/Enter and controls
+  // work immediately on first paint (including during Cloud Run cold starts).
+  let rolePickedBeforeBoot = false;
 
   els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab, { resume: true })));
   if (els.brandBtn) els.brandBtn.addEventListener("click", () => resetChat());
@@ -2026,7 +2005,10 @@ async function boot() {
   });
 
   [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
-    sel.addEventListener("change", () => applyRoleChange(sel.value));
+    sel.addEventListener("change", () => {
+      rolePickedBeforeBoot = true;
+      applyRoleChange(sel.value);
+    });
   });
 
   els.micBtn.addEventListener("click", () => {
@@ -2108,8 +2090,40 @@ async function boot() {
 
   window.addEventListener("hashchange", followHash);
   setMode();
-  await followHash();
-  syncHash();
+
+  const [rolesRes, catRes] = await Promise.allSettled([fetch("api/roles"), fetch("api/catalog")]);
+  if (rolesRes.status === "fulfilled" && rolesRes.value.ok) {
+    const rData = await rolesRes.value.json();
+    state.roles = rData.roles || [];
+    state.defaultRoleId = rData.default_role || "enterprise_analyst";
+    if (!rolePickedBeforeBoot) state.roleId = state.defaultRoleId;
+    [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
+      sel.innerHTML = "";
+      const group = document.createElement("optgroup");
+      group.label = "Demo roles · No sign-in required";
+      state.roles.forEach((r) => group.appendChild(option(r.id, r.short_label || r.label)));
+      sel.appendChild(group);
+      sel.value = state.roleId;
+    });
+    paintRole();
+  }
+
+  if (catRes.status === "fulfilled" && catRes.value.ok) {
+    state.catalog = await catRes.value.json();
+    if (els.library.classList.contains("is-open")) {
+      fillLibraryTopics();
+      paintLibrary();
+    }
+  }
+  fillFilterSelects();
+
+  await refreshPinCount();
+  loadSessions();
+
+  if (!state.history.length && !state.busy) {
+    await followHash();
+    syncHash();
+  }
 }
 
 boot();

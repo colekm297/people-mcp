@@ -86,15 +86,27 @@ FUNCTION_KEYWORDS: dict[str, str] = {
     "healthcare": "Healthcare & Clinical", "clinical": "Healthcare & Clinical", "medical": "Healthcare & Clinical",
     "science": "Science & Research", "research": "Science & Research", "scientist": "Science & Research",
     "engineering": "Engineering & Architecture", "engineer": "Engineering & Architecture",
-    "data": "Data, Math & Information Technology", "tech": "Data, Math & Information Technology", "it ": "Data, Math & Information Technology", "software": "Data, Math & Information Technology", "cyber": "Data, Math & Information Technology",
+    "data, math": "Data, Math & Information Technology", "data & math": "Data, Math & Information Technology",
+    "data science": "Data, Math & Information Technology", "data scientist": "Data, Math & Information Technology",
+    "data analyst": "Data, Math & Information Technology", "information technology": "Data, Math & Information Technology",
+    "it staff": "Data, Math & Information Technology", "it roles": "Data, Math & Information Technology",
+    "it workforce": "Data, Math & Information Technology", "it workers": "Data, Math & Information Technology",
+    "it specialists": "Data, Math & Information Technology", "tech": "Data, Math & Information Technology",
+    "software": "Data, Math & Information Technology", "cyber": "Data, Math & Information Technology",
     "legal": "Legal, Regulatory & Compliance", "regulatory": "Legal, Regulatory & Compliance", "attorney": "Legal, Regulatory & Compliance", "compliance": "Legal, Regulatory & Compliance",
     "law enforcement": "Safety, Security & Law Enforcement", "security": "Safety, Security & Law Enforcement", "safety": "Safety, Security & Law Enforcement", "fire": "Safety, Security & Law Enforcement",
     "finance": "Finance, Accounting & Economics", "accounting": "Finance, Accounting & Economics", "budget": "Finance, Accounting & Economics",
     "operations": "General Operations & Administration", "admin": "General Operations & Administration",
-    "human resources": "Human Resources & Talent", "hr ": "Human Resources & Talent", "talent": "Human Resources & Talent",
+    "human resources": "Human Resources & Talent", "hr staff": "Human Resources & Talent", "hr roles": "Human Resources & Talent", "talent": "Human Resources & Talent",
     "supply chain": "Supply Chain, Logistics & Transportation", "logistics": "Supply Chain, Logistics & Transportation", "transportation": "Supply Chain, Logistics & Transportation",
     "communications": "Communications, Education & Public Affairs", "education": "Communications, Education & Public Affairs",
     "facilities": "Facilities, Maintenance & Skilled Trades", "maintenance": "Facilities, Maintenance & Skilled Trades", "trades": "Facilities, Maintenance & Skilled Trades",
+}
+
+# Uppercase acronyms that collide with common lowercase words (e.g. pronoun "it") — matched case-sensitively.
+_CASE_SENSITIVE_FUNCTION_KEYWORDS: dict[str, str] = {
+    "IT": "Data, Math & Information Technology",
+    "HR": "Human Resources & Talent",
 }
 
 
@@ -139,6 +151,8 @@ def _short_name(name: str) -> str:
         if up == old or up.startswith(old):
             s = new + (s[len(old):] if new == "" else "")
             up = s.upper()
+    if len(s) == 2 and s.isalpha() and s.isupper():
+        return s
     if s.isupper():
         tokens = s.split()
         fixed = []
@@ -190,8 +204,15 @@ def _extract_entities(text: str) -> dict[str, Any]:
         if re.search(rf"\b{re.escape(k)}\b", low) and code not in bureaus:
             bureaus.append(code)
     funcs: list[str] = []
-    for k, fn in FUNCTION_KEYWORDS.items():
-        if re.search(rf"\b{re.escape(k.strip())}\b", low) and fn not in funcs:
+    func_hay = low
+    for k, fn in sorted(FUNCTION_KEYWORDS.items(), key=lambda kv: -len(kv[0])):
+        pat = rf"\b{re.escape(k.strip())}\b"
+        if re.search(pat, func_hay):
+            if fn not in funcs:
+                funcs.append(fn)
+            func_hay = re.sub(pat, " ", func_hay)
+    for k, fn in _CASE_SENSITIVE_FUNCTION_KEYWORDS.items():
+        if re.search(rf"\b{re.escape(k)}\b", text) and fn not in funcs:
             funcs.append(fn)
 
     window = "13m"
@@ -828,9 +849,16 @@ def _normalize_major_function(val: str) -> str:
         if re.sub(r"[^a-z0-9]+", "", fn.lower()) == norm:
             return fn
     # Also handle common shorthand like "Data, Math & IT"
+    if raw.lower() in ("it", "data", "data & it", "data and it"):
+        return "Data, Math & Information Technology"
+    if raw.lower() == "hr":
+        return "Human Resources & Talent"
     low = f" {raw.lower()} "
-    for kw, fn in FUNCTION_KEYWORDS.items():
+    for kw, fn in sorted(FUNCTION_KEYWORDS.items(), key=lambda kv: -len(kv[0])):
         if re.search(rf"\b{re.escape(kw.strip())}\b", low):
+            return fn
+    for kw, fn in _CASE_SENSITIVE_FUNCTION_KEYWORDS.items():
+        if re.search(rf"\b{re.escape(kw)}\b", raw):
             return fn
     return raw
 

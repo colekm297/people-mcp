@@ -2111,3 +2111,40 @@ def test_post_deploy_3_span_phrase_attach_compat_fevs_and_2026ytd(tmp_path: Path
     )
     assert any("2025" in p and "2026ytd" in p for p in probs), probs
 
+
+def test_it_pronoun_data_word_state_codes_and_boot_listener_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regressions for lowercase 'it'/bare 'data' hijack, 2-letter state codes, and boot() sync listener binding."""
+    # 1. Lowercase pronoun 'it' and bare 'data' never filter to Data, Math & Information Technology
+    q_it = "Which of the 7 departments had the highest involuntary separation share over the past year, and how does it compare to voluntary quits?"
+    assert chat._extract_entities(q_it)["functions"] == []
+    assert chat._extract_entities("What does the data show about federal headcount?")["functions"] == []
+    assert chat._extract_entities("Compare IT roles and data science hiring")["functions"] == ["Data, Math & Information Technology"]
+    assert chat._extract_entities("Which AI tasks in Data, Math & IT are automated?")["functions"] == ["Data, Math & Information Technology"]
+    assert chat._extract_entities("How big is the information technology workforce?")["functions"] == ["Data, Math & Information Technology"]
+    assert chat._normalize_major_function("Data, Math & IT") == "Data, Math & Information Technology"
+    assert chat._normalize_major_function("IT") == "Data, Math & Information Technology"
+
+    # Offline fallback on the exact Turn 1 prompt covers all 7 departments (never filtered to IT-only!)
+    engine = PeopleAnalyticsEngine(db_path=DEFAULT_ANALYTICS_DB, audit_path=tmp_path / "audit.jsonl")
+    store = AnalyticsStore(db_path=tmp_path / "state.sqlite")
+    analyst = chat.ConversationalAnalyst(engine, store)
+    monkeypatch.setattr(analyst, "llm_mode", lambda: "local")
+    res = analyst.answer(message=q_it, role_id="enterprise_analyst")
+    assert res["visual_context"]["args"].get("major_functions") is None
+    assert "data, math" not in res["answer_markdown"].lower()
+
+    # 2. _short_name preserves 2-letter ALL-CAPS US postal state codes
+    for st_code in ("AR", "CT", "MD", "WA", "DC", "TX", "CA"):
+        assert chat._short_name(st_code) == st_code
+    assert chat._short_name("REDACTED") == "Redacted"
+    assert chat._short_name("DEPARTMENT OF AGRICULTURE") == "Agriculture"
+
+    # 3. app.js boot() attaches composer submit & keydown listeners synchronously BEFORE awaiting api/roles or api/catalog
+    app_js = (Path(__file__).resolve().parent.parent / "people_mcp" / "analytics" / "web" / "app.js").read_text(encoding="utf-8")
+    boot_src = app_js.split("async function boot()", 1)[1]
+    submit_idx = boot_src.index('els.composerForm.addEventListener("submit"')
+    keydown_idx = boot_src.index('els.composerInput.addEventListener("keydown"')
+    fetch_idx = boot_src.index('fetch("api/roles")')
+    assert submit_idx < fetch_idx and keydown_idx < fetch_idx
+
+
