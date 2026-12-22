@@ -1329,7 +1329,7 @@ class PeopleAnalyticsEngine:
             "layer": "Layer 2 Controlled SQL Fallback",
             **res,
             "datasets": ["OPM Federal Workforce Data", "OPM FEVS 2024", "O*NET 31.1", "Anthropic Economic Index (Dec 2026)"],
-            "caveats": get_relevant_caveats(["opm", "pay", "fevs", "ai"]),
+            "caveats": get_relevant_caveats(["opm", "pay", "fevs", "ai"]) + ([res["note"]] if res.get("note") else []),
         }
 
     # ------------------------------------------------------------------

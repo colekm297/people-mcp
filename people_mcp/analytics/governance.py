@@ -9,10 +9,12 @@ Access control never depends on LLM obedience:
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import re
+import threading
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +24,7 @@ import duckdb
 
 from ..audit import AuditLog
 from ..config import PROJECT_ROOT
-from ..domain import MIN_CELL
+from ..domain import MAX_GROUP_BY, MIN_CELL
 from ..privacy import redact_fields, suppress_small_cells
 
 DEFAULT_ANALYTICS_AUDIT = Path(
@@ -92,6 +94,7 @@ ANALYTICS_ROLES: dict[str, AnalyticsRole] = {
 }
 
 DEFAULT_ROLE_ID = "enterprise_analyst"
+SQL_TIMEOUT_SECONDS = 15.0
 
 # Whitelisted ATOMIC views for Layer 2 controlled read-only SQL fallback.
 # Pre-aggregated cube_* / v_cube_* summary tables are intentionally excluded so
@@ -110,6 +113,22 @@ ALLOWED_SQL_VIEWS: dict[str, tuple[str, tuple[str, ...]]] = {
     "occupation_enrichment": ("occupation_enrichment", ()),
     "dim_occupation": ("occupation_enrichment", ()),
 }
+
+# Views holding one row per person or per event. Any SELECT that reads one must aggregate it.
+_PERSON_VIEWS = frozenset({"v_emp_latest", "v_emp_active", "v_emp_start", "v_accessions", "v_separations"})
+_DIRECTORY_COLUMNS = frozenset({"department", "department_code", "agency", "agency_code", "sub_agency", "sub_agency_code"})
+# Aggregates that cannot hand back one person's value. MIN, MAX, ANY_VALUE, LIST, STRING_AGG etc. can.
+_SAFE_AGGREGATES = frozenset({"count", "count_star", "sum", "avg", "mean", "median", "quantile_cont", "stddev", "stddev_samp"})
+# MIN, MAX and ANY_VALUE may still fetch the name that goes with a grouped code.
+_LABEL_AGGREGATES = frozenset({"min", "max", "any_value"})
+_LABEL_COLUMNS = _DIRECTORY_COLUMNS | {"occupational_series", "occupational_series_code", "major_function"}
+_SAFE_MACROS = frozenset({"nullif", "if", "ifnull"})
+# Continuous personal attributes: usable in a condition only when small and empty groups look the same.
+_SENSITIVE_COLUMNS = frozenset({"annual_pay", "service_years"})
+_ROW_KEY = "__row"
+NESTED_GROUPS_NOTE = (
+    "Groups under 5 people are blank inside this query's inner step, so totals built from them can run slightly low."
+)
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b("
@@ -197,8 +216,13 @@ def apply_disclosure_controls(
     role: AnalyticsRole,
     count_key: str | None = None,
     pay_keys: tuple[str, ...] = (),
+    population_keys: tuple[str, ...] = (),
 ) -> tuple[int, bool]:
-    """Apply deterministic pay redaction and primary+secondary n < 5 suppression."""
+    """Apply deterministic pay redaction and primary+secondary n < 5 suppression.
+
+    `population_keys` are headcounts the server computed itself. They decide the
+    masks alongside any visible counts and are removed before rows are returned.
+    """
     keys = dict.fromkeys(k for row in rows for k in row)
     restricted = tuple(
         k for k in keys if not role.can_see_pay and (
@@ -226,7 +250,7 @@ def apply_disclosure_controls(
         )
     ]
     hidden = set()
-    for key in candidates:
+    for key in dict.fromkeys([*candidates, *population_keys]):
         if key not in numeric:
             continue
         counts = [{key: row[key] if isinstance(row.get(key), (int, float, Decimal)) else None} for row in rows]
@@ -236,6 +260,9 @@ def apply_disclosure_controls(
         for key in numeric:
             rows[i][key] = None
         rows[i]["suppressed"] = True
+    for row in rows:
+        for key in population_keys:
+            row.pop(key, None)
     return len(hidden), bool(restricted)
 
 
@@ -281,27 +308,117 @@ def validate_readonly_sql(sql: str) -> str:
     return cleaned
 
 
-def _sql_relations(con: duckdb.DuckDBPyConnection, sql: str) -> set[str]:
-    """Check parsed relations as well as the lexical guard, including nested joins."""
-    parsed = json.loads(con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
-    if parsed.get("error"):
-        raise ValueError(parsed.get("error_message", "Invalid DuckDB query"))
-    statements = parsed["statements"]
-    if len(statements) != 1:
-        raise AnalyticsAccessDenied("Exactly one SELECT is required.")
-    referenced: set[str] = set()
+class _SqlGuard:
+    """Rewrites parsed SQL so no output value can come from fewer than MIN_CELL people.
 
-    def visit(node, scope):
+    The query's own column names prove nothing (`100 AS headcount`, `SUM(cnt) AS grade`),
+    so the server counts the people behind every aggregate itself:
+      * a SELECT that reads a person-level view must aggregate it with `_SAFE_AGGREGATES`;
+      * each aggregate becomes NULL unless at least MIN_CELL people contributed to it,
+        which also blinds HAVING and ORDER BY to small counts;
+      * the outermost SELECT returns those populations as hidden columns, so the usual
+        primary and secondary suppression runs on them.
+    Anything the walk does not recognise is refused.
+    """
+
+    def __init__(self, con: duckdb.DuckDBPyConnection) -> None:
+        self.con = con
+        self.referenced: set[str] = set()
+        self.populations: list[str] = []
+        self.nested = False  # an inner SELECT read people, so its small groups are already blank for the outer one
+        by_type: dict[str, set[str]] = {}
+        for name, kind in con.execute("SELECT DISTINCT function_name, function_type FROM duckdb_functions()").fetchall():
+            by_type.setdefault(kind, set()).add(name.lower())
+        self.aggregates = by_type.get("aggregate", set())
+        self.functions = by_type.get("scalar", set()) | _SAFE_MACROS | _SAFE_AGGREGATES
+
+    # -- JSON tree helpers -------------------------------------------------
+    def _parse(self, sql: str) -> dict[str, Any]:
+        parsed = json.loads(self.con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+        if parsed.get("error"):
+            raise ValueError(parsed.get("error_message", "Invalid DuckDB query"))
+        return parsed
+
+    def _text(self, statement: dict[str, Any]) -> str:
+        return self.con.execute("SELECT json_deserialize_sql(?)", [json.dumps(statement)]).fetchone()[0]
+
+    def _expr(self, template: str, **parts: Any) -> dict[str, Any]:
+        """Parse a scalar expression and fill its `_name` placeholders with parsed nodes."""
+        def fill(node: Any) -> Any:
+            if isinstance(node, list):
+                return [fill(n) for n in node]
+            if not isinstance(node, dict):
+                return node
+            if node.get("class") == "COLUMN_REF" and node["column_names"][-1].lstrip("_") in parts and node["column_names"][-1].startswith("_"):
+                return copy.deepcopy(parts[node["column_names"][-1].lstrip("_")])
+            return {k: fill(v) for k, v in node.items()}
+        return fill(self._parse(f"SELECT {template}")["statements"][0]["node"]["select_list"][0])
+
+    def _literal(self, node: dict[str, Any]) -> str | None:
+        """Text of a constant expression ("0.5", "NULL"), or None when it is not a constant."""
+        if node.get("class") != "CONSTANT":
+            return None
+        shell = self._parse("SELECT 1")
+        shell["statements"][0]["node"]["select_list"] = [{**node, "alias": ""}]
+        return self._text(shell).removeprefix("SELECT ").strip()
+
+    @staticmethod
+    def _arguments(node: dict[str, Any]) -> list[dict[str, Any]]:
+        if "arguments" in node:
+            return [a["expression"] for a in node["arguments"]]
+        return node["children"]
+
+    @staticmethod
+    def _walk(node: Any, nested: bool = False):
+        """Yield every dict below `node`, entering nested SELECTs only when asked."""
         if isinstance(node, list):
             for child in node:
-                visit(child, scope)
+                yield from _SqlGuard._walk(child, nested)
+        elif isinstance(node, dict):
+            yield node
+            for value in node.values():
+                if nested or not (isinstance(value, dict) and value.get("type") == "SELECT_NODE"):
+                    yield from _SqlGuard._walk(value, nested)
+
+    @staticmethod
+    def _column(node: dict[str, Any]) -> str | None:
+        return node["column_names"][-1].lower() if node.get("class") == "COLUMN_REF" else None
+
+    def _sensitive(self, node: Any) -> bool:
+        """True when a condition or label uses pay or service years beyond IS [NOT] NULL, nested SELECTs included."""
+        if isinstance(node, list):
+            return any(self._sensitive(n) for n in node)
+        if not isinstance(node, dict) or node.get("type") in ("OPERATOR_IS_NULL", "OPERATOR_IS_NOT_NULL"):
+            return False
+        if node.get("class") == "COLUMN_REF":
+            return node["column_names"][-1].lower() in _SENSITIVE_COLUMNS
+        if any(str(c).lower() in _SENSITIVE_COLUMNS for c in node.get("using_columns") or []):
+            return True
+        return any(self._sensitive(v) for v in node.values())
+
+    # -- statement walk ----------------------------------------------------
+    def rewrite(self, sql: str) -> str:
+        parsed = self._parse(sql)
+        if len(parsed["statements"]) != 1:
+            raise AnalyticsAccessDenied("Exactly one SELECT is required.")
+        self._visit(parsed["statements"], set(), root=True)
+        if not self.referenced:
+            raise AnalyticsAccessDenied("Query a governed relation.")
+        return self._text(parsed)
+
+    def _visit(self, node: Any, scope: set[str], root: bool = False) -> None:
+        if isinstance(node, list):
+            for child in node:
+                self._visit(child, scope, root)
         if not isinstance(node, dict):
             return
         kind = node.get("type")
+        if kind in {"TABLE_FUNCTION", "PIVOT", "RECURSIVE_CTE_NODE", "SET_OPERATION_NODE", "SHOW_REF"}:
+            raise AnalyticsAccessDenied("Only ordinary SELECTs over governed relations are permitted.")
         if kind == "SELECT_NODE":
             scope = scope.copy()
             for entry in node.get("cte_map", {}).get("map", []):
-                visit(entry["value"], scope)
+                self._visit(entry["value"], scope)
                 name = entry["key"].lower()
                 if name in ALLOWED_SQL_VIEWS:
                     raise AnalyticsAccessDenied("A CTE cannot shadow a governed relation.")
@@ -313,17 +430,138 @@ def _sql_relations(con: duckdb.DuckDBPyConnection, sql: str) -> set[str]:
             if name not in scope:
                 if name not in ALLOWED_SQL_VIEWS:
                     raise AnalyticsAccessDenied("Only governed relations are permitted.")
-                referenced.add(name)
-        if kind in {"TABLE_FUNCTION", "PIVOT", "RECURSIVE_CTE_NODE", "SET_OPERATION_NODE"}:
-            raise AnalyticsAccessDenied("Only ordinary SELECTs over governed relations are permitted.")
+                self.referenced.add(name)
+        if kind == "SELECT_NODE":
+            self._guard_people(node, scope, root)
         for key, value in node.items():
             if key != "cte_map":
-                visit(value, scope)
+                self._visit(value, scope, root and "node" in node and key == "node")
 
-    visit(statements, set())
-    if not referenced:
-        raise AnalyticsAccessDenied("Query a governed relation.")
-    return referenced
+    # -- the population rule -------------------------------------------------
+    def _guard_people(self, select: dict[str, Any], scope: set[str], root: bool) -> None:
+        source = select.get("from_table") or {}
+        tables = [n for n in self._walk(source) if n.get("type") == "BASE_TABLE"]
+        people = [t for t in tables if t["table_name"].lower() in _PERSON_VIEWS and t["table_name"].lower() not in scope]
+        if not people:
+            return
+        if len(people) > 1:
+            raise ValueError("Aggregate each employee or event view in its own SELECT, then join the results.")
+        table = people[0]
+        alias = (table.get("alias") or table["table_name"]).lower()
+        body = [v for k, v in select.items() if k not in ("cte_map", "from_table")]
+        for item in self._walk([body, source], nested=True):
+            if item.get("class") == "COLUMN_REF":
+                names = [c.lower() for c in item["column_names"]]
+                if names == [alias] or any(c.startswith("__") for c in names):
+                    raise ValueError("Name the columns to group by. Row-level output is not available.")
+        aggregates = []
+        for item in self._walk([body, source]):
+            cls, name = item.get("class"), str(item.get("function_name") or "").lower()
+            if cls == "STAR" or item.get("ref_type") == "NATURAL":
+                raise ValueError("Name the columns to group by. Row-level output is not available.")
+            if cls == "FUNCTION":
+                if name in _LABEL_AGGREGATES and all(self._column(a) in _LABEL_COLUMNS for a in self._arguments(item)):
+                    aggregates.append(item)
+                    continue
+                if name in self.aggregates and name not in _SAFE_AGGREGATES:
+                    raise ValueError(f"{name.upper()} can return one person's value. Use COUNT, SUM, AVG, MEDIAN or QUANTILE_CONT.")
+                if name not in self.functions:
+                    raise ValueError(f"Function {name} is not permitted over employee or event rows.")
+                if name in _SAFE_AGGREGATES:
+                    aggregates.append(item)
+        grouped = bool(select.get("group_expressions")) or select.get("aggregate_handling") == "FORCE_AGGREGATES"
+        if not aggregates and not grouped:
+            columns = {self._column(n) for n in self._walk([body, source])} - {None}
+            distinct = any(m.get("type") == "DISTINCT_MODIFIER" for m in select.get("modifiers") or [])
+            plain = all(item.get("class") == "COLUMN_REF" for item in select["select_list"])
+            if distinct and plain and columns <= _DIRECTORY_COLUMNS and len(tables) == 1 and source is people[0]:
+                return  # list of organizations, no facts about people
+            raise ValueError("Include SUM(cnt)::BIGINT AS headcount for each group.")
+
+        self.nested |= not root
+        joined = source is not table
+        owner = alias.replace('"', '""')
+
+        def population(condition: dict[str, Any]) -> dict[str, Any]:
+            if not joined:
+                return self._expr("COUNT(*) FILTER (WHERE _condition)", condition=condition)
+            # A join can repeat a person, so count distinct source rows.
+            key = f'"{owner}"."{_ROW_KEY}"'
+            return self._expr(f"COUNT(DISTINCT {key}) FILTER (WHERE _condition)", condition=condition)
+
+        everyone = population(self._expr("TRUE"))
+        hidden = [(everyone, False)]
+        for item in aggregates:
+            condition = self._contributors(item)
+            branches = [n["case_checks"] for n in self._walk(item) if "case_checks" in n]
+            strict = self._sensitive([item.get("filter"), [check["when_expr"] for checks in branches for check in checks]])
+            count = population(condition)
+            hidden.append((count, strict))
+            original = {**copy.deepcopy(item), "alias": ""}
+            test = "_count >= 5" if strict else "(_count >= 5 OR _count = 0)"
+            guarded = self._expr(f"CASE WHEN _everyone >= 5 AND {test} THEN _original END",
+                                 everyone=everyone, count=count, original=original)
+            guarded["alias"] = item.get("alias", "")
+            item.clear()
+            item.update(guarded)
+        labels = [select.get("where_clause"), select.get("group_expressions"), source,
+                  [n for n in select["select_list"] if not any(a is x for a in aggregates for x in self._walk(n))]]
+        described = {self._column(n) for n in self._walk(labels[1:2] + labels[3:])} - {None} - _DIRECTORY_COLUMNS
+        if self._sensitive(labels) or len(described) > MAX_GROUP_BY:
+            # The labels or filter alone would describe someone, so a small group must not appear at all.
+            having = select.get("having")
+            floor = self._expr("_everyone >= 5", everyone=everyone)
+            select["having"] = self._expr("_a AND _b", a=floor, b=having) if having else floor
+        if root:
+            for count, strict in hidden:
+                alias = f"__n{len(self.populations)}"
+                # An empty group exposes nobody unless its emptiness answers a question about pay.
+                column = copy.deepcopy(count) if strict else self._expr("NULLIF(_count, 0)", count=count)
+                column["alias"] = alias
+                select["select_list"].append(column)
+                self.populations.append(alias)
+
+    @staticmethod
+    def _takes_arguments(item: dict[str, Any]) -> bool:
+        return item["function_name"].lower() != "count_star"
+
+    def _contributors(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Condition selecting exactly the rows that feed one aggregate, or refuse its shape."""
+        name = item["function_name"].lower()
+        if (item.get("order_bys") or {}).get("orders"):
+            raise ValueError("Use MEDIAN(column) or QUANTILE_CONT(column, 0.5) instead of an ordered aggregate.")
+        condition = copy.deepcopy(item.get("filter")) or self._expr("TRUE")
+        arguments = self._arguments(item) if self._takes_arguments(item) else []
+        if name == "quantile_cont":
+            level = self._literal(arguments[1]) if len(arguments) == 2 else None
+            if level is None or not re.fullmatch(r"0?\.\d+", level) or not 0.1 <= float(level) <= 0.9:
+                raise ValueError("QUANTILE_CONT needs one constant between 0.1 and 0.9.")
+        elif len(arguments) > 1:
+            raise ValueError(f"{name.upper()} takes one argument.")
+        return self._expr("_a AND _b", a=condition, b=self._selected(arguments[0])) if arguments else condition
+
+    def _selected(self, value: dict[str, Any]) -> dict[str, Any]:
+        """Rows with a value to aggregate. Arbitrary arithmetic could single one person out, so only known shapes pass."""
+        cls = value.get("class")
+        if cls == "CAST":
+            return self._selected(value["child"])
+        if cls == "COLUMN_REF":
+            return self._expr("_v IS NOT NULL", v={**value, "alias": ""})
+        if cls == "CONSTANT":
+            return self._expr("TRUE")
+        if cls == "FUNCTION" and value["function_name"] == "*":
+            sides = self._arguments(value)
+            if all(v.get("class") == "COLUMN_REF" for v in sides) and any(v["column_names"][-1].lower() == "cnt" for v in sides):
+                return self._expr("_a IS NOT NULL AND _b IS NOT NULL", a=sides[0], b=sides[1])
+        if cls == "CASE" and len(value["case_checks"]) == 1:
+            otherwise = self._literal(value["else_expr"]) if value.get("else_expr") else "NULL"
+            if otherwise is not None and re.fullmatch(r"(?i)null|0+(\.0*)?", otherwise):
+                branch = value["case_checks"][0]
+                return self._expr("_a AND _b", a=branch["when_expr"], b=self._selected(branch["then_expr"]))
+        raise ValueError(
+            "Inside an aggregate use a column, column * cnt, or CASE WHEN condition THEN column ELSE 0 END. "
+            "Use FILTER (WHERE ...) for other conditions."
+        )
 
 
 def _build_scoped_cte_preamble(
@@ -340,7 +578,7 @@ def _build_scoped_cte_preamble(
         base_table, pay_cols = ALLOWED_SQL_VIEWS[vname]
         # Fetch actual columns of base table to project safely
         cols = [r[0] for r in con.execute(f"DESCRIBE {base_table}").fetchall()]
-        proj = []
+        proj = [f"rowid AS {_ROW_KEY}"] if vname in _PERSON_VIEWS else []
         for c in cols:
             if not role.can_see_pay and c in pay_cols:
                 proj.append(f"NULL AS {c}")
@@ -356,6 +594,21 @@ def _build_scoped_cte_preamble(
             ctes.append(f"{vname} AS (SELECT {', '.join(proj)} FROM {base_table} WHERE {where_sql})")
             params.extend(w_params)
     return ",\n".join(ctes), params
+
+
+def _run_with_deadline(con: duckdb.DuckDBPyConnection, sql: str, params: list[Any]) -> list[tuple]:
+    """Run one query, stopping it after SQL_TIMEOUT_SECONDS and never echoing row values in errors."""
+    timer = threading.Timer(SQL_TIMEOUT_SECONDS, con.interrupt)
+    timer.start()
+    try:
+        return con.execute(sql, params).fetchall()
+    except duckdb.InterruptException:
+        raise ValueError(f"The query ran longer than {SQL_TIMEOUT_SECONDS:.0f} seconds. Narrow it.") from None
+    except (duckdb.ConversionException, duckdb.InvalidInputException, duckdb.OutOfRangeException):
+        # These messages quote the offending cell, which can be one person's value.
+        raise ValueError("A cast or calculation failed on the data. Check the types.") from None
+    finally:
+        timer.cancel()
 
 
 def execute_controlled_sql(
@@ -392,28 +645,24 @@ def execute_controlled_sql(
                 "(or call query_pay_analysis)."
             )
 
-        referenced = _sql_relations(con, cleaned)
-        preamble, params = _build_scoped_cte_preamble(con, role, referenced)
+        guard = _SqlGuard(con)
+        guarded = guard.rewrite(cleaned)
+        preamble, params = _build_scoped_cte_preamble(con, role, guard.referenced)
 
-        # Combine scoped CTE preamble cleanly with user's SELECT or WITH query
-        if re.match(r"with\s", low):
-            body = cleaned[5:].lstrip()
-            wrapped = f"WITH {preamble},\n{body}" if preamble else cleaned
-        else:
-            wrapped = f"WITH {preamble}\n{cleaned}" if preamble else cleaned
+        def scoped(query: str) -> str:
+            """Put the role-scoped CTEs in front of the query's own SELECT or WITH."""
+            body = f",\n{query[5:].lstrip()}" if re.match(r"(?i)with\s", query) else f"\n{query}"
+            return f"SELECT * FROM (WITH {preamble}{body}) AS _controlled_res"
 
-        final_sql = f"SELECT * FROM ({wrapped}) AS _controlled_res LIMIT {int(max_rows)}"
-        cur = con.execute(final_sql, params)
-        col_names = [d[0] for d in cur.description]
-        raw_rows = [dict(zip(col_names, row)) for row in cur.fetchall()]
+        # Column names and types as the caller wrote them, without the guard's rewriting.
+        shape = con.execute(f"DESCRIBE {scoped(cleaned)}", params).fetchall()
+        rows = _run_with_deadline(con, f"{scoped(guarded)} LIMIT {int(max_rows)}", params)
+        col_names = [d[0] for d in shape]
+        raw_rows = [dict(zip([*col_names, *guard.populations], row)) for row in rows]
         # Raw facts must carry a population for disclosure control. Allow the
         # existing distinct organization-directory lookups without a count.
-        facts = {"v_emp_latest", "v_emp_start", "v_emp_active", "v_accessions", "v_separations"}
-        directory = {"department", "department_code", "agency", "agency_code", "sub_agency", "sub_agency_code"}
-        if referenced & facts and not set(col_names) <= directory:
-            if not re.search(r"\b(count|count_star|sum)\s*\(", low) or not any(
-                "INT" in str(desc[1]) for desc in cur.description
-            ):
+        if guard.referenced & _PERSON_VIEWS and not set(col_names) <= _DIRECTORY_COLUMNS:
+            if not re.search(r"\b(count|count_star|sum)\s*\(", low) or not any("INT" in d[1] for d in shape):
                 raise ValueError("Include SUM(cnt)::BIGINT AS headcount for each group.")
         for row in raw_rows:
             for key, value in row.items():
@@ -425,7 +674,7 @@ def execute_controlled_sql(
                     raise ValueError("Return only scalar numeric or text columns.")
                 row[key] = value
 
-        suppressed, pay_redacted = apply_disclosure_controls(raw_rows, role)
+        suppressed, pay_redacted = apply_disclosure_controls(raw_rows, role, population_keys=tuple(guard.populations))
         audit.record(
             caller=role.as_dict(),
             tool="controlled_sql_fallback",
@@ -441,6 +690,7 @@ def execute_controlled_sql(
             "pay_redacted": pay_redacted,
             "sql_executed": cleaned,
             "role_scope": role.scope_summary,
+            **({"note": NESTED_GROUPS_NOTE} if guard.nested else {}),
         }
     except AnalyticsAccessDenied as exc:
         audit.record(
