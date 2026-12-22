@@ -1806,3 +1806,20 @@ def test_table_dim_headers_and_redacted_pay_sql_denominator_guard(tmp_path: Path
 
 
 
+
+
+def test_switching_role_inside_a_session_starts_a_new_one(client):
+    first = ask(client, "Compare median pay across Commerce bureaus")
+    second = client.post("/api/chat", json={"message": "How many people work at NOAA?", "role_id": "noaa_manager",
+                                            "session_id": first["session_id"]}).json()
+    assert second["session_id"] != first["session_id"]
+    assert client.get(f"/api/sessions/{first['session_id']}?role_id=noaa_manager").status_code == 404
+    assert client.get(f"/api/sessions/{first['session_id']}?role_id=enterprise_analyst").status_code == 200
+
+    # Charting pay as Enterprise into the NOAA conversation must not leave the chart there.
+    chart = client.post("/api/visualize", json={
+        "role_id": "enterprise_analyst", "session_id": second["session_id"],
+        "visual_context": {"tool": "query_pay_analysis", "args": {"cut_by": "sub_agency", "departments": ["CM"]}}})
+    assert chart.status_code == 200
+    saved = client.get(f"/api/sessions/{second['session_id']}?role_id=noaa_manager").json()["session"]
+    assert saved["messages"][1]["payload"]["visuals"] == []

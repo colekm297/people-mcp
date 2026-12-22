@@ -178,3 +178,21 @@ def test_gcs_budget_ledger_persists_across_cold_starts_and_retries_412(tmp_path:
     monkeypatch.setattr(st.urllib.request, "urlopen", broken_urlopen)
     assert s2.can_spend(0.01) is False
 
+
+
+def test_a_session_never_moves_between_roles(tmp_path: Path) -> None:
+    """One visitor, two roles: pay answers saved as Enterprise Analyst stay out of the NOAA role."""
+    store = AnalyticsStore(db_path=tmp_path / "roles.sqlite")
+    turn = {"session_id": "sess_pay", "user_message": "Median pay?", "visitor_id": "v1"}
+    store.save_turn(role_id="enterprise_analyst", assistant_payload={"answer_markdown": "$177,025"}, **turn)
+    assert store.session_belongs_to_other("sess_pay", visitor_id="v1", role_id="noaa_manager") is True
+    assert store.session_belongs_to_other("sess_pay", visitor_id="v1", role_id="enterprise_analyst") is False
+    with pytest.raises(PermissionError):
+        store.save_turn(role_id="noaa_manager", assistant_payload={"answer_markdown": "ok"}, **turn)
+    assert store.get_session("sess_pay", role_id="noaa_manager", visitor_id="v1") is None
+
+    pay_chart = {"kind": "chart", "title": "Pay", "query_spec": {"tool": "pay_analysis", "args": {}}}
+    store.save_turn(session_id="sess_noaa", role_id="noaa_manager", user_message="Headcount?",
+                    assistant_payload={"answer_markdown": "9,872"}, visitor_id="v1")
+    assert store.append_visual_to_message(session_id="sess_noaa", message_id=None, visual=pay_chart,
+                                          visitor_id="v1", role_id="enterprise_analyst") is False

@@ -1783,7 +1783,7 @@ class ConversationalAnalyst:
         started = time.monotonic()
         role = get_role(role_id)
         vid = visitor_id or "default"
-        if session_id and self.store.session_belongs_to_other(session_id, visitor_id=vid):
+        if session_id and self.store.session_belongs_to_other(session_id, visitor_id=vid, role_id=role.id):
             session_id = None
             history = None
         sid = session_id or f"sess_{uuid.uuid4().hex[:10]}"

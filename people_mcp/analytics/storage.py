@@ -505,11 +505,14 @@ class AnalyticsStore:
 
     # --- Chat Sessions ---
 
-    def session_belongs_to_other(self, session_id: str, *, visitor_id: str = "default") -> bool:
+    def session_belongs_to_other(
+        self, session_id: str, *, visitor_id: str = "default", role_id: str | None = None
+    ) -> bool:
+        """True when another visitor, or the same visitor under another role, owns this session."""
         vid = visitor_id or "default"
         with self._connect() as con:
-            row = con.execute("SELECT visitor_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
-            return bool(row and row["visitor_id"] != vid)
+            row = con.execute("SELECT visitor_id, role_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            return bool(row and (row["visitor_id"] != vid or (role_id and row["role_id"] != role_id)))
 
     def save_turn(
         self,
@@ -523,14 +526,17 @@ class AnalyticsStore:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         vid = visitor_id or "default"
         with self._connect() as con:
-            existing = con.execute("SELECT visitor_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+            existing = con.execute("SELECT visitor_id, role_id FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
             if existing and existing["visitor_id"] != vid:
                 raise PermissionError("Session belongs to another visitor.")
+            if existing and existing["role_id"] != role_id:
+                # Relabelling the session would hand its earlier answers to the new role.
+                raise PermissionError("Session belongs to another role.")
             con.execute(
                 """
                 INSERT INTO chat_sessions (id, created_at, updated_at, role_id, visitor_id)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, role_id = excluded.role_id
+                ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
                 """,
                 (session_id, now, now, role_id, vid),
             )
@@ -564,17 +570,18 @@ class AnalyticsStore:
         message_id: int | None,
         visual: dict[str, Any],
         visitor_id: str = "default",
+        role_id: str | None = None,
     ) -> bool:
-        """Persist an on-demand 'Visualize this' chart directly into the saved conversation turn."""
+        """Persist an on-demand 'Visualize this' chart into a saved turn of the same visitor and role."""
         if not session_id:
             return False
         vid = visitor_id or "default"
         with self._connect() as con:
             owned = con.execute(
-                "SELECT 1 FROM chat_sessions WHERE id = ? AND visitor_id = ?",
+                "SELECT role_id FROM chat_sessions WHERE id = ? AND visitor_id = ?",
                 (session_id, vid),
             ).fetchone()
-            if not owned:
+            if not owned or (role_id and owned["role_id"] != role_id):
                 return False
             if message_id:
                 row = con.execute(

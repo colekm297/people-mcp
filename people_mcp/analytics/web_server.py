@@ -403,6 +403,7 @@ def create_app(
                     message_id=int(message_id) if message_id else None,
                     visual=visual,
                     visitor_id=vid,
+                    role_id=role.id,
                 )
             return JSONResponse({"visual": visual})
         except AnalyticsAccessDenied as exc:
