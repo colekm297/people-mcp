@@ -378,6 +378,20 @@ def execute_controlled_sql(
                 f"{role.label} cannot query compensation columns directly."
             )
 
+        # Prevent weighted average pay from dividing by total headcount (which includes OPM-redacted NULL pay rows)
+        if (
+            re.search(
+                r"sum\s*\([^)]*annual_pay[^)]*\)\s*/\s*(?:nullif\s*\(\s*|cast\s*\(\s*)?sum\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?cnt\s*\)",
+                low,
+            )
+            and not re.search(r"annual_pay\s+is\s+not\s+null", low)
+        ):
+            raise ValueError(
+                "Weighted average annual_pay cannot divide by bare SUM(cnt) because OPM-redacted rows have NULL annual_pay. "
+                "Use SUM(annual_pay * cnt) / NULLIF(SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END), 0) AS avg_annual_pay "
+                "(or call query_pay_analysis)."
+            )
+
         referenced = _sql_relations(con, cleaned)
         preamble, params = _build_scoped_cte_preamble(con, role, referenced)
 

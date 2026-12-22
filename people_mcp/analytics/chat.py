@@ -350,15 +350,13 @@ def _declarations():
         dict(**org, dimension=_enum(*CUT_FIELDS), window=window, include_attrition={"type": "BOOLEAN"}, limit=limit), "dimension")
     add("get_metric_definitions_and_playbooks", "Metric definitions, caveats, agency context and recommended actions.",
         dict(query=_TEXT, department_code=_TEXT, driver_key=_TEXT), "query")
-    add("run_governed_sql", "Custom aggregate DuckDB queries over ATOMIC employee/event views only (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment). Pre-aggregated cube_* tables are blocked to prevent double-aggregation; use pre-built tools for cubes. Always return SUM(cnt)::BIGINT AS headcount (or event count) per group.",
+    add("run_governed_sql", "Custom aggregate DuckDB queries over ATOMIC employee/event views only (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment). Pre-aggregated cube_* tables are blocked to prevent double-aggregation; use pre-built tools for cubes. Always return SUM(cnt)::BIGINT AS headcount (or event count) per group. Always use descriptive semantic column aliases (e.g. major_function, sub_agency, duty_state, avg_annual_pay, median_annual_pay, attrition_rate_pct — NEVER generic AS name or AS value). For weighted average pay, ALWAYS divide ONLY by reported-pay headcount: SUM(annual_pay * cnt) / NULLIF(SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END), 0) AS avg_annual_pay (never / SUM(cnt)).",
         dict(sql=_TEXT), "sql")
     config = dict(chart_type=_enum(*_CHARTS), title=_TEXT, subtitle=_TEXT, unit=_enum(*_UNITS),
                   x_key=_TEXT, y_keys=_array(_TEXT), series_by=_TEXT, x_label=_TEXT, y_label=_TEXT,
                   columns=_array(_object(key=_TEXT, label=_TEXT, format=_TEXT)),
-                  rows=_array(_object(name=_TEXT, code=_TEXT, headcount=_NUMBER, value=_NUMBER)),
                   series=_array(_object(name=_TEXT, color=_TEXT, key=_TEXT,
-                                        points=_array(_object(x=_TEXT, y=_NUMBER, n=_NUMBER, label=_TEXT)))),
-                  trendline=_object(slope=_NUMBER, intercept=_NUMBER, r=_NUMBER))
+                                        points=_array(_object(x=_TEXT, y=_NUMBER, n=_NUMBER, label=_TEXT)))))
     fields = {key: value for t in tools for key, value in t["parameters"]["properties"].items()}
     fields["group_by"] = _TEXT
     add("attach_visual", "Attach one chart or table from a successful tool this turn. Supply source_tool. When a tool ran twice in one turn, pass source_args to pick the exact call. Use column keys, never copy data values. For SQL reuse the result via source_tool=run_governed_sql and render_config.",
@@ -419,7 +417,8 @@ OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default 13m (A
 FEVS 2022–24, O*NET 31.1, Anthropic Economic Index Dec 2026. Prefer specialized tools, use SQL for intersections.
 DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Include SUM(cnt)::BIGINT AS headcount
 for grouped atomic facts. run_governed_sql ONLY allows atomic views (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment) — pre-aggregated cube_* tables are blocked so median-of-medians and rate-of-rates cannot happen. Use pre-built tools for cube rollups.
-v_emp_active is only Sep 2026; v_emp_start only Aug 2025. For employee-level median pay use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active.
+ALWAYS use descriptive semantic SQL aliases (e.g. major_function, sub_agency, duty_state, avg_annual_pay, median_annual_pay, attrition_rate_pct) — NEVER use generic aliases like `AS value` or `AS name`.
+v_emp_active is only Sep 2026; v_emp_start only Aug 2025. For pay by department, bureau, or job function, prefer `query_pay_analysis`. Whenever computing weighted average pay in SQL over atomic views, ALWAYS divide ONLY by non-null reported-pay headcount: `SUM(annual_pay * cnt) / NULLIF(SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END), 0) AS avg_annual_pay` — NEVER divide by bare `SUM(cnt)` (OPM-redacted rows have NULL pay and dividing by total headcount severely understates pay). For employee-level median pay use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active.
 For rates aggregate events and denominators separately before joining. Core voluntary quits: separation_bucket='Core Voluntary Quit'.
 period is 'YYYYMM'. duty_state uses TX etc, REDACTED is common, especially DOD; absent data does not mean zero.
 supervisory_tier IN ('Manager / Supervisor','Senior Executive') for managers; grade '14','15' and pay_plan_code 'GS'.
@@ -510,6 +509,11 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "stem_share_pct": "STEM Share (%)",
     "permanent_share_pct": "Permanent Share (%)",
     "pay_median": "Median Annual Pay",
+    "pay_mean": "Avg Annual Pay",
+    "avg_annual_pay": "Avg Annual Pay",
+    "average_annual_pay": "Avg Annual Pay",
+    "mean_annual_pay": "Avg Annual Pay",
+    "median_annual_pay": "Median Annual Pay",
     "pay_p25": "25th Percentile Pay",
     "pay_p75": "75th Percentile Pay",
     "pay_p90": "90th Percentile Pay",
@@ -1121,7 +1125,17 @@ class ConversationalAnalyst:
 
         def _dim_label(dim_key: str) -> str:
             if dim_key in ("name", "code", "label"):
-                gb = str(spec_args.get("group_by") or "").strip().lower()
+                gb = str(
+                    spec_args.get("group_by")
+                    or spec_args.get("cut_by")
+                    or spec_args.get("level")
+                    or spec_args.get("dimension")
+                    or result.get("group_by")
+                    or result.get("cut_by")
+                    or result.get("level")
+                    or result.get("dimension")
+                    or ""
+                ).strip().lower()
                 gb_map = {
                     "department": "Department",
                     "departments": "Department",
@@ -1132,8 +1146,24 @@ class ConversationalAnalyst:
                     "major_function": "Job Function",
                     "function": "Job Function",
                     "duty_state": "State",
+                    "state": "State",
                     "occupation": "Occupation",
                     "series": "Occupation",
+                    "tenure_band": "Tenure Band",
+                    "tenure": "Tenure Band",
+                    "seniority_tier": "Seniority Tier",
+                    "seniority": "Seniority Tier",
+                    "locality_pay_area": "Locality Pay Area",
+                    "stem": "STEM Category",
+                    "stem_occupation_type": "STEM Category",
+                    "ai_exposure": "AI Exposure Tier",
+                    "ai_exposure_tier": "AI Exposure Tier",
+                    "age": "Age Bracket",
+                    "age_bracket": "Age Bracket",
+                    "education": "Education Level",
+                    "education_level_bracket": "Education Level",
+                    "bargaining_unit": "Bargaining Unit",
+                    "pay_plan": "Pay Plan",
                 }
                 if gb in gb_map:
                     return gb_map[gb]
@@ -1198,8 +1228,15 @@ class ConversationalAnalyst:
                 if label_key is not None:
                     columns.insert(0, {"key": label_key})
             visual["columns"] = [
-                {"key": c["key"], "label": _human_label(c["key"], c.get("label")),
-                 "format": "int" if c.get("format") == "count" else c.get("format", _column_format(c["key"], rows))}
+                {
+                    "key": c["key"],
+                    "label": (
+                        _dim_label(c["key"])
+                        if (not c.get("label") and c["key"] in ("name", "code", "label"))
+                        else _human_label(c["key"], c.get("label"))
+                    ),
+                    "format": "int" if c.get("format") == "count" else c.get("format", _column_format(c["key"], rows)),
+                }
                 for c in columns
             ]
             visual["rows"] = rows

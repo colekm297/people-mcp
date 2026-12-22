@@ -1727,6 +1727,76 @@ def test_omitted_chart_title_uses_plotted_fields_not_hc_start_by_code(tmp_path: 
     assert vis2["title"] == "Hiring Rate (%) vs. Total Separation Rate (%) by Department"
 
 
+def test_table_dim_headers_and_redacted_pay_sql_denominator_guard(tmp_path: Path) -> None:
+    """Table headers honor group_by (Job Function, not Organization), and SQL blocks unguarded SUM(cnt) pay denominators."""
+    from people_mcp.analytics.chat import _DECLARATIONS, ConversationalAnalyst
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.governance import get_role
+    from people_mcp.analytics.storage import AnalyticsStore
+
+    engine = PeopleAnalyticsEngine()
+    store = AnalyticsStore(db_path=tmp_path / "pay_guard.sqlite")
+    analyst = ConversationalAnalyst(engine, store)
+    ent = get_role("enterprise_analyst")
+
+    # 1. Table first-column label uses cut_by / group_by ('Job Function') instead of hardcoded 'Organization'
+    res_hs = engine.query_pay_analysis(ent, cut_by="major_function", department_codes=["HS"])
+    spec_tbl = {
+        "tool": "pay_analysis",
+        "args": {"cut_by": "major_function", "department_codes": ["HS"]},
+        "visual_kind": "table",
+        "render_config": {"title": "Homeland Security Pay by Job Function", "columns": [{"key": "name"}, {"key": "headcount"}, {"key": "pay_median"}]},
+    }
+    tbl = analyst._render(spec_tbl, res_hs)
+    assert tbl["columns"][0] == {"key": "name", "label": "Job Function", "format": "text"}
+    assert tbl["columns"][2] == {"key": "pay_median", "label": "Median Annual Pay", "format": "usd"}
+
+    res_hs_sum = engine.query_workforce_summary(ent, group_by="major_function", department_codes=["HS"], window="13m")
+    tbl_sum = analyst._render(
+        {
+            "tool": "workforce_summary",
+            "args": {"group_by": "major_function", "department_codes": ["HS"], "window": "13m"},
+            "visual_kind": "table",
+            "render_config": {"title": "Homeland Security Average Pay by Job Function", "columns": [{"key": "name"}, {"key": "headcount"}, {"key": "avg_annual_pay"}]},
+        },
+        res_hs_sum,
+    )
+    assert tbl_sum["columns"][0] == {"key": "name", "label": "Job Function", "format": "text"}
+    assert tbl_sum["columns"][2] == {"key": "avg_annual_pay", "label": "Avg Annual Pay", "format": "usd"}
+
+    # 2. attach_visual schema no longer advertises misleading generic 'rows: {name, value}'
+    attach_decl = next(d for d in _DECLARATIONS if d["name"] == "attach_visual")
+    assert "rows" not in attach_decl["parameters"]["properties"]
+
+    # 3. Deterministic SQL guard blocks SUM(annual_pay * cnt) / SUM(cnt)
+    bad_sql = (
+        "SELECT major_function, SUM(cnt)::BIGINT AS headcount, "
+        "CAST(SUM(annual_pay * cnt) / SUM(cnt) AS INTEGER) AS avg_annual_pay "
+        "FROM v_emp_active WHERE sub_agency_code = 'CM54' GROUP BY major_function"
+    )
+    with pytest.raises(ValueError, match="OPM-redacted"):
+        engine.run_governed_sql(ent, bad_sql)
+
+    # 4. Safe reported-pay denominator succeeds with true NOAA & HS averages and USD table formatting
+    good_sql = (
+        "SELECT major_function, SUM(cnt)::BIGINT AS headcount, "
+        "ROUND(SUM(annual_pay * cnt) / NULLIF(SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END), 0))::BIGINT AS avg_annual_pay "
+        "FROM v_emp_active WHERE sub_agency_code = 'CM54' GROUP BY major_function ORDER BY headcount DESC"
+    )
+    res_noaa = engine.run_governed_sql(ent, good_sql)
+    sci_row = next(r for r in res_noaa["rows"] if r["major_function"] == "Science & Research")
+    assert sci_row["avg_annual_pay"] == 133755
+
+    sql_tbl = analyst._render(
+        {"tool": "governed_sql", "args": {"sql": good_sql}, "visual_kind": "table", "render_config": {"title": "NOAA Pay by Job Function"}},
+        res_noaa,
+    )
+    col_map = {c["key"]: c for c in sql_tbl["columns"]}
+    assert col_map["major_function"] == {"key": "major_function", "label": "Job Function", "format": "text"}
+    assert col_map["avg_annual_pay"] == {"key": "avg_annual_pay", "label": "Avg Annual Pay", "format": "usd"}
+
+
+
 
 
 
