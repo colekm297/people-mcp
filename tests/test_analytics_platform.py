@@ -1637,7 +1637,7 @@ def test_public_mode_visitor_isolation_and_proxy_rate_limits(tmp_path: Path, mon
     r_chat_a = visitor_a.post(
         "/api/chat",
         json={"message": "How did headcount change across departments?", "role_id": "enterprise_analyst"},
-        headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+        headers={"X-Forwarded-For": "10.0.0.1, 203.0.113.10"},  # caller-written entry first, real address last
     )
     assert r_chat_a.status_code == 200
     chat_a = r_chat_a.json()
@@ -1841,3 +1841,17 @@ def test_bad_bodies_and_unknown_query_roles_get_client_errors(client):
         assert client.post(path, content=b"{not json").status_code == 400
     for path in ("/api/pins", "/api/sessions", "/api/sessions/sess_x"):
         assert client.get(f"{path}?role_id=admin").status_code == 403
+
+
+def test_rate_limit_ignores_client_supplied_forwarded_addresses(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEOPLE_ANALYTICS_TRUST_PROXY", "1")
+    monkeypatch.setenv("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "2")
+    client = TestClient(create_app(DEFAULT_ANALYTICS_DB, tmp_path / "state.sqlite", tmp_path / "audit.jsonl"))
+    table = {"visual_context": {"tool": "query_workforce_summary", "args": {}}}
+    for path, body in (("/api/chat", {"message": "How many people work at NOAA?"}),
+                       ("/api/visualize", table), ("/api/export-csv", table)):
+        codes = [client.post(path, json=body, headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.9"}).status_code
+                 for i in range(4)]
+        assert codes == [200, 200, 429, 429], path
+        other = client.post(path, json=body, headers={"X-Forwarded-For": "198.51.100.7"})
+        assert other.status_code == 200

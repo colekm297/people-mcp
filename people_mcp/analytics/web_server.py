@@ -60,13 +60,13 @@ def _requested_role(value: Any) -> AnalyticsRole:
     return get_role(DEFAULT_ROLE_ID if value is None else value)
 
 
-def _client_ip(request: Request, *, trust_proxy: bool) -> str:
-    if trust_proxy:
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                return first
+def _client_ip(request: Request, *, trusted_proxies: int) -> str:
+    """Address the rate limit counts. Callers can send their own X-Forwarded-For and each trusted
+    proxy appends the address it saw, so the caller is the Nth entry from the right, never the first."""
+    if trusted_proxies:
+        seen = [e.strip() for e in request.headers.get("x-forwarded-for", "").split(",") if e.strip()]
+        if seen:
+            return seen[-min(trusted_proxies, len(seen))]
     return request.client.host if request.client else "unknown"
 
 
@@ -150,48 +150,46 @@ def create_app(
 
     public_mode = _is_truthy(os.environ.get("PEOPLE_ANALYTICS_PUBLIC_MODE"))
     trust_proxy = public_mode or _is_truthy(os.environ.get("PEOPLE_ANALYTICS_TRUST_PROXY"))
+    # Entries appended by our own infrastructure: 1 on a run.app address, 2 behind an extra load balancer.
+    trusted_proxies = max(1, int(os.environ.get("PEOPLE_ANALYTICS_TRUSTED_PROXIES", "1"))) if trust_proxy else 0
     limit_per_min = max(1, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_MIN", "30")))
     limit_per_hour = max(0, int(os.environ.get("PEOPLE_ANALYTICS_RATE_LIMIT_PER_HOUR", "0")))
-    min_requests: dict[str, deque[float]] = {}
-    hour_requests: dict[str, deque[float]] = {}
+    arrivals: dict[tuple[str, int, str], deque[float]] = {}
     last_cleanup = time.monotonic()
 
     def _vid(request: Request) -> str:
         return str(getattr(request.state, "visitor_id", "default") or "default")
 
-    async def chat_endpoint(request: Request):
+    def _rate_limited(request: Request, action: str) -> JSONResponse | None:
+        """Count one request per address and action, or return the 429 that refuses it."""
         nonlocal last_cleanup
         now = time.monotonic()
         if now - last_cleanup >= 60:
-            for ip in list(min_requests):
-                if not min_requests[ip] or min_requests[ip][-1] <= now - 60:
-                    del min_requests[ip]
-            for ip in list(hour_requests):
-                if not hour_requests[ip] or hour_requests[ip][-1] <= now - 3600:
-                    del hour_requests[ip]
+            for key in [k for k, seen in arrivals.items() if not seen or seen[-1] <= now - k[1]]:
+                del arrivals[key]
             last_cleanup = now
-        ip = _client_ip(request, trust_proxy=trust_proxy)
-        arrivals = min_requests.setdefault(ip, deque())
-        while arrivals and arrivals[0] <= now - 60:
-            arrivals.popleft()
-        if len(arrivals) >= limit_per_min:
-            retry = max(1, int(61 - (now - arrivals[0])))
-            return JSONResponse(
-                {"error": "Chat rate limit exceeded. Please try again shortly.", "retry_after": retry},
-                status_code=429, headers={"Retry-After": str(retry)},
-            )
-        if limit_per_hour > 0:
-            hourly = hour_requests.setdefault(ip, deque())
-            while hourly and hourly[0] <= now - 3600:
-                hourly.popleft()
-            if len(hourly) >= limit_per_hour:
-                retry = max(1, int(3601 - (now - hourly[0])))
-                return JSONResponse(
-                    {"error": "Hourly chat limit reached for this network. Please try again later.", "retry_after": retry},
-                    status_code=429, headers={"Retry-After": str(retry)},
-                )
-            hourly.append(now)
-        arrivals.append(now)
+        ip = _client_ip(request, trusted_proxies=trusted_proxies)
+        windows = []
+        for seconds, limit in ((60, limit_per_min), (3600, limit_per_hour)):
+            if not limit:
+                continue
+            seen = arrivals.setdefault((action, seconds, ip), deque())
+            while seen and seen[0] <= now - seconds:
+                seen.popleft()
+            if len(seen) >= limit:
+                retry = max(1, int(seconds + 1 - (now - seen[0])))
+                error = ("Rate limit exceeded. Please try again shortly." if seconds == 60
+                         else "Hourly limit reached for this network. Please try again later.")
+                return JSONResponse({"error": error, "retry_after": retry}, status_code=429,
+                                    headers={"Retry-After": str(retry)})
+            windows.append(seen)
+        for seen in windows:
+            seen.append(now)
+        return None
+
+    async def chat_endpoint(request: Request):
+        if limited := _rate_limited(request, "chat"):
+            return limited
         body = await _json_object(request)
         message = str(body.get("message") or "").strip()
         if not message:
@@ -388,6 +386,9 @@ def create_app(
         return JSONResponse({"deleted": True, "id": session_id})
 
     async def visualize_endpoint(request: Request):
+        # With a model key this endpoint can make a paid call, so it needs the same limit as chat.
+        if limited := _rate_limited(request, "visualize"):
+            return limited
         vid = _vid(request)
         body = await _json_object(request)
         vctx = body.get("visual_context")
@@ -414,6 +415,8 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     async def export_csv_endpoint(request: Request):
+        if limited := _rate_limited(request, "export"):
+            return limited
         body = await _json_object(request)
         vctx = body.get("visual_context")
         if not isinstance(vctx, dict):
