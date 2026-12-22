@@ -32,7 +32,7 @@ Browser UI (The Federal Brief: vanilla JS, editorial SVG charts, isolated visito
 web_server.py        Starlette + Uvicorn (cookie visitor isolation, proxy IP rate limits, RBAC pin refresh)
   |
   v
-chat.py              Multi-turn tool-calling Gemini 2.5 Flash analyst (hard $5/mo ledger cap + offline fallback)
+chat.py              Multi-turn tool-calling Gemini analyst (hard $5/mo ledger cap + offline fallback)
   |                  The agent's tool calls go through an in-process MCP session to server.py (16 tools, role bound).
   |                  Charts, CSV, pins and the offline fallback call the same query code directly.
   |
@@ -83,7 +83,7 @@ make analytics-data   # download public OPM/FEVS/O*NET/AI sources and build data
 make web              # start The Federal Brief on http://127.0.0.1:8814
 ```
 
-Optional: add `GEMINI_API_KEY=...` in a local `.env` file (gitignored) to enable live multi-turn Gemini 2.5 Flash tool calling under the local `$5/mo` cap. Without an API key (or if the cap is reached), the app automatically falls back to deterministic local routing over the same governed DuckDB warehouse.
+Optional: add `GEMINI_API_KEY=...` in a local `.env` file (gitignored) to enable multi-turn Gemini tool calling under the local `$5/mo` cap. The app requests `gemini-2.5-flash`, which Google has answered with Gemini 3.5 Flash-Lite since December 1, 2026; the cap uses that model's prices. Without an API key (or if the cap is reached), the app automatically falls back to deterministic local routing over the same governed DuckDB warehouse.
 
 ### Deploy to Google Cloud Run
 
@@ -150,7 +150,7 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 ## Verification & Tests
 
 ```bash
-make test             # full local suite (272 tests; needs both local databases)
+make test             # full local suite (273 tests; needs both local databases)
 make test-fixture     # CI mode: synthetic data, no download (153 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
 ```
@@ -168,7 +168,7 @@ people_mcp/
     drivers.py      Layer 3 quarterly hierarchical ridge models & LOO diagnostics
     governance.py   deterministic RBAC roles & n < 5 primary/secondary suppression
     semantic.py     metric definitions, caveats & 34-prompt library
-    chat.py         multi-turn tool-calling Gemini 2.5 Flash analyst + local fallback
+    chat.py         multi-turn tool-calling Gemini analyst + local fallback
     storage.py      SQLite persistence (visitor-isolated sessions/pins, $5/mo spend cap)
     web_server.py   Starlette/Uvicorn web app & JSON API
     web/            The Federal Brief frontend (HTML, CSS, vanilla JS, SVG charts)
