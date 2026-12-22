@@ -477,7 +477,7 @@ def _render_config(config, result):
                                    "series_by", "unit", "sort_order", "source_subset") if isinstance(config.get(k), str)}
     out["columns"] = [
         {k: v for k, v in col.items() if k in ("key", "label", "format") and isinstance(v, str)}
-        for col in config.get("columns", []) if isinstance(col, dict)
+        for col in ({"key": c} if isinstance(c, str) else c for c in config.get("columns") or []) if isinstance(col, dict)
     ]
     series = config.get("series", [])
     keys = list(config.get("y_keys") or [])
@@ -616,9 +616,9 @@ def _column_format(key, rows):
         return "score"
     if low.endswith("_pct") or low.startswith("eei_") or low in ("workload_reasonable", "pay_satisfaction", "innovation_climate", "learning_development", "global_satisfaction", "performance_confidence"):
         return "pct"
-    if ("pay" in low or "salary" in low) and low != "pay_satisfaction" and "ratio" not in low:
+    if ("pay" in low or "salary" in low) and low != "pay_satisfaction" and not re.search(r"(?:^|_)ratio(?:_|$)", low):
         return "usd"
-    if "ratio" in low or low in ("span_of_control", "span_shift"):
+    if re.search(r"(?:^|_)ratio(?:_|$)", low) or low in ("span_of_control", "span_shift"):  # not "sepaRATIOns"
         return "ratio"
     value = next((r[key] for r in rows if r.get(key) is not None), None)
     return "int" if isinstance(value, int) else "score" if isinstance(value, float) else "text"
@@ -665,6 +665,90 @@ def _group_label(split_key: str, val: Any) -> str:
     if split_key in ("name", "department", "sub_agency"):
         return _short_name(s)
     return s
+
+
+# Words a chart title uses for each measure, as (count column, rate column).
+_TITLE_MEASURES = (
+    (r"\bhir(?:es?|ing)\b|\baccessions\b", ("hires", "hiring_rate_pct")),
+    (r"\bseparations?\b|\bexits?\b|\bdepartures?\b", ("separations", "total_sep_rate_pct", "monthly_sep_rate_pct")),
+    (r"\bdrp\b|\bdeferred resignations?\b|\bbuyouts?\b", ("drp_exits", "drp_takeup_pct", "drp_rate_pct")),
+    (r"\bquits?\b", ("core_vol_quits", "core_vol_attrition_pct", "core_vol_rate_pct")),
+    (r"\bretire\w*\b", ("core_retirements", "core_retirement_pct")),
+    (r"\blay-?offs?\b|\brifs?\b|\breductions?[- ]in[- ]force\b", ("reductions_in_force", "involuntary_rif", "involuntary_rif_pct")),
+    (r"\bpay\b|\bsalar\w+|\bpayroll\b", ("avg_annual_pay", "pay_median", "drp_reported_payroll_m", "active_payroll_delta_m")),
+    (r"\b(?:headcount|net) (?:change|loss|decreas\w+|declin\w+|growth|reduction)s?\b", ("net_change", "net_change_pct")),
+    (r"\bautomat\w+\b", ("automation_pct", "automation_share_pct")),
+    (r"\baugment\w+\b", ("augmentation_pct", "augmentation_share_pct")),
+)
+
+
+def _named_measures(title):
+    """The measures a chart title names. In "buyout exits" the wider word adds nothing, so only the buyouts count."""
+    narrow = re.search(r"\bdrp\b|deferred resignation|buyout|lay-?off|\brifs?\b", title) and "separation" not in title
+    return [columns for pattern, columns in _TITLE_MEASURES
+            if re.search(pattern, title) and not (narrow and columns[0] == "separations")]
+
+
+def _compared_measures(config, keys, fields, rows, x_key):
+    """Make the drawn measures match the title: add ones a comparison names or was given, drop ones it does not."""
+    if not keys or config.get("series_by") or keys[0] not in fields:
+        return keys
+    unit = _column_format(keys[0], rows)
+    title = str(config.get("title") or "").lower()
+    if keys == ["involuntary_rif"] and "reductions_in_force" in fields and re.search(_TITLE_MEASURES[5][0], title):
+        return ["reductions_in_force"]
+    named = _named_measures(title)
+    if len(named) == 1 and len(keys) > 1:
+        # "Buyout exits by bureau" should not also draw the headcount change.
+        return [k for k in keys if k in named[0]] or keys
+    wanted = []
+    if re.search(r"\bvs\b|\bversus\b|\band\b|\bcompar|\bagainst\b|&", title):
+        for columns in named:
+            wanted += [c for c in columns if c in fields and _column_format(c, rows) == unit][:1]
+        wanted += [c.get("key") for c in config.get("columns") or []]
+    extra = [k for k in dict.fromkeys(wanted) if k in fields and k not in (x_key, *keys) and k != "suppressed"
+             and _column_format(k, rows) == unit]
+    return [*keys, *extra][:4]
+
+
+_EVENT_KEYS = frozenset({
+    "hires", "pathways_hires", "separations", "core_vol_quits", "drp_exits", "core_retirements", "involuntary_rif", "reductions_in_force", "transfers_in",
+    "transfers_out", "hiring_rate_pct", "total_sep_rate_pct", "core_vol_attrition_pct", "drp_takeup_pct", "core_retirement_pct",
+    "involuntary_rif_pct", "backfill_ratio", "early_career_share_pct", "recorded_net_flow",
+})
+_CHANGE_KEYS = frozenset({"net_change", "net_change_pct", "span_shift", "change_not_in_records", "hc_start"})
+
+
+def _chart_dates(result, keys):
+    """The dates the plotted measures really cover, or "" when the tool has no window."""
+    months = result.get("period_months")
+    if not months or not keys:
+        return ""
+    base, start, end = (period_month_name(m) for m in months)
+    if any("month_label" in r for r in _result_rows(result)[:1]):
+        return end if start == end else f"{start} to {end}"  # one point per month
+    if all(k in _EVENT_KEYS for k in keys):
+        return end if start == end else f"{start} to {end}"
+    if any(k in _CHANGE_KEYS for k in keys):
+        return f"End of {base} to end of {end}"
+    return f"End of {end}" if all(k in ("headcount", "avg_annual_pay", "manager_share_pct", "span_of_control") for k in keys) else ""
+
+
+def _undated(subtitle):
+    """The model's subtitle, unless it states dates: those come from the server."""
+    told = str(subtitle or "").strip()
+    return "" if re.search(r"\b20\d\d\b|\b(?:past|last)\b|\bmonth", told, re.IGNORECASE) else told
+
+
+def _undated_title(title):
+    """A chart title without its date tail. The server prints the exact dates in the subtitle."""
+    text = str(title or "").strip()
+    span = r"(?:[^()]*\b20\d\d\b[^()]*|(?:past|last|trailing)\b[^()]*)"
+    return re.sub(rf"\s*(?:\({span}\)|[,:|\u2013-]\s*(?:past|last) (?:year|\d+ months))$", "", text, flags=re.IGNORECASE).strip()
+
+
+def _dated_subtitle(*parts):
+    return " | ".join(p for p in parts if p)
 
 
 def _chart_series(rows, config, x_key, y_keys):
@@ -1191,7 +1275,8 @@ class ConversationalAnalyst:
                     return gb_map[gb]
             return _human_label(dim_key)
 
-        raw_title = str(config.get("title") or "").strip()
+        raw_title = _undated_title(config.get("title"))
+        config = {**config, "title": raw_title}
         is_generic_title = (
             not raw_title
             or raw_title.lower() in ("governed sql", "run governed sql")
@@ -1262,6 +1347,10 @@ class ConversationalAnalyst:
                 for c in columns
             ]
             visual["rows"] = rows
+            if result.get("period_months"):
+                measured = [c["key"] for c in columns if c["key"] in _EVENT_KEYS | _CHANGE_KEYS]
+                dates = _chart_dates(result, measured) or str(result.get("window_label") or "")
+                visual["subtitle"] = _dated_subtitle(_undated(config.get("subtitle")), dates)
             return visual
         if kind != "chart":
             raise ValueError("Use a table or chart")
@@ -1280,6 +1369,7 @@ class ConversationalAnalyst:
             custom_title = (config.get("title") or "").strip()
             if (
                 custom_title
+                and not re.search(r"\bexits?\b.*\band\b|\band\b.*\bexits?\b|\bvs\b|\bversus\b", custom_title.lower())
                 and custom_title.lower() not in ("governed sql", "payroll impact", "active employees by code")
                 and "saving" not in custom_title.lower()
             ):
@@ -1350,6 +1440,16 @@ class ConversationalAnalyst:
                 preferred = ("drp_reported_payroll_m", "active_payroll_delta_m", "pay_median", "eei_overall", "headcount", "outcome_pct", "contribution_pp", "outcome_pp_per_sd")
             keys = [next((k for k in preferred if k in fields and k != x),
                          next((k for k in fields if k != x and _column_format(k, rows) != "text"), ""))]
+        split = config.get("series_by")
+        if split and chart != "scatter" and split in fields and len({(r[split], r.get(x)) for r in rows}) == len({r.get(x) for r in rows}) == len({r[split] for r in rows}):
+            # One group per x value is the axis again, not a second dimension.
+            config = {**config, "series_by": None}
+            spec["render_config"] = {k: v for k, v in spec.get("render_config", {}).items() if k != "series_by"}
+        keys = _compared_measures(config, keys, fields, rows, x) if chart != "scatter" else keys
+        if keys != (config.get("y_keys") or []):
+            spec["render_config"] = {**spec.get("render_config", {}), "y_keys": keys}
+        if len(keys) > 1 and chart in ("horizontal_bar", "diverging"):
+            chart = "grouped_bar"
         if any(key not in fields for key in [x, *keys, config.get("series_by") or x]):
             raise ValueError(f"Use actual x_key, y_keys and series_by fields from {fields}")
         if tool == "fevs_history":
@@ -1372,6 +1472,11 @@ class ConversationalAnalyst:
             if compatible and len(compatible) < len(keys):
                 keys = compatible
                 spec["render_config"] = {**spec.get("render_config", {}), "y_keys": keys}
+
+        named = _named_measures(raw_title.lower())
+        if len(named) > 1 and re.search(r"\bvs\b|\bversus\b|\band\b|&", raw_title.lower()) and len(keys) < 2:
+            is_generic_title = True  # it promises a comparison that is not drawn
+            config = {**config, "subtitle": ""}
 
         # Recompute fallback chart title from the ACTUAL plotted x and y_keys (never raw 'hc_start' or 'code')
         if is_generic_title and keys and keys[0]:
@@ -1428,6 +1533,13 @@ class ConversationalAnalyst:
                 visual["subtitle"] = f"{sub_now} | {cap_note}" if sub_now and "full list in csv" not in sub_now.lower() else cap_note
         if unit == "pct" and any(abs(p["y"]) > 100 for s in series for p in s["points"]) and not any("change" in k.lower() or "pct" in k.lower() for k in keys):
             unit = "count"
+        dates = _chart_dates(result, keys)
+        if dates:
+            cap = re.search(r"Top 12 of \d+ shown \| Full list in CSV$", str(visual.get("subtitle") or ""))
+            visual["subtitle"] = _dated_subtitle(_undated(config.get("subtitle")), dates, cap[0] if cap else "")
+        elif tool in ("fevs_climate", "pay_analysis"):
+            note = "2024 survey" if tool == "fevs_climate" else "Reported pay only, September 2026"
+            visual["subtitle"] = _dated_subtitle(_undated(config.get("subtitle")), note)
         visual.update(chart_type=chart, x_label=config.get("x_label", ""), y_label=config.get("y_label", ""),
                       unit=unit, series=series)
         if chart == "scatter":
@@ -3505,7 +3617,7 @@ class ConversationalAnalyst:
             ordered = sorted(rows, key=lambda r: (r.get("net_change_pct") if r.get("net_change_pct") is not None else 0.0, str(r.get("name", ""))))
             return {
                 "id": _vis_id("cht"), "kind": "chart", "chart_type": "diverging",
-                "title": "Net Headcount Change (%)", "subtitle": res["window_label"],
+                "title": "Net Headcount Change (%)", "subtitle": _dated_subtitle(res["window_label"].split(" (")[0], _chart_dates(res, ["net_change_pct"])),
                 "x_label": "Net Change (%)", "y_label": "", "unit": "pct",
                 "series": [{"name": "Net Headcount Change", "color": "slate", "points": [{"x": _short_name(r["name"]), "y": r.get("net_change_pct"), "n": r.get("headcount")} for r in ordered]}],
                 "query_spec": qspec,
