@@ -271,7 +271,7 @@ function renderMarkdown(md) {
 
 function formatCell(val, fmt) {
   if (val === "REDACTED") return { text: "REDACTED", cls: "cell-redacted" };
-  if (val === null || val === undefined) return { text: "n/a", cls: "cell-suppressed" };
+  if (val == null || (fmt !== "text" && val === "")) return { text: "n/a", cls: "cell-suppressed" };
   if (fmt === "int") return { text: Math.round(Number(val)).toLocaleString(), cls: "" };
   if (fmt === "usd") return { text: `$${Math.round(Number(val)).toLocaleString()}`, cls: "" };
   if (fmt === "pct") return { text: `${Number(val).toFixed(1)}%`, cls: "" };
@@ -301,11 +301,14 @@ function downloadCsv(visual) {
 
 function cellText(row, col) {
   const { text } = formatCell(row[col.key], col.format);
-  return row.suppressed && col.format !== "text" && row[col.key] === null ? "Suppressed (n < 5)" : text;
+  return row.suppressed && col.format !== "text" && (row[col.key] === null || row[col.key] === "") ? "Suppressed" : text;
 }
 
 function buildSortableTable(container, visual) {
-  const cols = visual.columns || [];
+  // Saved and generated tables may call a text column "string".
+  const cols = (visual.columns || []).map(col =>
+    col.format === "string" ? { ...col, format: "text" } : col
+  );
   const allRows = [...(visual.rows || [])];
   const filterable = allRows.length > 8;
   let sortCol = null;
@@ -364,7 +367,31 @@ function buildSortableTable(container, visual) {
   const table = document.createElement("table");
   table.className = "data-table";
   scroll.appendChild(table);
-  container.appendChild(scroll);
+
+  // Phone and tablet read a table with the page, and a row inside the sideways scroller cannot stick
+  // to the page. So a copy of the table, cut off under its header row, rides under the masthead and
+  // follows the sideways pan. Being a full copy, its columns are as wide as the real ones by layout.
+  const pin = document.createElement("div");
+  pin.className = "table-pin";
+  pin.setAttribute("aria-hidden", "true");
+  container.append(pin, scroll);
+  scroll.addEventListener("scroll", () => { pin.scrollLeft = scroll.scrollLeft; }, { passive: true });
+  pin.addEventListener("click", (e) => {
+    const th = e.target.closest("th");
+    if (th) table.tHead.rows[0].cells[th.cellIndex].click();
+  });
+  function syncPin() {
+    if (!table.tHead || !pin.offsetWidth) return; // not drawn yet, or a laptop, where the header sticks in CSS
+    const copy = table.cloneNode(true);
+    copy.querySelectorAll("th").forEach((th) => th.removeAttribute("tabindex"));
+    copy.tBodies[0].inert = true;
+    pin.replaceChildren(copy);
+    const h = `${table.tHead.getBoundingClientRect().height + 1}px`; // the label row and the rule under it
+    pin.style.height = h;
+    scroll.style.setProperty("--pin-h", h);
+    pin.scrollLeft = scroll.scrollLeft;
+  }
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(syncPin).observe(table);
 
   function compare(col) {
     return (a, b) => {
@@ -451,6 +478,7 @@ function buildSortableTable(container, visual) {
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
+    syncPin();
   }
   paint();
 }
@@ -755,9 +783,10 @@ function openProvenanceDrawer(prov, trigger, args = {}) {
   // 4. Privacy & caveats
   const privacyBits = [];
   if (Number(p.cells_suppressed || 0) > 0) {
-    privacyBits.push(`Small-cell privacy: <strong>${Number(p.cells_suppressed)}</strong> groups with fewer than 5 employees were suppressed.`);
+    const count = Number(p.cells_suppressed);
+    privacyBits.push(`<strong>${count}</strong> ${count === 1 ? "row has" : "rows have"} values hidden to protect small groups.`);
   } else {
-    privacyBits.push("Small-cell privacy (n &lt; 5): <strong>Active</strong> (no cells needed suppression in this view).");
+    privacyBits.push("No values needed to be hidden to protect small groups in this view.");
   }
   if (p.pay_redacted) {
     privacyBits.push("Pay visibility: <strong>Restricted</strong> under the active role.");
@@ -984,6 +1013,16 @@ function userNode(text) {
   return div;
 }
 
+async function actionFailure(response, fallback) {
+  const type = response.headers.get("content-type") || "";
+  if (type.includes("application/json")) {
+    const data = await response.json().catch(() => null);
+    return data?.error || fallback;
+  }
+  if (type.startsWith("text/plain")) return (await response.text()).trim() || fallback;
+  return fallback;
+}
+
 /* One editorial Q&A turn (live or restored): left narrative column + right graphic column when visuals exist. */
 function appendAssistantTurn(data, question, { followups = true, turnEl = null } = {}) {
   const turn = turnEl || document.createElement("article");
@@ -1024,6 +1063,21 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
   const footer = document.createElement("div");
   footer.className = "turn-footer";
 
+  // Keep feedback with this answer. Repeated retries replace the message.
+  const actionError = document.createElement("p");
+  actionError.className = "viz-err";
+  actionError.setAttribute("role", "alert");
+  function showActionError(message) {
+    if (!message) {
+      actionError.remove();
+      return;
+    }
+    narrative.appendChild(actionError);
+    actionError.textContent = message;
+    if (actionError.isConnected && actionError.getBoundingClientRect().bottom > els.tray.getBoundingClientRect().top) {
+      actionError.scrollIntoView({ block: "nearest" });
+    }
+  }
   const vctx = data.visual_context || null;
   const hasChart = visuals.some((v) => v && v.kind === "chart");
   if (vctx && vctx.can_visualize !== false && !data.access_denied && !hasChart) {
@@ -1032,6 +1086,7 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
     vizBtn.className = "viz-btn";
     vizBtn.innerHTML = `${icon("i-chart")}<span>Visualize this</span>`;
     vizBtn.addEventListener("click", async () => {
+      showActionError("");
       vizBtn.disabled = true;
       vizBtn.querySelector("span").textContent = "Building chart...";
       try {
@@ -1046,8 +1101,10 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
             message_id: data.message_id || null,
           }),
         });
+        if (!res.ok) throw new Error(await actionFailure(res, "Unable to visualize this answer."));
         const payload = await res.json();
-        if (!res.ok || !payload.visual) {
+        if (!vizBtn.isConnected) return;
+        if (!payload.visual) {
           throw new Error(payload.error || "Unable to visualize this answer.");
         }
         // Activate 2-column layout BEFORE appending so the chart measures its exact column width.
@@ -1073,10 +1130,7 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
       } catch (err) {
         vizBtn.disabled = false;
         vizBtn.querySelector("span").textContent = "Visualize this";
-        const note = document.createElement("p");
-        note.className = "viz-err";
-        note.textContent = err.message || "Could not build chart.";
-        narrative.appendChild(note);
+        showActionError(err.message || "Could not build chart.");
       }
     });
     footer.appendChild(vizBtn);
@@ -1090,14 +1144,20 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
     csvBtn.innerHTML = `${icon("i-save")}<span>CSV</span>`;
     csvBtn.title = "Download data as CSV";
     csvBtn.addEventListener("click", async () => {
+      showActionError("");
+      csvBtn.disabled = true;
       try {
         const res = await fetch("api/export-csv", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ role_id: state.roleId, visual_context: vctx }),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          showActionError(await actionFailure(res, "Could not download CSV. Please try again."));
+          return;
+        }
         const blob = await res.blob();
+        if (!csvBtn.isConnected) return; // The reader changed roles or closed this conversation.
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -1106,7 +1166,11 @@ function appendAssistantTurn(data, question, { followups = true, turnEl = null }
         a.download = m ? m[1] : "federal-workforce-data.csv";
         a.click();
         URL.revokeObjectURL(url);
-      } catch {}
+      } catch {
+        showActionError("Could not download CSV. Please try again.");
+      } finally {
+        csvBtn.disabled = false;
+      }
     });
     footer.appendChild(csvBtn);
   }
@@ -1725,7 +1789,11 @@ let swipeStart = null;
 document.addEventListener("touchstart", (e) => {
   if (e.touches.length !== 1) return;
   const t = e.touches[0];
-  swipeStart = { x: t.clientX, y: t.clientY, w: window.innerWidth };
+  // A sideways drag is a panel swipe only on the page itself. On a wide table it pans the table,
+  // and inside the library or the detail sheet the panel would open behind them.
+  const pan = e.target.closest?.(".table-scroll, .table-pin");
+  const own = (pan && pan.scrollWidth > pan.clientWidth) || e.target.closest?.(".library, .drawer, .scrim");
+  swipeStart = own ? null : { x: t.clientX, y: t.clientY, w: window.innerWidth };
 }, { passive: true });
 
 document.addEventListener("touchend", (e) => {
@@ -1766,7 +1834,12 @@ function placeSeg() {
   // Active tab underline is pure CSS (::after vermilion rule).
 }
 
-function switchTab(tab) {
+// Where the reader was on each tab, so a look at the other tab does not lose the place (R8).
+const tabPlace = { chat: 0, dashboard: 0 };
+
+function switchTab(tab, { resume = false } = {}) {
+  const from = state.tab;
+  if (from !== tab) tabPlace[from] = window.scrollY;
   state.tab = tab;
   els.tabBtns.forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -1777,7 +1850,7 @@ function switchTab(tab) {
   els.viewDashboard.hidden = tab !== "dashboard";
   syncHash();
   setMode();
-  window.scrollTo({ top: 0 });
+  window.scrollTo({ top: resume && from !== tab ? tabPlace[tab] : 0 });
   if (tab === "dashboard") loadAndRenderDashboard();
 }
 
@@ -1826,6 +1899,7 @@ function clearConversation() {
   state.sessionId = null;
   state.history = [];
   els.messages.innerHTML = "";
+  tabPlace.chat = 0;
   syncTurnPager();
 }
 
@@ -1876,7 +1950,10 @@ async function boot() {
     state.defaultRoleId = state.roleId;
     [els.roleSelect, els.ctxRoleSelect].filter(Boolean).forEach((sel) => {
       sel.innerHTML = "";
-      state.roles.forEach((r) => sel.appendChild(option(r.id, r.short_label || r.label)));
+      const group = document.createElement("optgroup");
+      group.label = "Demo roles · No sign-in required";
+      state.roles.forEach((r) => group.appendChild(option(r.id, r.short_label || r.label)));
+      sel.appendChild(group);
       sel.value = state.roleId;
     });
     paintRole();
@@ -1890,12 +1967,12 @@ async function boot() {
   await refreshPinCount();
   loadSessions();
 
-  els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+  els.tabBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab, { resume: true })));
   if (els.brandBtn) els.brandBtn.addEventListener("click", () => resetChat());
   if (els.ctxNewBtn) els.ctxNewBtn.addEventListener("click", () => resetChat());
   if (els.turnPrev) els.turnPrev.addEventListener("click", () => jumpToTurn(-1));
   if (els.turnNext) els.turnNext.addEventListener("click", () => jumpToTurn(1));
-  els.gotoChatBtn.addEventListener("click", () => switchTab("chat"));
+  els.gotoChatBtn.addEventListener("click", () => switchTab("chat", { resume: true }));
   els.newChatBtn.addEventListener("click", () => resetChat());
   els.libraryBtn.addEventListener("click", () => openLibrary(els.libraryBtn));
   els.metricsBtn.addEventListener("click", () => {

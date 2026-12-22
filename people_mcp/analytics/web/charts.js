@@ -102,7 +102,7 @@ export function formatValue(val, unit) {
 }
 
 function formatTooltipValue(val, unit) {
-  if (val === null || val === undefined || Number.isNaN(Number(val))) return "Suppressed (n < 5)";
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "Suppressed";
   const num = Number(val);
   const sign = num < 0 ? "-" : "";
   const abs = Math.abs(num);
@@ -273,9 +273,12 @@ function placeTip(tipEl, lines, cx, cy) {
   let left = cx + pad;
   if (left + w > vw - m) left = cx - w - pad;
   left = Math.min(Math.max(m, left), Math.max(m, vw - w - m));
+  // Stay under the masthead. That also keeps the tooltip out of a phone's status bar.
+  const bar = document.getElementById("bar");
+  const roof = (bar ? bar.getBoundingClientRect().bottom : 0) + m;
   let top = cy - h - pad;
-  if (top < m) top = cy + pad;
-  top = Math.min(Math.max(m, top), Math.max(m, vh - h - m));
+  if (top < roof) top = cy + pad;
+  top = Math.min(Math.max(roof, top), Math.max(roof, vh - h - m));
   tipEl.style.left = `${left}px`;
   tipEl.style.top = `${top}px`;
 }
@@ -299,9 +302,13 @@ function bindTooltip(node, tipEl, lines) {
   node.setAttribute("data-tip", "1");
   node.style.cursor = "pointer";
   const show = (ev) => placeTip(tipEl, lines, ev.clientX, ev.clientY);
-  node.addEventListener("pointerenter", show);
-  node.addEventListener("pointermove", show);
-  node.addEventListener("pointerdown", show);
+  // A mouse gets the tooltip as it moves over a mark. A finger gets it on a tap: shown on
+  // touch-down it flashes at the start of every scroll that begins on the chart.
+  const hover = (ev) => { if (ev.pointerType !== "touch") show(ev); };
+  node.addEventListener("pointerenter", hover);
+  node.addEventListener("pointermove", hover);
+  node.addEventListener("pointerdown", hover);
+  node.addEventListener("click", show);
   node.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse") tipEl.hidden = true;
   });
@@ -320,7 +327,30 @@ const swatch = (color) => `<span class="legend-swatch" style="background:${color
 
 export function renderChart(container, spec, tooltipEl, { animate = true } = {}) {
   container.innerHTML = "";
-  const series = spec.series || [];
+  // Preserve the time/category index of hidden measurements. An empty CSV-style
+  // value and a JSON null must never become numeric zero through Number().
+  const valid = (value) => value != null && String(value).trim() !== "" && Number.isFinite(Number(value));
+  const series = (spec.series || []).map((s) => ({
+    ...s,
+    points: (s.points || []).map((p) => valid(p.y) ? p : { ...p, y: null }),
+  }));
+  const type = spec.chart_type || "horizontal_bar";
+  if (type === "scatter" && series.length) {
+    series[0].points = series[0].points.filter((p) => valid(p.x) && p.y !== null);
+  }
+  // Some server responses omit a hidden point altogether. Keep the other
+  // series on the same date/category rather than shifting the next value left.
+  if (type !== "scatter" && series.length > 1) {
+    const indexed = series.map((s) => new Map(s.points.map((p) => [p.x, p])));
+    if (indexed.every((map, i) => map.size === series[i].points.length)) {
+      const keys = [...new Set(series.flatMap((s) => s.points.map((p) => p.x)))];
+      if (type === "line" && keys.every((x) => /^\d{4}(-?\d{2})?$/.test(x))) keys.sort();
+      series.forEach((s, i) => {
+        s.points = keys.map((x) => indexed[i].get(x) ?? { x, y: null });
+      });
+    }
+  }
+  spec = { ...spec, series };
   if (!series.length || !series[0].points || !series[0].points.length) {
     const empty = document.createElement("p");
     empty.textContent = "No reportable data points inside this scope.";
@@ -328,7 +358,6 @@ export function renderChart(container, spec, tooltipEl, { animate = true } = {})
     return;
   }
 
-  const type = spec.chart_type || "horizontal_bar";
   // A "percent" series with values past 100 is not a percent: print the numbers plainly rather than a false % sign.
   if (spec.unit === "pct") {
     const vals = series.flatMap((s) => (s.points || []).map((p) => Math.abs(Number(p.y) || 0)));
@@ -377,6 +406,9 @@ export function renderChart(container, spec, tooltipEl, { animate = true } = {})
     }
   } else if (series.length > 1) {
     series.forEach((s, i) => legendItem(legend, swatch(colors[i]), s.name));
+  }
+  if (["stacked_bar", "grouped_bar", "line"].includes(type) && series.some((s) => s.points.some((p) => p.y == null))) {
+    legendItem(legend, "", type === "stacked_bar" ? "Partial bars omit suppressed values." : "Gaps indicate suppressed values.");
   }
   if (legend.childNodes.length) container.appendChild(legend);
 
@@ -449,7 +481,7 @@ function rowLayout(labels, W, narrow, leftPad, size = 13, compact = false) {
 
 // Reserve enough room for the complete note when the value column is empty.
 function missingTrack(svg, x, y, w, h, note) {
-  const label = note || "Suppressed (n < 5)";
+  const label = note || "Suppressed";
   const width = Math.min(Number(svg.getAttribute("width")) - x - 2, Math.max(w, Math.ceil(textWidth(label, 13, 600)) + 20));
   svg.appendChild(el("rect", { x, y, width, height: h, rx: 2, fill: PALETTE.grid }));
   svg.appendChild(el("text", { x: x + 10, y: y + h / 2 + 5, fill: PALETTE.slate, "font-size": 13, "font-weight": 600 }, label));
@@ -556,7 +588,7 @@ function buildHorizontalBarChart(spec, tooltipEl, W, colors) {
       `<strong>${esc(p.x)}</strong>`,
       ...series.map((s) => {
         const pt = s.points[idx] || {};
-        if (pt.y === null || pt.y === undefined) return `${esc(s.name)}: ${esc(pt.note || "Suppressed (n < 5)")}`;
+        if (pt.y === null || pt.y === undefined) return `${esc(s.name)}: ${esc(pt.note || "Suppressed")}`;
         const cnt = pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
         return `${esc(s.name)}: ${formatTooltipValue(pt.y, spec.unit)}${cnt}`;
       }),
@@ -638,7 +670,7 @@ function buildDivergingChart(spec, tooltipEl, W) {
       bindTooltip(hit, tooltipEl, [
         `<strong>${esc(p.x)}</strong>`,
         p.y === null || p.y === undefined
-          ? `${esc(s.name)}: ${esc(p.note || "Suppressed (n < 5)")}`
+          ? `${esc(s.name)}: ${esc(p.note || "Suppressed")}`
           : `${esc(s.name)}: ${signed(Number(p.y) || 0, spec.unit, formatTooltipValue)}${p.n != null ? ` (n = ${Number(p.n).toLocaleString()})` : ""}`,
       ]);
       svg.appendChild(hit);
@@ -706,7 +738,7 @@ function buildDivergingChart(spec, tooltipEl, W) {
       barY = mid - barH / 2;
     }
     if (p.y == null) {
-      const note = p.note || "Suppressed (n < 5)";
+      const note = p.note || "Suppressed";
       const left = narrow ? 4 : labelCol;
       missingTrack(svg, left, barY, W - left - 4, barH, note);
       const hit = el("rect", { x: 0, y: r.y, width: W, height: r.rowH, fill: "transparent" });
@@ -806,9 +838,9 @@ function buildGroupedBarChart(spec, tooltipEl, W, colors) {
   cats.forEach((cat, ci) => {
     const gx = leftPad + ci * groupW + (groupW - (barW * series.length + gap * (series.length - 1))) / 2;
     series.forEach((s, si) => {
-      const pt = s.points[ci] || { x: cat, y: 0 };
-      const val = Number(pt.y) || 0;
-      const bh = pt.y == null ? 0 : Math.max(1, (val / maxVal) * plotH);
+      const pt = s.points[ci];
+      if (pt?.y == null) return;
+      const bh = Math.max(1, (Number(pt.y) / maxVal) * plotH);
       svg.appendChild(el("rect", { class: "mk-col", style: lag(ci), x: gx + si * (barW + gap), y: topPad + plotH - bh, width: barW, height: bh, rx: 2, fill: colors[si] }));
     });
     const hit = el("rect", { x: leftPad + ci * groupW, y: topPad, width: groupW, height: plotH + 4, fill: "transparent" });
@@ -816,7 +848,7 @@ function buildGroupedBarChart(spec, tooltipEl, W, colors) {
       `<strong>${esc(cat)}</strong>`,
       ...series.map((s, si) => {
         const pt = s.points[ci] || {};
-        const n = pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
+        const n = pt.y != null && pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
         return `${esc(s.name)}: ${formatTooltipValue(pt.y, spec.unit)}${n}`;
       }),
     ]);
@@ -834,23 +866,28 @@ function segmentTextColor(fill) {
 }
 
 function stackTooltip(cat, series, vals, si, unit) {
-  const total = vals.reduce((a, b) => a + b, 0);
+  const total = vals.includes(null) ? null : vals.reduce((a, b) => a + b, 0);
   const lines = [`<strong>${esc(cat)}</strong>`];
   series.forEach((s, i) => {
     const share = total > 0 ? ` (${((vals[i] / total) * 100).toFixed(0)}% of total)` : "";
     const row = `${esc(s.name)}: ${formatTooltipValue(vals[i], unit)}${share}`;
     lines.push(i === si ? `<strong>${row}</strong>` : row);
   });
-  lines.push(`Total: ${formatTooltipValue(total, unit)}`);
+  if (total !== null) lines.push(`Total: ${formatTooltipValue(total, unit)}`);
   return lines;
 }
 
 function buildStackedBarChart(spec, tooltipEl, W, colors) {
   const series = spec.series;
   const cats = series[0].points.map((p) => p.x);
-  const matrix = cats.map((_, ci) => series.map((s) => Math.max(0, Number((s.points[ci] || {}).y) || 0)));
-  const totals = matrix.map((row) => row.reduce((a, b) => a + b, 0));
-  const scale = niceScale(Math.max(...totals, 1e-6), 4);
+  const matrix = cats.map((_, ci) => series.map((s) => {
+    const y = s.points[ci]?.y;
+    return y == null ? null : Math.max(0, Number(y));
+  }));
+  // Size the axis by visible segments, but never label a partial sum as a total.
+  const visible = matrix.map((row) => row.reduce((a, b) => a + (b ?? 0), 0));
+  const totals = matrix.map((row, i) => row.includes(null) ? null : visible[i]);
+  const scale = niceScale(Math.max(...visible, 1e-6), 4);
   const narrow = W < 520;
   if (spec.orientation === "vertical") return buildStackedColumns(spec, tooltipEl, W, colors, cats, matrix, totals, scale, narrow);
 
@@ -898,7 +935,7 @@ function buildStackedBarChart(spec, tooltipEl, W, colors) {
       }
       cursor += w;
     });
-    svg.appendChild(el("text", { class: "mk-fade", style: lag(ci), x: cursor + 6, y: barY + barH - 5, fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
+    svg.appendChild(el("text", { class: "mk-fade", style: lag(ci), x: cursor + 6, y: barY + barH - 5, fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, totals[ci] == null ? "Partial" : formatValue(totals[ci], spec.unit)));
   });
 
   return svg;
@@ -941,7 +978,7 @@ function buildStackedColumns(spec, tooltipEl, W, colors, cats, matrix, totals, s
         svg.appendChild(el("text", { class: "mk-fade", style: lag(ci), x: x + barW / 2, y: cursor + h / 2 + 4, "text-anchor": "middle", fill: segmentTextColor(colors[si]), "font-size": 12, "font-weight": 600, "pointer-events": "none" }, formatValue(v, spec.unit)));
       }
     });
-    svg.appendChild(el("text", { class: "mk-fade", style: lag(ci), x: x + barW / 2, y: cursor - 6, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, formatValue(totals[ci], spec.unit)));
+    svg.appendChild(el("text", { class: "mk-fade", style: lag(ci), x: x + barW / 2, y: cursor - 6, "text-anchor": "middle", fill: PALETTE.ink, "font-size": 13, "font-weight": 600, "pointer-events": "none" }, totals[ci] == null ? "…" : formatValue(totals[ci], spec.unit)));
   });
 
   categoryLabels(svg, cats, leftPad, groupW, topPad + plotH);
@@ -966,7 +1003,7 @@ function buildLineChart(spec, tooltipEl, W, colors) {
   const xs = series[0].points.map((p) => p.x);
   const xTicks = xs.map(formatAxisX);
   const narrow = W < 520;
-  const allVals = series.flatMap((s) => s.points.map((p) => Number(p.y)).filter(Number.isFinite));
+  const allVals = series.flatMap((s) => s.points.filter((p) => p.y != null).map((p) => Number(p.y)));
   const rawMin = allVals.length ? Math.min(...allVals) : 0;
   const rawMax = allVals.length ? Math.max(...allVals) : 1;
   // Use a focused range when all series cluster tightly well above zero (e.g., 55%-78% FEVS engagement scores).
@@ -1035,12 +1072,18 @@ function buildLineChart(spec, tooltipEl, W, colors) {
   const placedLabels = [];
   series.forEach((s, si) => {
     const color = colors[si];
-    const coords = s.points.map((p, i) => [xOf(i), yOf(p.y)]);
-    const pathD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const coords = s.points.map((p, i) => p.y == null ? null : [xOf(i), yOf(p.y)]);
+    const pathD = coords.map((point, i) => {
+      if (!point) return "";
+      const [x, y] = point;
+      return `${coords[i - 1] ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
     svg.appendChild(el("path", { class: "mk-line", style: lag(si, 60), pathLength: 1, d: pathD, fill: "none", stroke: color, "stroke-width": 2.4, "stroke-linejoin": "round", "stroke-linecap": "round" }));
 
     const showAll = s.points.length <= 24;
-    const dots = coords.map(([cx, cy], i) => {
+    const dots = coords.map((point, i) => {
+      if (!point) return null;
+      const [cx, cy] = point;
       const dot = el("circle", { class: "mk-dot", style: lag(i, 16, 240), cx, cy, r: showAll ? 3.5 : 0, fill: color, stroke: PALETTE.card, "stroke-width": 1.5, "pointer-events": "none" });
       svg.appendChild(dot);
       return dot;
@@ -1051,10 +1094,11 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     // Keep the lines readable and show exact values in the shared tooltip.
     if (series.length > 2) return;
     // peak label
-    let peak = 0;
+    let peak = -1;
     s.points.forEach((p, i) => {
-      if ((Number(p.y) || 0) > (Number(s.points[peak].y) || 0)) peak = i;
+      if (p.y != null && (peak < 0 || Number(p.y) > Number(s.points[peak].y))) peak = i;
     });
+    if (peak < 0) return;
     const [px, py] = coords[peak];
     dots[peak].setAttribute("r", 4.5);
     if (si === 0 && s.points.length > 2) {
@@ -1070,7 +1114,7 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     const lx = Math.min(Math.max(px, leftPad + tw / 2), W - 4 - tw / 2);
     const box = { x: lx - tw / 2, y: ly - 12, w: tw, h: 14 };
     const coversPoint = series.some((other, j) => j !== si && other.points.some((p, i) =>
-      Math.abs(xOf(i) - lx) <= tw / 2 + 6 && yOf(p.y) >= box.y - 6 && yOf(p.y) <= box.y + box.h + 6
+      p.y != null && Math.abs(xOf(i) - lx) <= tw / 2 + 6 && yOf(p.y) >= box.y - 6 && yOf(p.y) <= box.y + box.h + 6
     ));
     const clash = placedLabels.some((b) => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y);
     if (!coversPoint && !clash) {
@@ -1081,13 +1125,13 @@ function buildLineChart(spec, tooltipEl, W, colors) {
 
   // hover surface: guideline + all series values at the nearest x
   const overlay = el("rect", { x: leftPad, y: topPad - 6, width: plotW, height: plotH + 12, fill: "transparent" });
-  overlay.style.touchAction = "pan-y";
+  svg.style.touchAction = "pan-y pinch-zoom";
   overlay.style.cursor = "crosshair";
   overlay.setAttribute("data-tip", "1");
   let activeIdx = -1;
   const clear = () => {
     guide.setAttribute("visibility", "hidden");
-    dotsBySeries.forEach(({ dots, showAll }) => dots.forEach((d) => d.setAttribute("r", showAll ? 3.5 : 0)));
+    dotsBySeries.forEach(({ dots, showAll }) => dots.forEach((d) => d?.setAttribute("r", showAll ? 3.5 : 0)));
     activeIdx = -1;
     tooltipEl.hidden = true;
   };
@@ -1097,7 +1141,7 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     const idx = xs.length > 1 ? Math.min(xs.length - 1, Math.max(0, Math.round((px - leftPad) / stepX))) : 0;
     if (idx !== activeIdx) {
       dotsBySeries.forEach(({ dots, showAll }) => {
-        dots.forEach((d, i) => d.setAttribute("r", i === idx ? 5.5 : showAll ? 3.5 : 0));
+        dots.forEach((d, i) => d?.setAttribute("r", i === idx ? 5.5 : showAll ? 3.5 : 0));
       });
       activeIdx = idx;
     }
@@ -1108,15 +1152,26 @@ function buildLineChart(spec, tooltipEl, W, colors) {
     const lines = [`<strong>${esc(xs[idx])}</strong>`];
     series.forEach((s) => {
       const pt = s.points[idx] || {};
-      const n = pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
+      const n = pt.y != null && pt.n != null ? ` (n = ${Number(pt.n).toLocaleString()})` : "";
       lines.push(`${esc(s.name || "Value")}: ${formatTooltipValue(pt.y, spec.unit)}${n}`);
     });
     placeTip(tooltipEl, lines, ev.clientX, ev.clientY);
   };
   ensureTipGlobals(tooltipEl);
-  overlay.addEventListener("pointerenter", move);
-  overlay.addEventListener("pointermove", move);
-  overlay.addEventListener("pointerdown", move);
+  // A finger reads the line on a tap, or by sliding sideways along it. A touch that turns out to
+  // be the start of a page scroll shows nothing.
+  let down = null;
+  const feel = (ev) => {
+    if (ev.pointerType !== "touch") move(ev);
+    else if (ev.type === "pointerdown") down = ev;
+    else if (ev.type === "pointermove" && down && Math.abs(ev.clientX - down.clientX) > Math.max(5, Math.abs(ev.clientY - down.clientY))) move(ev);
+  };
+  overlay.addEventListener("pointerenter", feel);
+  overlay.addEventListener("pointermove", feel);
+  overlay.addEventListener("pointerdown", feel);
+  overlay.addEventListener("pointercancel", () => { down = null; clear(); });
+  overlay.addEventListener("pointerup", () => { down = null; });
+  overlay.addEventListener("click", move);
   overlay.addEventListener("pointerleave", (ev) => {
     if (ev.pointerType === "mouse") clear();
   });

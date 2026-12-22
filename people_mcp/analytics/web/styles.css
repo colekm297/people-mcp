@@ -285,6 +285,13 @@ strong, b { font-weight: 600; }
 }
 
 .role-short { display: none; }
+.demo-label {
+  display: block;
+  color: var(--navy);
+  font-size: 13px;
+  line-height: 1.1;
+  font-weight: 400;
+}
 
 /* ---------- Opening Stage (Zero Overlap 2-Column Grid) ---------- */
 
@@ -745,6 +752,7 @@ strong, b { font-weight: 600; }
 .quiet-btn:hover { background: var(--navy-tint); color: var(--ink); }
 
 .viz-err {
+  scroll-margin-bottom: calc(var(--tray-h, 180px) + 12px);
   color: var(--accent);
   font-size: 15px;
   font-weight: 600;
@@ -1055,6 +1063,33 @@ strong, b { font-weight: 600; }
 .data-table .cell-suppressed { color: var(--navy); }
 .data-table .cell-empty { text-align: center; padding: 18px; color: var(--navy); }
 
+/* Phone and tablet: a long table's header row stays under the masthead while its rows pass. */
+.table-pin { display: none; }
+
+@media (max-width: 1020px) {
+  .table-pin {
+    display: block;
+    position: sticky;
+    top: calc(76px + env(safe-area-inset-top, 0px));
+    z-index: 3;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  /* The table slides up under the copy, which then sits exactly over the real header row. */
+  .table-pin + .table-scroll { margin-top: calc(0px - var(--pin-h, 0px)); }
+
+  /* A keyboard reader sorts on the real header row, so the copy steps aside for its focus ring. */
+  .table-pin:has(+ .table-scroll th:focus-visible) { visibility: hidden; }
+
+  /* No sideways rubber band: the rows never slide out from under their labels. */
+  .table-scroll { overscroll-behavior-x: none; }
+}
+
+@media (max-width: 860px) {
+  .table-pin { top: calc(64px + env(safe-area-inset-top, 0px)); }
+}
+
 /* ---------- Dashboard ---------- */
 
 .dash {
@@ -1180,6 +1215,9 @@ strong, b { font-weight: 600; }
   visibility: visible;
   transition: opacity 200ms ease, visibility 0s;
 }
+
+/* The page holds still under an open panel or sheet, so closing it returns the reader to the same line. */
+body:has(.panel-scrim.is-open, .scrim.is-open) { overflow: hidden; }
 
 .side-panel {
   position: fixed;
@@ -1744,6 +1782,10 @@ strong, b { font-weight: 600; }
     border-top: 1px solid var(--line);
     padding-top: 8px;
   }
+
+  /* Stacked, the box sizes itself. As a flex share it stays one line tall and a long question
+     shows only its last line. */
+  .is-compact .tray .composer textarea { flex: none; }
 
   .ctx-new-btn span { display: none; }
   .ctx-new-btn { width: var(--tap); padding: 0; justify-content: center; }
