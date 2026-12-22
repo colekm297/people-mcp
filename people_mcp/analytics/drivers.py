@@ -838,9 +838,8 @@ def diagnose_bureau(
         return {
             **out,
             "profile": sorted(traits, key=lambda t: abs(t["z_score"]), reverse=True)[:6],
-            "profile_note": (
-                "The model cannot say why, because its fit does not hold up on bureaus or departments it has not seen. The profile lists "
-                "where this bureau differs most from the average bureau, in standard deviations. These are differences, not reasons."),
+            "reason_note": "The model cannot say why, because its fit does not hold up on bureaus or departments it has not seen.",
+            "profile_note": "Where this bureau differs most from the average bureau, in standard deviations. These are differences, not reasons.",
         }
 
     # Refit without this bureau and predict it from the others.

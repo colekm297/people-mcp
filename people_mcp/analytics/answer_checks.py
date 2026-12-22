@@ -177,7 +177,7 @@ def _wrong_wave(prose: str, sources: list[Source]) -> str | None:
 _NUMBER = re.compile(r"(?<![\w.,])[-+−–]?\$?(\d(?:[\d,]*\d)?(?:\.\d+)?)(?![\d,]*(?:st|nd|rd|th)\b)\s*(%|x\b|pp\b|[BMK]\b|billion|million|thousand)?", re.IGNORECASE)
 _SCALE = {"b": (1e9, 1e3), "billion": (1e9, 1e3), "m": (1e6, 1.0), "million": (1e6, 1.0), "k": (1e3,), "thousand": (1e3,)}
 _LABEL_KEYS = ("name", "sub_agency", "department", "major_function", "series_name", "factor_label", "month_label", "label")
-_ROW_LISTS = ("rows", "drivers", "contributions", "bins", "top_y_outliers", "top_residual_outliers", "deltas_2022_to_2024",
+_ROW_LISTS = ("rows", "drivers", "relationships", "contributions", "profile", "bins", "top_y_outliers", "top_residual_outliers", "deltas_2022_to_2024",
               "top_automated_tasks", "top_augmented_tasks")
 _TOP = re.compile(r"\b(?:the|its|their|federal|overall)\s+(?:\w+\s+){0,2}?(highest|largest|biggest|most|greatest|steepest|sharpest|lowest|smallest|fewest|least)\b"
                   r"|\b(highest|largest|lowest|smallest)\b", re.IGNORECASE)
@@ -228,7 +228,7 @@ class _Mention(NamedTuple):
 _SERVICE = re.compile(r"^(?:the |united states |u\.s\. |us )+")
 
 
-def _spoken_forms(name: str) -> Iterator[str]:
+def spoken_forms(name: str) -> Iterator[str]:
     """How a name is written in prose: without "United States" or its acronym, or as the acronym alone."""
     full = _norm(name)
     acronym = re.search(r"\(([A-Z][A-Z0-9]{2,})\)", name)
@@ -239,8 +239,13 @@ def _spoken_forms(name: str) -> Iterator[str]:
         yield form
 
 
-@lru_cache(maxsize=4096)
-def _name_pattern(name: str) -> re.Pattern[str]:
+def plain_name(name: str) -> str:
+    """The shortest spoken form, for looking a name up."""
+    return list(spoken_forms(name))[-1]
+
+
+@lru_cache(maxsize=8192)
+def name_pattern(name: str) -> re.Pattern[str]:
     words = [r"(?:and|&)" if w == "and" else re.escape(w).replace("'", "['’]") for w in name.split()]
     return re.compile(r"(?<!\w)" + r"[\s*_]+".join(words) + r"s?(?!\w)", re.IGNORECASE)
 
@@ -265,7 +270,7 @@ class _Table:
                 self.rows.setdefault(label, []).append(row)
                 self.columns.update(row)
                 known = [label, short_name(label), *aliases.get(str(row.get("code") or row.get("sub_agency_code") or row.get("department_code") or ""), [])]
-                for form in (f for name in known for f in _spoken_forms(name)):
+                for form in (f for name in known for f in spoken_forms(name)):
                     if len(form) > 1:
                         self.names.setdefault(form, label)
             self.totals.update(_dict(result.get("totals")))
@@ -287,7 +292,7 @@ class _Table:
         """Rows named in a sentence, where they are named. Longest names match first, so Defense is not found inside Defense Logistics Agency."""
         text, found = sentence, []
         for name in sorted(self.names, key=len, reverse=True):
-            for m in _name_pattern(name).finditer(text):
+            for m in name_pattern(name).finditer(text):
                 found.append(_Mention(m.start(), m.end(), self.names[name]))
                 text = text[:m.start()] + "\0" * (m.end() - m.start()) + text[m.end():]
         return sorted(found)
@@ -345,11 +350,15 @@ _OTHER_BODY = re.compile(
     r"Corps|Activity|Fleet|Systems?|Forces?|Guard|Division)\b|\b(?!DRP|OPM|FEVS|RIFs?|STEM|EEI|SES|FY|CI|SD|USD)[A-Z][A-Z0-9]{2,}\b")
 
 
+_ASIDE = re.compile(r"\b(?:after|behind|besides|unlike|outside|excluding|except|following|beyond|like|than)\s+(?:the\s+)?[*_]*$", re.IGNORECASE)
+
+
 def _runs(sentence: str, mentions: list[_Mention]) -> list[tuple[int, int, list[str]]]:
     """Names listed together, as one group each."""
     runs: list[tuple[int, int, list[str]]] = []
     for m in mentions:
-        if runs and _LISTED.match(sentence[runs[-1][1]:m.start]):
+        aside = runs and "," in sentence[runs[-1][1]:m.start] and _ASIDE.search(sentence[:runs[-1][0]])  # "After the IRS, TSA and ..."
+        if runs and not aside and _LISTED.match(sentence[runs[-1][1]:m.start]):
             start, _, labels = runs[-1]
             runs[-1] = (start, m.end, labels if m.label in labels else [*labels, m.label])
         else:
@@ -461,7 +470,13 @@ def row_errors(
 
 # A sentence that goes on about the name before it: "It lost 24,189", or a nested "- Net change: -24,189".
 _STILL = re.compile(r"\s*(?:[-*•]\s+)?[*_]*(?:(?:it|its|the (?:bureau|agency|department|command))\b|(?:net change|headcount|hires|separations|exits|quits|buyouts?)[*_]*:)", re.IGNORECASE)
+_SHARED_FIGURE = re.compile(r"\bfrom\s+\*{0,2}[-\u2212$\d]|\b(?:between|combined|together|total|led|behind|than|versus|vs|compared|gap|difference|average|up to|as (?:high|much|many) as|range\w*|respectively|near|outside|excluding|except|unlike|besides|after|followed)\b", re.IGNORECASE)
 _AT_LEAST = re.compile(r"\b(?:over|more than|at least|above|exceed\w*|upwards of)\s+\*{0,2}[-\u2212]?\$?$", re.IGNORECASE)
+
+
+def has_figures(prose: str) -> bool:
+    """Whether an answer states anything a tool should back. "These 7 departments" and years do not."""
+    return any(not _trivial(m) for m in _NUMBER.finditer(prose))
 
 
 _LEVEL = re.compile(r"95%\s+(?:bootstrap\s+)?(?:range|interval|confidence|CI)\b", re.IGNORECASE)  # not a finding
@@ -525,7 +540,16 @@ def _figure_errors(
             errors.append(_Error(sentence, f"{m[0].strip()} is not a monthly average a tool returned. Use monthly_average, or leave it out.", None))
             continue
         owners = table.owners(shown, unit)
-        if hedged or not subjects or not owners or set(owners) & set(subjects):
+        if hedged or not subjects or not owners:
+            continue
+        if set(owners) & set(subjects):
+            lone = len(subjects) > 1 and sum(claims[j][0] == subjects and (x[2] or "") == unit for j, x in enumerate(found)) == 1
+            others = [s for s in subjects if s not in owners] if lone else []
+            key = next(iter(owners[next(s for s in subjects if s in owners)]))
+            listed = any(run[2] == subjects for run in _runs(sentence, mentions))
+            if others and listed and not settled and not _SHARED_FIGURE.search(sentence) and all(isinstance(table.rows[s][0].get(key), (int, float)) for s in others):
+                errors.append(_Error(sentence, f"{m[0].strip()} on {key} is only {short_name(next(s for s in subjects if s in owners))}. "
+                                     + " ".join(f"{short_name(s)} is {table.rows[s][0][key]:,}." for s in others) + " Give each its own figure.", None, False))
             continue
         in_order = settled and len(subjects) == 1 and len(everyone) > 1
         if not in_order and (stranger or any(o not in subjects and table.hinted(o, clause, short_name) for o in owners)):
@@ -629,6 +653,9 @@ _SAYS_NO = re.compile(
     r"\b(?:not|n't|cannot|no better|worse than|never)\b[^.\n]{0,80}\b(?:predict\w*|guess\w*|forecast\w*)|\bno\b[^.\n]{0,40}\bpredict\w*|\bnot predictive\b|"
     r"\bfails? to predict|\bpredict\w*[^.\n]{0,60}\bno better", re.IGNORECASE)
 _WHO = re.compile(r"\bwho\b|\b(?:which|what)\s+(?:kinds? of\s+)?(?:employees|people|staff|workers|individuals)\b|\bflight risks?\b|\bindividuals?\b", re.IGNORECASE)
+_WHO_WILL = re.compile(
+    r"\bflight risks?\b|\b(?:who|which (?:employees|people|staff|workers|individuals))\b[^?.]{0,40}\b(?:will|might|may|likely|about to|going to|at risk|planning)\b", re.IGNORECASE)
+_NOBODY = "This data has no named or individual employees, and nothing here can say who will leave."
 _NOT_PEOPLE = re.compile(r"\b(?:which|individual|specific|who)\b[^.\n]{0,40}\b(?:people|employees?|staff|quits?|person)\b|\bnot (?:a )?(?:person|people|employees|individuals)\b|\bbureaus?, not\b", re.IGNORECASE)
 
 
@@ -674,8 +701,8 @@ def _missing_verdict(prose: str, sources: list[Source]) -> tuple[str, bool] | No
                 return result["verdict"], True
         elif name == "run_threshold_analysis" and result.get("shape") == "no_clear_pattern" and not _NO_PATTERN.search(prose):
             return result["summary"], True
-        elif name == "run_bureau_diagnostic" and result.get("profile_note") and not _NO_REASON.search(prose):
-            return result["profile_note"], False
+        elif name == "run_bureau_diagnostic" and result.get("reason_note") and not _NO_REASON.search(prose):
+            return result["reason_note"], False
         elif name == "query_bureau_scatter" and line.get("reading") and line["r_low"] <= 0 <= line["r_high"] and not _UNSURE.search(prose):
             return line["reading"], False
     return None
@@ -701,6 +728,20 @@ def _sizes_hidden_cells(prose: str, sources: list[Source], asked: str = "") -> l
     if not (any(r.get("cells_suppressed") for _, _, r in sources) or _ABOUT_HIDDEN.search(asked)):
         return []
     return [s for s in _sentences(prose) if _SMALL_CLAIM.search(s) and not _WHOLE_RULE.search(s)]
+
+
+_REST_ZERO = re.compile(
+    r"(\b(?:all (?:the )?other|every other|the (?:rest|others|remaining)|remaining|other (?:tracked )?\w* ?(?:bureaus|departments|agencies|functions|groups|offices))\b[^.;\n]*?)"
+    r"(\b(?:recorded|reported|had|saw|made|registered|show(?:ed)?|with|at)\s+\*{0,2}(?:0|zero|none|no)\b\*{0,2})(?!\s*(?:or|\())", re.IGNORECASE)
+
+
+def _hidden_called_zero(prose: str, sources: list[Source]) -> list[str]:
+    """"All other bureaus recorded 0", when some of their values are hidden."""
+    return [s for s in _sentences(prose) if _REST_ZERO.search(s)] if any(r.get("cells_suppressed") for _, _, r in sources) else []
+
+
+# "a 35% chance of random variation", for how often shuffled bureaus look this uneven
+_CHANCE = re.compile(r"\*{0,2}(\d+(?:\.\d+)?%)\*{0,2}\s+(?:chance|probability|likelihood)\b(?:\s+(?:of|that)\b[^.,;()\n]*)?", re.IGNORECASE)
 
 
 def _neutral(sentence: str) -> str | None:
@@ -737,7 +778,30 @@ def problems(
             *claims[:4],
             *(["Do not say how many people a hidden value covers. Some cover more than 5 and are hidden so another cannot be worked out. "
                'Write "hidden to protect small groups".'] if _sizes_hidden_cells(prose, sources, asked) else []),
+            *(["Some of the other values are hidden, not zero. Say the rest are zero or hidden."] if _hidden_called_zero(prose, sources) else []),
+            *([skipped] if (skipped := _skipped_in_ranking(prose, sources, short_name, aliases, asked)) else []),
             *list(dict.fromkeys(found))[:5]]
+
+
+_ASKS_RANKING = re.compile(r"\b(?:most|highest|largest|biggest|top|greatest|worst|lowest|fewest|smallest|least|fastest|steepest)\b", re.IGNORECASE)
+
+
+def _skipped_in_ranking(
+    prose: str, sources: list[Source], short_name: Callable[[str], str], aliases: dict[str, list[str]], asked: str,
+) -> str | None:
+    """A bureau left out of the middle of a "who lost the most" list, so the next one reads as if it came next."""
+    if not _ASKS_RANKING.search(asked):
+        return None
+    for source in reversed(sources):
+        rows, key = source[2].get("rows") or [], (source[1] or {}).get("sort_by")
+        order = [r for r in rows if isinstance(r, dict) and isinstance(r.get(key), (int, float)) and r.get("name")]
+        if len(order) < 4 or sorted((r[key] for r in order), reverse=order[0][key] > order[-1][key]) != [r[key] for r in order]:
+            continue
+        named = set(_Table([source], short_name, aliases).named(prose))
+        for rank, row in enumerate(order[:len(named) - 1]):
+            if row["name"] not in named and any(r["name"] in named for r in order[rank + 1:]):
+                return f"{short_name(row['name'])} is number {rank + 1} on {key} at {row[key]:,} and is missing from the list. Add it, or drop the ones after it."
+    return None
 
 
 def count_errors(
@@ -768,6 +832,10 @@ def settle(
         prose = _swap(prose, sentence, _neutral(sentence) or "")
     if sized and not re.search(r"to protect small groups", prose):
         prose = f"{prose.rstrip()}\n\n{_HIDDEN_NOTE}"
+    for sentence in _hidden_called_zero(prose, sources):
+        prose = prose.replace(sentence, _REST_ZERO.sub(lambda m: f"{m[1]}{m[2]} or a value hidden to protect small groups", sentence))
+    if any(name == "run_threshold_analysis" for name, _, _ in sources):
+        prose = _CHANCE.sub(r"\1 of random shuffles look this uneven", prose)
     verdict = _missing_verdict(prose, sources)
     if not _sentences(prose) and not verdict:
         return "I couldn't verify those figures. Please narrow the question."
@@ -775,7 +843,9 @@ def settle(
         prose = f"Layoffs, meaning reductions in force, came to **{layoffs:,}**.\n\n{prose}"
     if verdict:
         prose = f"{verdict[0]}\n\n{prose}" if verdict[1] else f"{prose.rstrip()}\n\n{verdict[0]}"
-    if _WHO.search(asked) and not _NOT_PEOPLE.search(prose):
+    if _WHO_WILL.search(asked) and not _NOT_PEOPLE.search(prose):
+        prose = f"{_NOBODY}\n\n{prose}"
+    elif _WHO.search(asked) and not _NOT_PEOPLE.search(prose):
         if note := next((r["unit_note"] for r in _model_results(sources) if r.get("unit_note")), None):
             prose = f"{prose.rstrip()}\n\n{note}"
     if "$" not in prose:  # the pay caveat only belongs to an answer that shows pay

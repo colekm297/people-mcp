@@ -363,7 +363,8 @@ def test_offline_answers_about_exits_claim_no_cause(client):
 
 def test_a_correct_first_draft_beats_a_rewrite_that_breaks_it(client, monkeypatch):
     """"Fell by 15,898 and 10,489" came back from a correction as "10,489 and 10,489"."""
-    right = ("The United States Army Futures Command and U.S. Army Training and Doctrine Command fell by 15,898 and 10,489 from August 2025 to September 2026.")
+    right = ("After the IRS, the United States Army Futures Command and U.S. Army Training and Doctrine Command fell by 15,898 and 10,489 "
+             "from August 2025 to September 2026.")
     asked = call("query_workforce_summary", window="13m", group_by="sub_agency", sort_by="net_change", sort_order="asc", limit=10)
     body, seen = run_agent(client, monkeypatch, asked, {"text": right}, message="Which bureaus lost the most people?")
     assert len(seen) == 2 and right[:-1] in body["answer_markdown"]  # no correction is asked for
@@ -379,3 +380,34 @@ def test_tool_results_with_hidden_cells_say_so_neutrally(client, monkeypatch):
                            {"text": wrong}, {"text": wrong}, message="Which Commerce bureaus had layoffs?")
     assert "hidden to protect small groups" in json.dumps(seen[1])
     assert "fewer than 5" not in body["answer_markdown"] and "hidden to protect small groups" in body["answer_markdown"]
+
+
+# --- bureaus by name -------------------------------------------------------------------------------------
+
+def test_a_bureau_can_be_asked_for_by_name(client, engine, monkeypatch):
+    names = ["Army Futures Command", "Army Training and Doctrine Command", "Naval Facilities Engineering Command"]
+    question = f"Compare the headcount change at {names[0]}, {names[1]} and {names[2]}."
+    text = f"{names[0]}, {names[1]} and {names[2]} fell by 15,898, 10,489 and 10,192 from August 2025 to September 2026."
+    body, seen = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m", group_by="sub_agency", sub_agencies=names), {"text": text}, message=question)
+    assert body["answer_markdown"].startswith(text) and len(seen) == 2
+    # Offline, "Engineering" and "Facilities" in a bureau's name are not job functions.
+    monkeypatch.undo()
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    offline = client.post("/api/chat", json={"message": question}).json()
+    assert "Engineering & Architecture" not in offline["answer_markdown"]
+    assert {p["x"] for v in offline["visuals"] for s in v["series"] for p in s["points"]} >= {"Army Training and Doctrine Command", "Naval Facilities Engineering Command"}
+
+
+def test_an_unknown_or_outside_bureau_name_is_not_an_empty_answer(engine):
+    analyst = chat.ConversationalAnalyst(engine, None)
+    with pytest.raises(ValueError, match="Close names: army futures command"):
+        analyst._query(get_role("enterprise_analyst"), "query_workforce_summary", {"sub_agencies": ["Army Future Command"]})
+    for name in ("Internal Revenue Service", "TR93", "No Such Bureau"):
+        with pytest.raises(chat.AnalyticsAccessDenied):
+            analyst._query(get_role("noaa_manager"), "query_workforce_summary", {"sub_agencies": [name]})
+
+
+def test_an_answer_without_figures_is_not_sent_to_fetch_some(client, monkeypatch):
+    prose = "These models cannot identify which individual employees across these 7 federal departments might leave."
+    body, seen = run_agent(client, monkeypatch, {"text": prose}, message="So which employees are a flight risk?")
+    assert body["answer_markdown"] == prose and len(seen) == 1

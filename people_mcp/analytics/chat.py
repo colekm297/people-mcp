@@ -1,6 +1,7 @@
 """Gemini tool-calling analyst with governed, refreshable visuals and an offline fallback."""
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import os
@@ -982,7 +983,7 @@ class ConversationalAnalyst:
                     raise ValueError("Missing Gemini response")
                 if any(v["kind"] == "table" for v in turn.visuals):
                     prose = re.sub(r"(?m)^\s*\|.*\|\s*$", "", prose).strip() or turn.visuals[-1]["title"]
-                if not turn.sources and not turn.denied and re.search(r"\d", prose):
+                if not turn.sources and not turn.denied and answer_checks.has_figures(prose):
                     if step >= 2:
                         return turn.finish("I couldn't verify those figures. Please narrow the question.", [])
                     contents.extend([content, {"role": "user", "parts": [{"text":
@@ -1122,8 +1123,7 @@ class ConversationalAnalyst:
                 turn.sql.append(args.get("sql", ""))
             return {"error": str(exc)[:1200]}
 
-    @staticmethod
-    def _with_sidebar_filters(turn, name, args):
+    def _with_sidebar_filters(self, turn, name, args):
         """Fill in what the question or the sidebar settles and the model left out."""
         fields = _PARAMETERS.get(name, {}).get("properties", {})
         if name == "query_workforce_summary" and not args.get("group_by"):
@@ -1132,7 +1132,7 @@ class ConversationalAnalyst:
                 args["group_by"] = "sub_agency"
             elif re.search(r"\bjob functions?\b|\bfunctions\b", wanted):
                 args["group_by"] = "major_function"
-        asked = _extract_entities(turn.asked)
+        asked = self._entities(turn.asked)
         chosen = {k: str(turn.filters.get(k) or "").strip() for k in ("window", "department", "major_function")}
         if chosen["window"] in _WINDOWS and "window" in fields and not asked["window_explicit"]:
             args["window"] = chosen["window"]
@@ -1151,6 +1151,35 @@ class ConversationalAnalyst:
         if failed:
             raise (AnalyticsAccessDenied if result["access_denied"] else ValueError)(result["error"])
         return result
+
+    def _bureau_code(self, role, bureau):
+        """A bureau's code from its code or its name. An unknown name gets the closest ones back, not an empty result."""
+        with self.engine._connect() as con:
+            if bureau.strip().upper() in self.engine._sub_to_dept(con):
+                return bureau.strip().upper()
+        names = {**self.engine.bureau_names(), **{alias: code for alias, (code, _) in BUREAU_ALIASES.items()}}
+        form = answer_checks.plain_name(bureau)
+        if form in names:
+            return names[form]
+        if role.scope_value:
+            return bureau  # outside the role's bureau, so the scope check refuses it
+        close = difflib.get_close_matches(form, names, n=5, cutoff=0.6)
+        raise ValueError(f"No bureau is called '{bureau}'." + (f" Close names: {'; '.join(close)}." if close else " Use group_by=sub_agency to list bureaus."))
+
+    def _entities(self, text):
+        """What a question names. A bureau's full name wins over a job function with the same words in it."""
+        found = _extract_entities(text)
+        rest = text
+        for name, code in sorted(self.engine.bureau_names().items(), key=lambda item: len(item[0]), reverse=True):
+            pattern = answer_checks.name_pattern(name)
+            if len(name.split()) > 1 and pattern.search(rest):
+                rest = pattern.sub(" ", rest)
+                if code not in found["sub_agencies"]:
+                    found["sub_agencies"].append(code)
+        if rest != text:
+            left = _extract_entities(rest)
+            found.update(functions=left["functions"], departments=left["departments"])
+        return found
 
     def _query(self, role, name, args):
         if name not in _PARAMETERS or name == "attach_visual":
@@ -1196,6 +1225,10 @@ class ConversationalAnalyst:
                 else:
                     norm_depts.append(ds)
             kwargs["departments"] = norm_depts
+        if isinstance(kwargs.get("sub_agencies"), list):
+            kwargs["sub_agencies"] = [self._bureau_code(role, str(b)) for b in kwargs["sub_agencies"]]
+        if isinstance(kwargs.get("sub_agency_code"), str):
+            kwargs["sub_agency_code"] = self._bureau_code(role, kwargs["sub_agency_code"])
         for key, value in kwargs.items():
             spec = params["properties"].get(key)
             if not spec:
@@ -1240,7 +1273,7 @@ class ConversationalAnalyst:
         if result.get("cells_suppressed"):
             result["hidden_note"] = (
                 "Blank values are hidden to protect small groups. Some are larger and hidden only so another cannot be worked out, "
-                "so do not say how many people any of them covers.")
+                "so do not say how many people any of them covers. A blank is not a zero.")
         return result
 
     def _attach(self, turn, args):
@@ -2109,7 +2142,7 @@ class ConversationalAnalyst:
         if q == raw_q and (hint := re.search(r'Follow-up to: "(.*)"\. Answer about', _followup_hint(raw_q, history), re.DOTALL)):
             q = f"{raw_q} ({hint[1]})"
         low = q.lower()
-        ent = _extract_entities(q)
+        ent = self._entities(q)
 
         f = filters if isinstance(filters, dict) else {}
         f_dept = str(f.get("department") or "").strip().upper()

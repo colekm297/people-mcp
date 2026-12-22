@@ -153,6 +153,7 @@ ARMY = "Army Futures Command and Army Training and Doctrine Command"
     "The IRS lost 24,189, followed by Army Futures Command at 15,898 and the Forest Service at 4,066.",
     "Losses were 24,189 at the IRS, 15,898 at Army Futures Command and 4,066 at the Forest Service.",
     "The IRS fell more than TSA, by 24,189.",
+    f"After the IRS, {ARMY} fell by 15,898 and 10,489.",
     "The IRS lost 24,189 employees, more than the 6,761 at TSA.",
     "Both the IRS and TSA lost over 6,000 people, 30,950 combined.",
     "Losses ranged from 4,066 to 24,189 at the Forest Service and the IRS.",
@@ -173,6 +174,7 @@ def test_figures_beside_their_own_names_are_left_alone(prose):
     ("The IRS lost 24,189, followed by Army Futures Command at 10,489 and the Forest Service at 4,066.", "Army Futures Command at 15,898"),
     ("Losses were 24,189 at the IRS, 4,066 at Army Futures Command and 15,898 at the Forest Service.",
      "24,189 at the IRS, 15,898 at Army Futures Command and 4,066 at the Forest Service"),
+    (f"After the IRS, {ARMY} fell by 10,489 and 10,489.", "fell by 15,898 and 10,489."),
     ("The IRS (6,761) and TSA (24,189) lost the most.", "The IRS (24,189) and TSA (6,761) lost the most."),
     ("**IRS:** Headcount fell sharply. It lost 6,761 people.", "It lost 24,189 people."),
     ("- **TSA**\n  - Net change: 15,898", "- Net change: 6,761"),
@@ -181,6 +183,25 @@ def test_a_right_figure_beside_the_wrong_name_is_put_right(wrong, right):
     assert corrections(wrong, source(rows=BUREAUS))
     out = settle(wrong, source(rows=BUREAUS))
     assert right in out and corrections(out, source(rows=BUREAUS)) == []
+
+
+def test_one_figure_is_not_given_to_two_names():
+    both = "Army Futures Command and Army Training and Doctrine Command now have 147 employees."
+    assert corrections(both, source(rows=BUREAUS)) == [
+        "147 on headcount is only United States Army Futures Command. Army Training and Doctrine Command is 4,222. Give each its own figure."]
+    assert "147" in settle(both, source(rows=BUREAUS))  # worth asking about, not worth deleting
+    assert corrections("The IRS and TSA lost up to 24,189.", source(rows=BUREAUS)) == []
+
+
+def test_a_ranking_does_not_skip_a_bureau():
+    ranked = [("query_workforce_summary", {"sort_by": "net_change"}, source(rows=BUREAUS)[0][2])]
+
+    def problems(prose):
+        return checks.problems(prose, ranked, _short_name, _ENTITY_ALIASES, "", "Which bureaus lost the most people?")
+
+    listed = f"The IRS lost 24,189, {ARMY} lost 15,898 and 10,489"
+    assert any("Naval Facilities Engineering Command is number 4 on net_change" in p for p in problems(f"{listed}. TSA lost 6,761 and the Forest Service 4,066."))
+    assert problems(f"{listed}. Naval Facilities Engineering Command lost 10,192.") == problems(f"{listed}.") == []
 
 
 def test_a_drop_missing_from_the_records_is_not_blamed_on_exits():
@@ -284,6 +305,17 @@ def test_a_weak_fit_is_called_weak():
     assert "increases" not in settle("The fit is weak. Leadership trust increases buyouts by 0.31 pp per SD.", WEAK)
 
 
+def test_the_share_of_shuffles_is_not_the_chance_a_pattern_is_random():
+    curve = [("run_threshold_analysis", {}, {"ok": True, "bins": [], "shape": "no_clear_pattern", "chance_of_groups_this_far_apart": 0.35, "summary": "35%"})]
+    assert settle("There is no clear pattern (**35%** chance of random variation).", curve) == "There is no clear pattern (35% of random shuffles look this uneven)."
+
+
+def test_flight_risk_questions_are_told_nobody_is_identifiable():
+    out = checks.settle("Defense has 668,724 employees as of September 2026.", source(), _short_name, _ENTITY_ALIASES, "", "So which employees are a flight risk?")
+    assert out.startswith("This data has no named or individual employees")
+    assert not checks.has_figures("These 7 departments cannot be used to name anyone in 2026.") and checks.has_figures("It lost 24,189.")
+
+
 def test_a_question_about_who_is_told_the_data_are_bureaus():
     def answer(asked, prose=VERDICT):
         return checks.settle(prose, FAILED, _short_name, _ENTITY_ALIASES, "", asked)
@@ -299,8 +331,8 @@ def test_quartiles_scatters_and_bureau_comparisons_carry_their_verdict():
     assert settle("Workload shows no tipping point.", curve) == "Workload shows no tipping point."
     line = {"r": -0.1, "r_low": -0.3, "r_high": 0.1, "reading": "The range includes zero, so this does not show a relationship."}
     assert settle("Higher trust goes with fewer quits.", [("query_bureau_scatter", {}, {"trendline": line})]).endswith(line["reading"])
-    bureau = [("run_bureau_diagnostic", {}, {"ok": True, "supports_factor_list": False, "profile": [], "profile_note": "These are differences, not reasons."})]
-    assert settle("Census has fewer permanent staff than the average bureau.", bureau).endswith("not reasons.")
+    bureau = [("run_bureau_diagnostic", {}, {"ok": True, "supports_factor_list": False, "profile": [], "reason_note": "The model cannot say why."})]
+    assert settle("Census has fewer permanent staff than the average bureau.", bureau).endswith("cannot say why.")
 
 
 def test_cause_words_outside_the_model_tools_are_not_policed():
@@ -324,6 +356,13 @@ def test_an_answer_never_says_how_many_people_a_hidden_value_covers(claim, left)
     assert any("hidden value covers" in c for c in corrections(prose, HIDDEN))
     out = settle(prose, HIDDEN)
     assert left in out and "5 " not in out.replace("5,022 ", "") and "five" not in out
+
+
+def test_a_hidden_value_is_not_called_zero():
+    prose = "Health and Human Services had 335 layoffs by September 2026, and all other departments recorded **0**."
+    assert any("hidden, not zero" in c for c in corrections(prose, HIDDEN))
+    assert "recorded **0** or a value hidden to protect small groups" in settle(prose, HIDDEN)
+    assert not any("hidden, not zero" in c for c in corrections(prose))
 
 
 def test_the_hiding_rule_can_be_explained_whole():

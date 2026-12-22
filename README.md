@@ -20,7 +20,7 @@ Try it live at **[federal-brief-322973044211.us-central1.run.app](https://federa
   - **Enterprise Analyst:** All 7 departments (1.18M active employees), full pay visibility.
   - **HRBP (U.S. Census Bureau):** Scoped strictly to Census (`CM63`), pay visible; cross-agency requests are refused before query execution.
   - **Manager (NOAA):** Scoped strictly to NOAA (`CM54`), compensation redacted or refused.
-- **Charts, CSV export & pinned dashboard:** SVG charts (ranked bars, diverging change bars, multi-line trends, driver attribution with confidence intervals, bureau scatters), CSV downloads re-run under the active role, a **How this was calculated** drawer, and a **Dashboard** tab where pinned visuals re-run when you switch roles and show no data if the new role is refused.
+- **Charts, CSV export & pinned dashboard:** SVG charts (ranked bars, diverging change bars, multi-line trends, survey-score correlations with 95% ranges, bureau scatters), CSV downloads re-run under the active role, a **How this was calculated** drawer, and a **Dashboard** tab where pinned visuals re-run when you switch roles and show no data if the new role is refused.
 - **Prompt Library & Filters:** Searchable 34-prompt library organized by outcome, voice input, conversation history panel, and global time-period / department / function / workforce-cut filters.
 
 ### Three-Layer Analytics Architecture
@@ -38,7 +38,7 @@ chat.py              Multi-turn tool-calling Gemini analyst (hard $5/mo ledger c
   |
   +--> Layer 1: engine.py + registry.py   Pre-aggregated DuckDB monthly & snapshot cubes (1m/3m/6m/12m/13m/Q4-Q3)
   +--> Layer 2: governed_sql              Read-only SQL restricted STRICTLY to atomic views (zero cube double-agg)
-  +--> Layer 3: drivers.py                Quarterly hierarchical ridge driver models + LOO bureau diagnostics
+  +--> Layer 3: drivers.py                Bureau factor model judged on held-out bureaus, quartile and bureau comparisons
   |
   +--> governance.py  Deterministic role & org-scope predicates + per-measure n < 5 primary/secondary suppression
   +--> semantic.py    Metric formulas, OPM/FEVS caveats (DRP, redacted DoD/DHS pay), prompt library
@@ -51,12 +51,12 @@ data/analytics.duckdb  Read-only warehouse (OPM EHRI Status & Dynamics + FEVS 20
 Key design choices:
 - **Atomic-only custom SQL:** Pre-built analytical tools query fast pre-aggregated DuckDB cubes. When the AI writes custom read-only SQL for an edge-case slice, the SQL allowlist exposes *only* employee-level and event-level atomic views (`v_emp_latest`, `v_emp_start`, `v_emp_active`, `v_accessions`, `v_separations`, `v_fevs_*`, `v_ai_tasks`). Summary cubes are excluded, so custom SQL cannot take a median of medians or an average of rates from them.
 - **Custom SQL is rewritten before it runs:** The query's own column names are not trusted. The server parses it, requires employee and event rows to be aggregated, refuses functions that can return one person's value (`MIN`, `MAX`, lists), blanks any aggregate fed by fewer than 5 people, and stops queries after 15 seconds.
-- **Single source of truth (`registry.py`):** Dimensions, workforce cuts, and time windows are defined once and flow through cube generation, query execution, driver models, semantic definitions, and UI pickers.
-- **Statistics:** Driver models report both in-sample and cross-validated R² and avoid causal claims from observational data.
-- **Answers are checked against their tables:** Before a model answer is shown, the server compares its figures, rankings and dates with the results of that turn. A figure from the wrong row, an invented figure or a false "highest" goes back to the model once with the correction, then is repaired or dropped (`answer_checks.py`). Claims without a number are not checked.
-- **Small groups:** Headcounts, event counts, the rates built on them, and pay figures are each checked against the number of people behind them. Under 5 is hidden in prose, charts and CSV. When only one cell in an answer is hidden, the next smallest is hidden too, so a total in the same answer cannot be subtracted back.
+- **Single source of truth (`registry.py`):** Dimensions, workforce cuts, and time windows are defined once and flow through cube generation, query execution, factor models, semantic definitions, and UI pickers.
+- **Statistics:** A ridge model asks whether 2024 survey scores and workforce traits line up with later exits across 86 bureaus. It is judged only on bureaus it has not seen: 5-fold cross-validation over 40 shuffles with the penalty chosen inside each training fold, the same again without the most extreme bureau, and whole departments held out. It lists factors only when all three beat guessing the average. **For the government as a whole, none of the four outcomes passes in any of the eight time windows** (voluntary quits over the full period: cross-validated R² -0.02, against 0.21 in-sample), so the app says so and shows each score's own correlation with a 95% range and a correction for testing all 19. Quartile comparisons are tested against shuffled bureaus and are never called tipping points. Bureau-level results say nothing about which people quit.
+- **Answers are checked against their tables:** Before a model answer is shown, the server compares its figures, rankings and dates with the results of that turn. A figure beside the wrong name, an invented figure or a false "highest" goes back to the model once with the correction, then is repaired or dropped (`answer_checks.py`). If the rewrite is worse than the first draft, the first draft is used. Cause words and factor rankings are removed from answers about the factor model. Other claims without a number are not checked.
+- **Small groups:** Headcounts, event counts, the rates built on them, and pay figures are each checked against the number of people behind them. Under 5 is hidden in prose, charts and CSV. When only one cell in an answer is hidden, another is hidden too, so a total in the same answer cannot be subtracted back. The app does not say which of the hidden cells is small.
 
-What small-group suppression does not do: each answer is checked on its own. Someone who compares several differently filtered answers can still narrow down a small group. Attribute shares such as manager share, the restructuring score, and the bureau scatter and driver models (bureaus of 100+ employees) are not checked for a small numerator. Stopping that needs query tracking or added noise, which this demo does not have. The source data is public and de-identified.
+What small-group suppression does not do: each answer is checked on its own. Someone who compares several differently filtered answers can still narrow down a small group. Attribute shares such as manager share, the restructuring score, and the bureau scatter and factor models (bureaus of 100+ employees) are not checked for a small numerator. Stopping that needs query tracking or added noise, which this demo does not have. The source data is public and de-identified.
 
 ---
 
@@ -171,7 +171,7 @@ people_mcp/
     registry.py     single source of truth for dimensions, cuts & time periods
     build_db.py     OPM + FEVS + O*NET + AI Index DuckDB warehouse & cube builder
     engine.py       Layer 1 cube queries + Layer 2 atomic-only governed SQL
-    drivers.py      Layer 3 quarterly hierarchical ridge models & LOO diagnostics
+    drivers.py      Layer 3 bureau factor model, quartile and bureau comparisons
     governance.py   deterministic RBAC roles & n < 5 primary/secondary suppression
     semantic.py     metric definitions, caveats & 34-prompt library
     answer_checks.py  compares the model's wording with the turn's tables

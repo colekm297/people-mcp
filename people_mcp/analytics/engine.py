@@ -15,6 +15,7 @@ import duckdb
 from ..config import PROJECT_ROOT
 from ..domain import MIN_CELL, REDACTED
 from ..privacy import suppress_scalar
+from .answer_checks import spoken_forms
 from .drivers import QUARTER_WINDOWS, UNIT_NOTE, compute_driver_attribution, correlation_with_range
 from .governance import (
     ALLOWED_SQL_VIEWS,
@@ -154,6 +155,7 @@ class PeopleAnalyticsEngine:
         self.db_path = db_path or DEFAULT_ANALYTICS_DB
         self.audit_path = audit_path
         self._sub_to_dept_cache: dict[str, str] | None = None
+        self._bureau_names: dict[str, str] | None = None
 
     def _connect(self) -> duckdb.DuckDBPyConnection:
         if not self.db_path.exists():
@@ -167,6 +169,18 @@ class PeopleAnalyticsEngine:
             rows = con.execute("SELECT sub_agency_code, department_code FROM orgs").fetchall()
             self._sub_to_dept_cache = {r[0]: r[1] for r in rows}
         return self._sub_to_dept_cache
+
+    def bureau_names(self) -> dict[str, str]:
+        """Every bureau name as people write it, to its code. Names shared by several departments are left out."""
+        if self._bureau_names is None:
+            with self._connect() as con:
+                rows = con.execute("SELECT DISTINCT sub_agency_code, sub_agency FROM orgs WHERE sub_agency IS NOT NULL").fetchall()
+            seen: dict[str, set[str]] = {}
+            for code, name in rows:
+                for form in spoken_forms(name):
+                    seen.setdefault(form, set()).add(code)
+            self._bureau_names = {form: codes.copy().pop() for form, codes in seen.items() if len(codes) == 1 and len(form) > 2}
+        return self._bureau_names
 
     def _audit(self, role: AnalyticsRole, tool: str, args: dict[str, Any], decision: str, summary: dict[str, Any] | None = None, reason: str | None = None) -> None:
         s = summary or {}
