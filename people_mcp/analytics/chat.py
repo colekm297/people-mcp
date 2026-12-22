@@ -36,8 +36,10 @@ from .taxonomy import MAJOR_FUNCTIONS
 from .governance import AnalyticsAccessDenied, AnalyticsRole, get_role
 from .storage import AnalyticsStore
 
-GEMINI_INPUT_USD_PER_M = 0.15
-GEMINI_OUTPUT_USD_PER_M = 0.60
+# Since 2026-12-01 Google answers gemini-2.5-flash requests with gemini-3.5-flash-lite at its rates
+# (ai.google.dev/gemini-api/docs/deprecations and /pricing, read 2026-12-21). Output includes thinking.
+GEMINI_INPUT_USD_PER_M = 0.30
+GEMINI_OUTPUT_USD_PER_M = 2.50
 GEMINI_MODEL = os.environ.get("PEOPLE_ANALYTICS_GEMINI_MODEL", "gemini-2.5-flash")
 
 DEPT_ALIASES: dict[str, str] = {

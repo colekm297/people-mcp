@@ -2010,3 +2010,17 @@ def test_csv_says_suppressed_when_every_value_in_a_column_is_hidden(client):
         "sql": "SELECT SUM(cnt)::BIGINT AS headcount FROM v_emp_active "
                "WHERE sub_agency_code = 'CM63' AND occupational_series_code = '0610'"}}})
     assert export.text.split() == ["Active", "Employees", "Suppressed"]
+
+
+def test_spend_ledger_charges_the_published_token_price(client, monkeypatch):
+    usage = {"promptTokenCount": 1_000_000, "candidatesTokenCount": 400_000, "thoughtsTokenCount": 600_000}
+
+    def generate(req, **kwargs):
+        reply = {"candidates": [{"content": {"role": "model", "parts": [{"text": "Hello."}]}}], "usageMetadata": usage}
+        return BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(chat.urllib.request, "urlopen", generate)
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test")
+    ask(client, "Hi")
+    # $0.30 per million in, $2.50 per million out including thinking.
+    assert client.get("/api/budget").json()["spent_usd"] == pytest.approx(2.80)
