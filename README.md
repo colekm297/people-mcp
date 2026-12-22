@@ -156,12 +156,12 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 ## Verification & Tests
 
 ```bash
-make test             # full local suite (358 tests; needs both local databases)
-make test-fixture     # CI mode: synthetic data, no download (186 tests, any skip fails the run)
+make test             # full local suite (475 tests; needs both local databases)
+make test-fixture     # CI mode: synthetic data, no download (249 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository.
+CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, the factor model's statistics, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository.
 
 ### Repository Layout
 
