@@ -32,6 +32,10 @@ from .privacy import redact_fields, suppress_scalar, suppress_small_cells
 from .rbac import is_agency_in_scope, is_sub_agency_in_scope, require_pay_access
 
 
+# A group can be large while OPM reports pay for only a few of its people.
+MEDIAN_PAY_SQL = f"case when count(annual_pay) >= {MIN_CELL} then median(annual_pay)::integer end"
+
+
 class WorkforceRepository:
     """Scoped, read-only analytical query layer over the loaded OPM DuckDB."""
 
@@ -186,7 +190,7 @@ class WorkforceRepository:
         gexprs = self._resolve_group_by(group_by)
         where, params = self._build_where(principal, filters)
 
-        pay_sql = ", median(annual_pay)::integer as median_annual_pay" if (include_pay and principal.role.can_see_pay) else ""
+        pay_sql = f", {MEDIAN_PAY_SQL} as median_annual_pay" if (include_pay and principal.role.can_see_pay) else ""
         group_sql = f"group by {', '.join(column_alias(e) for e in gexprs)} " if gexprs else ""
         sql = (
             f"select {self._select_group_sql(gexprs)}sum(cnt)::integer as headcount{pay_sql} "
@@ -475,7 +479,7 @@ class WorkforceRepository:
 
         period = self.resolve_period(as_of)
         where, params = self._build_where(principal, {"sub_agency": units})
-        pay_sql = ", median(annual_pay)::integer as median_annual_pay" if principal.role.can_see_pay else ""
+        pay_sql = f", {MEDIAN_PAY_SQL} as median_annual_pay" if principal.role.can_see_pay else ""
         rows = self._query(
             "select sub_agency_code, sub_agency, sum(cnt)::integer as headcount, "
             "round(median(service_years), 1) as median_service_years, "

@@ -76,3 +76,22 @@ def test_secondary_suppression_note_and_indistinguishable_rows():
     assert suppress_small_cells(rows, "n") == 2
     # Primary and secondary suppressed cells must stay indistinguishable to avoid leaking which cell is < MIN_CELL.
     assert rows[1] == rows[2] == {"n": None, "suppressed": True}
+
+
+def test_median_pay_needs_five_reported_salaries_not_five_people(tmp_path):
+    """Thirty people, one public salary: the median would be that person's pay."""
+    import duckdb
+
+    from people_mcp.rbac import get_principal
+    from people_mcp.repository import WorkforceRepository
+
+    path = tmp_path / "thin.duckdb"
+    with duckdb.connect(str(path)) as con:
+        con.execute("""create table employment as select '202609' as period, 'CM' as agency_code, 'CM63' as sub_agency_code,
+                       case when i < 30 then '0001' else '0002' end as occupational_series_code, 'x' as occupational_series,
+                       case when i = 0 then 253100 when i >= 30 then 70000 + i end as annual_pay, 1 as cnt from range(60) t(i)""")
+        con.execute("create table separations as select '202609' as period")
+        con.execute("create table orgs as select 'CM' as agency_code, 'Commerce' as agency, 'CM63' as sub_agency_code, 'Census' as sub_agency")
+    out = WorkforceRepository(path).headcount(get_principal("census_hrbp"), group_by=["occupation_series"], include_pay=True)
+    pay = {r["occupational_series_code"]: r["median_annual_pay"] for r in out["rows"]}
+    assert pay["0001"] is None and pay["0002"] is not None
