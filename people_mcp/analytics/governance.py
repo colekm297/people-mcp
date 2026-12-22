@@ -699,7 +699,7 @@ def execute_controlled_sql(
         raw_rows = [dict(zip([*col_names, *guard.populations], row)) for row in rows]
         # Raw facts must carry a population for disclosure control. Allow the
         # existing distinct organization-directory lookups without a count.
-        if guard.referenced & _PERSON_VIEWS and not set(col_names) <= _DIRECTORY_COLUMNS:
+        if guard.populations and not set(col_names) <= _DIRECTORY_COLUMNS:  # an inner step already counted its people
             if not re.search(r"\b(count|count_star|sum)\s*\(", low) or not any("INT" in d[1] for d in shape):
                 raise ValueError("Include SUM(cnt)::BIGINT AS headcount for each group.")
         for row in raw_rows:

@@ -191,6 +191,70 @@ def resolve_window(
     return (spec.base_period, spec.start_period, spec.end_period, spec.label)
 
 
+def period_fields(base: str, start: str, end: str) -> dict[str, Any]:
+    """Exact dates behind a windowed answer: which events count and which two snapshots are compared."""
+    events = period_month_name(end) if start == end else f"{period_month_name(start)} to {period_month_name(end)}"
+    return {
+        "period_months": [base, start, end],
+        "period_text": f"Hires and exits dated {events}. Headcount compared at the end of {period_month_name(base)} "
+                       f"and the end of {period_month_name(end)}.",
+    }
+
+
+# Known problems in OPM's month-end Defense headcount files, as (which way they push the gap, what is wrong).
+# They change any comparison that opens or closes on that month.
+_DEFENSE_SNAPSHOT_NOTES: dict[str, tuple[int, str]] = {
+    # 16 Defense components (DD07, DD34, DD12, DD63 and others) drop 10% or more for this month and are back in October.
+    "202509": (-1, "OPM's September 2025 headcount looks about 13,900 short in 16 Defense components: they drop that month and return in October. A decline measured from September 2025 is understated by about that much."),
+    # DD34, DD01, DD06 and ARXF hold about twice their May and July headcount, in repeated rows.
+    "202606": (+1, "OPM's June 2026 headcount file repeats about 13,300 rows for four Defense components, so June looks that much too high."),
+    # data.opm.gov release notes, 1.17.0, November 4, 2026.
+    "202609": (-1, "OPM says about 10,000 Army records are missing from its September 2026 headcount, so September looks that much too low."),
+}
+
+
+# Counted in the raw files: for each month from September 2025 to August 2026, 11% to 57% of its exits came in a
+# later month's file. September 2026 is the newest file, so nothing has been added to it yet.
+RECENT_MONTHS_NOTE = (
+    "The newest months are incomplete. OPM adds late records in later files: every earlier month here gained between "
+    "11% and 57% of its exits after its own file came out, so exits for August and September 2026 will rise."
+)
+
+
+def headcount_data_notes(base: str, end: str, includes_defense: bool) -> list[str]:
+    """Problems in the source files behind the two snapshots being compared."""
+    return [_DEFENSE_SNAPSHOT_NOTES[p][1] for p in (base, end) if includes_defense and p in _DEFENSE_SNAPSHOT_NOTES]
+
+
+def reconcile_headcount(
+    *, net_change: int, hires: int, separations: int, base: str, end: str, includes_defense: bool, by_bureau: bool,
+) -> dict[str, Any]:
+    """Set recorded hires and exits beside the real headcount change, with the gap and a plain reason.
+
+    The two come from different OPM files. Status counts who is in pay status on the last day of the month.
+    Dynamics lists the personnel actions processed. They arrive late and leave out moves between bureaus.
+    """
+    flow = hires - separations
+    gap = net_change - flow
+    moved = "did not change" if net_change == 0 else f"{'rose' if net_change > 0 else 'fell'} by {abs(net_change):,}"
+    text = f"Recorded hires minus recorded exits is {flow:+,}, and headcount {moved}."
+    if gap:
+        if base == "202509" and gap < 0:
+            # Across 70 bureaus, September deferred resignations track October's unexplained drop (r = 0.92).
+            reason = ("Part of it is timing: people whose last day was September 30, 2025 are still in that month's "
+                      "headcount and drop out in October without an October exit record.")
+        else:
+            pushes = [note for month, sign in ((base, -1), (end, +1)) if includes_defense
+                      for direction, note in [_DEFENSE_SNAPSHOT_NOTES.get(month, (0, ""))] if direction * sign * gap > 0]
+            if not pushes and end == "202609" and gap < 0:
+                pushes = ["OPM is still adding late exit records for the newest months."]
+            unrecorded = "Moves between bureaus and staff" if by_bureau else "Staff"
+            reason = f"One known cause: {pushes[0]}" if pushes else (
+                f"OPM does not say why. {unrecorded} going on or off pay status change headcount without a hire or exit record.")
+        text += f" The other {gap:+,} is not in OPM's hire and exit records for these dates. {reason}"
+    return {"recorded_net_flow": flow, "change_not_in_records": gap, "reconciliation": text}
+
+
 def driver_quarter_windows() -> dict[str, tuple[str, str, str]]:
     """Build QUARTER_WINDOWS mapping for Layer 3 driver models directly from TIME_PERIODS."""
     out: dict[str, tuple[str, str, str]] = {}

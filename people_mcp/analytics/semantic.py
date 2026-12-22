@@ -156,7 +156,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "id": "involuntary_rif_rate",
                 "name": "Involuntary & RIF Separation Rate",
                 "source": "OPM Separations & Employment",
-                "definition": "Reductions in Force (layoffs) and involuntary terminations divided by average headcount.",
+                "definition": "Terminations, expired appointments and Reductions in Force (layoffs) divided by average headcount. Layoffs are a small part: 380 of 16,001 across the seven departments from September 2025 to September 2026.",
                 "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": [],
             },
@@ -195,7 +195,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "id": "backfill_ratio",
                 "name": "Backfill / Replacement Ratio",
                 "source": "OPM Accessions & Separations",
-                "definition": "Total new hires divided by total separations; values below 1.0 indicate contraction by attrition.",
+                "definition": "Total new hires divided by total separations; values below 1.0 mean fewer recorded hires than exits. Headcount can still move differently, because the two come from separate OPM files.",
                 "denominator": "Total separations over the selected period window",
                 "caveats": ["drp_accounting"],
             },
@@ -744,7 +744,7 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
     "headcount_change": {
         "term": "Active Headcount & Net Change",
         "meaning": "Total active civilian employees on federal payroll in the ending snapshot (September 2026) compared to the starting snapshot (August 2025 for the full 13-month window).",
-        "formula": "Net Change (%) = (Ending Employees − Starting Employees) ÷ Starting Employees × 100",
+        "formula": "Net Change (%) = (Ending Employees − Starting Employees) ÷ Starting Employees × 100. This compares two month-end head counts, so it does not equal recorded hires minus recorded exits.",
     },
     "drp": {
         "term": "Deferred Resignation Program (DRP)",
@@ -758,7 +758,7 @@ GLOSSARY_AND_FORMULAS: dict[str, dict[str, str]] = {
     },
     "hiring_backfill": {
         "term": "Hiring Rate & Backfill Ratio",
-        "meaning": "Measures how fast an organization is bringing in new hires compared to total departures. A backfill ratio of 1.0x means 1 hire for every 1 exit; below 1.0x means net shrinkage.",
+        "meaning": "Measures how fast an organization is bringing in new hires compared to total departures. A backfill ratio of 1.0x means 1 recorded hire for every 1 recorded exit. It does not predict the headcount change, which comes from a separate OPM file.",
         "formula": "Backfill Ratio = New Hires ÷ Total Separations | Hiring Rate (%) = New Hires ÷ Average Headcount × 100",
     },
     "span_of_control": {

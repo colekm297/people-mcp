@@ -561,6 +561,10 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "category": "Category",
     "separations": "Total Separations",
     "accessions": "New Hires",
+    "hires": "New Hires",
+    "recorded_net_flow": "Recorded Hires Minus Exits",
+    "change_not_in_records": "Headcount Change Not In Hire Or Exit Records",
+    "headcount_change": "Headcount Change From Prior Month",
     "drp_reported_payroll_m": "Reported DRP Payroll ($M)",
     "active_payroll_delta_m": "Active Payroll Change ($M)",
     "net_flow_payroll_m": "Net Payroll Flow ($M)",
@@ -569,6 +573,8 @@ _FRIENDLY_LABELS: dict[str, str] = {
     "seps_drp": "Deferred Resignations",
     "seps_core_vol_quit": "Core Voluntary Quits",
     "drp_exits": "Deferred Resignations",
+    "involuntary_rif": "Involuntary Exits",
+    "reductions_in_force": "Layoffs (Reduction In Force)",
     "core_vol_quits": "Core Voluntary Quits",
     "hires_total": "New Hires",
     "fevs_respondents": "FEVS Respondents",
@@ -2977,6 +2983,8 @@ class ConversationalAnalyst:
                         f"with the lowest hiring month in **{sm.get('min_hires_month', '')}** ({_fmt_int(sm.get('min_hires', 0))} hires) "
                         f"and peak separations in **{sm.get('max_seps_month', '')}** ({_fmt_int(sm.get('max_seps', 0))} exits)."
                     )
+                    if sm.get("reconciliation"):
+                        draft += f"\n\n{sm['reconciliation']}"
                 elif asks_hc:
                     qspec_c = {
                         "tool": "monthly_trend",
@@ -3243,14 +3251,7 @@ class ConversationalAnalyst:
         start_lbl = _period_month_name(base_p)
         end_lbl = _period_month_name(end_p)
         if rows:
-            # If grouped by sub_agency with a full top-15 page, read exact scope totals at department level so nothing is truncated
-            scope_totals = res.get("totals") or {}
-            if gb == "sub_agency" and depts and len(rows) >= 15:
-                dept_tot = self.engine.query_workforce_summary(
-                    role, group_by="department", window=window, department_codes=depts,
-                    major_functions=funcs, include_pay=False, limit=15,
-                )
-                scope_totals = dept_tot.get("totals") or scope_totals
+            scope_totals = res["totals"]  # the whole scope, not only the groups listed
             tot_hc = int(scope_totals.get("total_headcount", sum(r["headcount"] for r in rows if r.get("headcount") is not None)))
             tot_start = int(scope_totals.get("total_start_headcount", sum(r["hc_start"] for r in rows if r.get("hc_start") is not None)))
             tot_net = tot_hc - tot_start
@@ -3338,7 +3339,7 @@ class ConversationalAnalyst:
                     draft = (
                         f"Over **{res['window_label']}**, **{_short_name(lead['name'])}** led backfill replacement at **{_fmt_num(lead.get('backfill_ratio'), '.2f', 'x')}** "
                         f"({_fmt_int(lead['hires'])} hires vs. {_fmt_int(lead['separations'])} separations), while **{_short_name(lo_bf['name'])}** "
-                        f"had the lowest backfill ratio at **{_fmt_num(lo_bf.get('backfill_ratio'), '.2f', 'x')}** (letting headcount shrink through attrition)."
+                        f"had the lowest backfill ratio at **{_fmt_num(lo_bf.get('backfill_ratio'), '.2f', 'x')}**."
                     )
                 else:
                     draft = (
@@ -3351,7 +3352,12 @@ class ConversationalAnalyst:
                 tot_ret = scope_totals["total_core_retirements"]
                 tot_rif = scope_totals["total_involuntary_rif"]
                 if any(k in low for k in ("laid off", "layoff", "layoffs", "rif", "involuntary")):
-                    lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_rif)} employees** exited via involuntary separation or RIF (out of **{_fmt_int(tot_seps)}** total separations)."
+                    most = (res.get("highest") or {}).get("reductions_in_force")
+                    lead_txt = (
+                        f"Over **{res['window_label']}**, **{_fmt_int(scope_totals['total_reductions_in_force'])} employees** were laid off in a reduction in force. "
+                        + (f"{_short_name(most['name'])} had the most, **{most['value']:,}**. " if most else "") +
+                        f"All involuntary exits, which are mostly terminations and expired appointments, come to **{_fmt_int(tot_rif)}** "
+                        f"(out of **{_fmt_int(tot_seps)}** total separations).")
                 elif "retired" in low:
                     lead_txt = f"Over **{res['window_label']}**, **{_fmt_int(tot_ret)} employees** exited via regular core retirement (separate from **{_fmt_int(tot_drp)}** DRP exits and **{_fmt_int(tot_seps)}** total separations)."
                 else:
@@ -3375,6 +3381,9 @@ class ConversationalAnalyst:
                 )
             if res["pay_redacted"]:
                 draft += " Compensation values are redacted under your current Manager role."
+            shows_flow = any(k in low for k in ("hire", "hiring", "backfill", "separation", "exit", "left "))
+            if shows_flow and scope_totals.get("reconciliation"):
+                draft += f"\n\n{scope_totals['reconciliation']}"
         else:
             draft = "No workforce rows matched your current filters and role scope."
 
@@ -3459,7 +3468,7 @@ class ConversationalAnalyst:
         if chart_mode == "backfill_ratio":
             return {
                 "id": _vis_id("cht"), "kind": "chart", "chart_type": "horizontal_bar",
-                "title": "Hiring Backfill Ratio (Hires per Separation)", "subtitle": f"Above 1.0x = net growth | {res['window_label']}",
+                "title": "Hiring Backfill Ratio (Hires per Separation)", "subtitle": f"Above 1.0x = more recorded hires than exits | {res['window_label']}",
                 "x_label": "Backfill Ratio", "y_label": "", "unit": "ratio",
                 "series": [{"name": "Backfill Ratio", "color": "green", "points": [{"x": _short_name(r["name"]), "y": r.get("backfill_ratio"), "n": r.get("hires")} for r in rows]}],
                 "query_spec": qspec,

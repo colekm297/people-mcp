@@ -33,6 +33,10 @@ from .registry import (
     CUT_FIELDS,
     MONTHLY_CUT_COLUMNS,
     SNAPSHOT_CUT_COLUMNS,
+    RECENT_MONTHS_NOTE,
+    headcount_data_notes,
+    period_fields,
+    reconcile_headcount,
     resolve_window,
 )
 from .semantic import (
@@ -54,17 +58,93 @@ for _window in ("1m", "3m", "6m", "12m", "13m"):
 
 # People behind each published measure, and everything computed from that count.
 _PEOPLE_BEHIND: dict[str, tuple[str, ...]] = {
-    "hires": ("hiring_rate_pct", "backfill_ratio", "early_career_share_pct"),
+    "hires": ("hiring_rate_pct", "backfill_ratio", "early_career_share_pct", "recorded_net_flow", "change_not_in_records"),
     "pathways_hires": ("early_career_share_pct",),
-    "separations": ("total_sep_rate_pct", "monthly_sep_rate_pct", "backfill_ratio"),
+    "separations": ("total_sep_rate_pct", "monthly_sep_rate_pct", "backfill_ratio", "recorded_net_flow", "change_not_in_records"),
     "core_vol_quits": ("core_vol_attrition_pct", "core_vol_rate_pct"),
     "drp_exits": ("drp_takeup_pct", "drp_rate_pct"),
     "core_retirements": ("core_retirement_pct",),
     "involuntary_rif": ("involuntary_rif_pct",),
-    "hc_start": ("net_change", "net_change_pct", "span_shift", "hiring_rate_pct", "total_sep_rate_pct",
+    "reductions_in_force": (),
+    "hc_start": ("net_change", "net_change_pct", "change_not_in_records", "span_shift", "hiring_rate_pct", "total_sep_rate_pct",
                  "core_vol_attrition_pct", "drp_takeup_pct", "core_retirement_pct", "involuntary_rif_pct"),
     "_paid": ("avg_annual_pay", "pay_coverage_pct"),
 }
+
+
+def _add_flow_columns(rows: list[dict[str, Any]]) -> None:
+    """Show recorded hires minus exits, and what they leave unexplained, beside each headcount change."""
+    for r in rows:
+        if "net_change" not in r and "period" not in r and None not in (r.get("headcount"), r.get("hc_start")):
+            r["net_change"] = r["headcount"] - r["hc_start"]
+        if None in (r.get("hires"), r.get("separations")):
+            continue
+        r["recorded_net_flow"] = r["hires"] - r["separations"]
+        if None not in (r.get("headcount"), r.get("hc_start")):
+            r["change_not_in_records"] = r["headcount"] - r["hc_start"] - r["recorded_net_flow"]
+
+
+def _reconcile_rows(
+    rows: list[dict[str, Any]], base: str, end: str, depts: list[str], *, by_bureau: bool = False
+) -> dict[str, Any]:
+    """Reconcile the groups shown as one total. Empty when a total would rest on under 5 people."""
+    shown = [r for r in rows if not r.get("suppressed")]
+    hires, seps = (sum(int(r.get(k) or 0) for r in shown) for k in ("hires", "separations"))
+    if not shown or suppress_scalar(hires) is None or suppress_scalar(seps) is None:
+        return {}
+    return reconcile_headcount(
+        net_change=sum(int(r.get("headcount") or 0) - int(r.get("hc_start") or 0) for r in shown),
+        hires=hires, separations=seps, base=base, end=end, includes_defense="DOD" in depts, by_bureau=by_bureau,
+    )
+
+
+_RANKED = ("headcount", "net_change", "net_change_pct", "hires", "separations", "drp_exits", "core_vol_quits", "core_retirements",
+           "involuntary_rif", "reductions_in_force", "hiring_rate_pct", "total_sep_rate_pct", "core_vol_attrition_pct", "drp_takeup_pct", "backfill_ratio",
+           "avg_annual_pay", "span_of_control", "retirement_risk_pct", "ai_exposure_pct", "pay_median", "eei_overall",
+           "eei_leaders_lead", "eei_supervisors", "global_satisfaction", "pay_satisfaction", "workload_reasonable",
+           "innovation_climate", "learning_development", "intent_to_leave_pct", "restructuring_impact_score")
+
+
+def _extremes(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The top and bottom group on each measure, so nobody has to scan the rows for "the most"."""
+    out: dict[str, dict[str, Any]] = {"highest": {}, "lowest": {}}
+    for key in _RANKED:
+        seen = [(r[key], str(r.get("name") or "")) for r in rows if isinstance(r.get(key), (int, float)) and not r.get("suppressed")
+                and str(r.get("name") or "").lower() not in ("unspecified", "unmapped", "redacted", "unknown")]
+        if len(seen) > 1:
+            for side, pick in (("highest", max), ("lowest", min)):
+                value, name = pick(seen)
+                out[side][key] = {"name": name, "value": value}
+    return out if out["highest"] else {}
+
+
+# Bureaus whose staff were moved into a new one during the data window. ART2 gained 23,240 people in September 2026
+# with six net recorded hires, the month ARAF and ARTC fell by 21,085.
+_KNOWN_MOVES = {"ARAF": "ART2", "ARTC": "ART2"}
+
+
+def _bureau_moves(rows: list[dict[str, Any]], base: str) -> dict[str, Any]:
+    """Name bureaus where most of a large change has no hires or exits behind it.
+
+    From a September 2025 opening, that is also what the September 30 exits look like, so only known moves count.
+    """
+    moved = [r for r in rows if (base != "202509" or r.get("code") in _KNOWN_MOVES) and r.get("change_not_in_records") is not None and abs(r.get("net_change") or 0) >= 500
+             and abs(r["change_not_in_records"]) > 0.6 * abs(r["net_change"]) and r["change_not_in_records"] * r["net_change"] > 0]
+    if not moved:
+        return {}
+    text = ("Most of the headcount change at " + ", ".join(str(r.get("name")) for r in moved)
+            + " is not in the hire and exit records, which is what staff moving to another bureau looks like.")
+    if any(r.get("code") in _KNOWN_MOVES for r in moved):
+        text += (" In OPM's files, Army Futures Command and Army Training and Doctrine Command staff move to the Army "
+                 "Transformation and Training Command (T2COM) in 2026.")
+    return {"bureau_moves": text}
+
+
+def _headcount_caveats(caveats: list[str], reconciled: dict[str, Any], base: str, end: str, depts: list[str]) -> list[str]:
+    """Reconciliation and source problems first, in the list "How this was calculated" shows."""
+    return [*([reconciled["reconciliation"]] if reconciled else []),
+            *headcount_data_notes(base, end, "DOD" in depts),
+            *([RECENT_MONTHS_NOTE] if end == "202609" else []), *caveats]
 
 
 class PeopleAnalyticsEngine:
@@ -141,7 +221,9 @@ class PeopleAnalyticsEngine:
             placeholders = ", ".join("?" for _ in sub_agency_codes)
             parts.append(f"sub_agency_code IN ({placeholders})")
             params.extend(sub_agency_codes)
-        depts = department_codes or ([s2d.get(role.scope_value or "", "CM")] if role.scope_value else list(DEFAULT_DEPARTMENTS))
+        depts = department_codes or (
+            [s2d.get(role.scope_value or "", "CM")] if role.scope_value
+            else sorted({s2d[s] for s in sub_agency_codes or [] if s in s2d}) or list(DEFAULT_DEPARTMENTS))
         return " AND ".join(parts), params, depts
 
     # ------------------------------------------------------------------
@@ -165,6 +247,7 @@ class PeopleAnalyticsEngine:
         positive_only: bool = False,
         min_headcount: int | None = None,
         limit: int = 20,
+        _totals_only: bool = False,
     ) -> dict[str, Any]:
         """Core Layer 1 cube query covering Attrition, DRP, Hiring, Backfill, Org Structure, Pay, & AI."""
         base_p, dyn_s, dyn_e, w_label = resolve_window(window, start_period, end_period)
@@ -359,12 +442,18 @@ class PeopleAnalyticsEngine:
             if sort_by in ("net_change_pct", "drp_takeup_pct", "core_vol_attrition_pct", "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio", "retirement_risk_pct", "ai_exposure_pct"):
                 post_filters.append("GREATEST(headcount, hc_start) >= 50")
         post_where = f" WHERE {' AND '.join(post_filters)}" if post_filters else ""
-        sql = f"SELECT * FROM ({sql}) AS final_q{post_where} ORDER BY {order_clause} LIMIT {int(limit)}"
+        sql = f"SELECT * FROM ({sql}) AS final_q{post_where} ORDER BY {order_clause}"
 
         with self._connect() as con:
             cur = con.execute(sql, q_params)
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+            # involuntary_rif is mostly terminations and expired appointments. Layoffs proper are category SH.
+            layoffs = dict(con.execute(
+                f"SELECT {code_expr}, SUM(cnt)::BIGINT FROM separations WHERE {where_sql} AND period BETWEEN ? AND ? "
+                "AND separation_category_code = 'SH' AND drp_indicator <> 'Y' GROUP BY 1", [*params, dyn_s, dyn_e]).fetchall())
+        for r in rows:
+            r["reductions_in_force"] = int(layoffs.get(r["code"], 0))
 
         # If caller asked for pay without pay access, explicitly redact pay column so user sees live redaction!
         pay_redacted = False
@@ -392,13 +481,36 @@ class PeopleAnalyticsEngine:
             "total_core_vol_quits": tot_quits,
             "total_core_retirements": tot_ret,
             "total_involuntary_rif": tot_rif,
+            "total_reductions_in_force": sum(int(r.get("reductions_in_force") or 0) for r in visible),
             "total_other_seps": max(0, tot_seps - tot_drp - tot_quits - tot_ret - tot_rif),
             "total_hires": sum(int(r.get("hires") or 0) for r in visible),
         }
-        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
+        reconciled = _reconcile_rows(rows, base_p, dyn_e, depts, by_bureau=bool(sub_agency_codes) or role.scope_level != "enterprise")
+        totals.update(reconciled)
+        _add_flow_columns(rows)
+        moves = _bureau_moves(rows[:int(limit)], base_p) if group_by == "sub_agency" else {}
+        suppress_measures(rows, _PEOPLE_BEHIND)
         for key in ("total_seps", "total_drp_exits", "total_core_vol_quits", "total_core_retirements",
-                    "total_involuntary_rif", "total_other_seps", "total_hires"):
+                    "total_involuntary_rif", "total_reductions_in_force", "total_other_seps", "total_hires"):
             totals[key] = suppress_scalar(totals[key])
+        if _totals_only:
+            return {"totals": totals}
+        ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} groups" + (" that pass the filter" if post_filters else "")}
+        everything, rows = len(rows), rows[:int(limit)]
+        suppressed = sum(1 for r in rows if r.get("suppressed") or any(k in r and r[k] is None for k in _PEOPLE_BEHIND))
+        shown_totals = {}
+        if group_by != "department" or post_filters or len(rows) < everything:
+            # Totals describe the whole scope. A top-10 list summed on its own once read as "Treasury fell by 264".
+            shown_totals = {"shown_totals": {"groups_shown": len(rows), **{
+                name: suppress_scalar(abs(value)) and value for name, value in (
+                    (name, sum(int(r.get(key) or 0) for r in rows)) for name, key in (
+                        ("total_headcount", "headcount"), ("total_net_change", "net_change"), ("total_hires", "hires"),
+                        ("total_seps", "separations"), ("total_drp_exits", "drp_exits")))}}}
+            totals = self.query_workforce_summary(
+                role, group_by="department", window=window, start_period=start_period, end_period=end_period,
+                department_codes=department_codes, sub_agency_codes=sub_agency_codes, major_functions=major_functions,
+                include_pay=False, limit=100, _totals_only=True)["totals"]
+            reconciled = {k: totals[k] for k in ("recorded_net_flow", "change_not_in_records", "reconciliation") if "reconciliation" in totals}
         self._audit(
             role,
             "query_workforce_summary",
@@ -414,13 +526,18 @@ class PeopleAnalyticsEngine:
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
             "window_label": w_label,
+            **period_fields(base_p, dyn_s, dyn_e),
             "group_by": group_by,
             "totals": totals,
+            **shown_totals,
+            **ranked,
+            **moves,
             "rows": rows,
             "cells_suppressed": suppressed,
             "pay_redacted": pay_redacted,
             "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)"],
-            "caveats": get_relevant_caveats(caveat_tags, depts),
+            "caveats": [*moves.values(), *_headcount_caveats(
+                get_relevant_caveats(caveat_tags, depts), reconciled, base_p, dyn_e, depts)],
         }
 
     def query_monthly_trend(
@@ -442,10 +559,12 @@ class PeopleAnalyticsEngine:
             where_sql += f" AND major_function IN ({ph})"
             params.extend(major_functions)
 
-        if window:
-            _, start, end, label = resolve_window(window)
-            where_sql += " AND period BETWEEN ? AND ?"
-            params.extend([start, end])
+        # The month before the window opens is read too, so the first month has a change to show.
+        base, start, end, label = resolve_window(window)
+        where_sql += " AND period BETWEEN ? AND ?"
+        params.extend([base, end])
+        if not window:
+            start = base
 
         split_col = None
         split_name_expr = None
@@ -505,6 +624,14 @@ class PeopleAnalyticsEngine:
             r["core_vol_rate_pct"] = round(100.0 * (r.get("core_vol_quits") or 0) / hc, 2) if hc else 0.0
             r["drp_rate_pct"] = round(100.0 * (r.get("drp_exits") or 0) / hc, 2) if hc else 0.0
 
+        opening: dict[Any, int] = {}
+        for r in rows:
+            org = r.get(split_col) if split_col else None
+            if org in opening:
+                r["hc_start"] = opening[org]
+            opening[org] = int(r.get("headcount") or 0)
+        rows = [r for r in rows if str(r["period"]) >= start]
+
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
 
         def _summarize_months(mrows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -516,8 +643,27 @@ class PeopleAnalyticsEngine:
             max_s = max(vis, key=lambda r: int(r.get("separations") or 0))
             max_d = max(vis, key=lambda r: int(r.get("drp_exits") or 0))
             max_r = max(vis, key=lambda r: float(r.get("monthly_sep_rate_pct") or 0.0))
+            events = [r for r in vis if r.get("hc_start") is not None]
+            opened = events[0]["hc_start"] if events else None
+            flows = {}
+            if opened is not None and len(vis) == len(mrows):
+                whole = [{"headcount": vis[-1]["headcount"], "hc_start": opened,
+                          "hires": sum(int(r.get("hires") or 0) for r in events),
+                          "separations": sum(int(r.get("separations") or 0) for r in events)}]
+                org_dept = mrows[0].get("department_code")
+                flows = {
+                    "opening_headcount": suppress_scalar(opened), "closing_headcount": suppress_scalar(vis[-1]["headcount"]),
+                    "net_change": vis[-1]["headcount"] - opened,
+                    **_reconcile_rows(whole, base, end, [org_dept] if org_dept else depts, by_bureau=bool(sub_agency_codes)),
+                }
             return {
+                **flows,
+                **({"recent_months": RECENT_MONTHS_NOTE} if end == "202609" else {}),
                 "total_months": len(vis),
+                "monthly_average": {k: round(sum(float(r.get(k) or 0) for r in events) / len(events), d) for k, d in (
+                    ("hires", 0), ("separations", 0), ("core_vol_quits", 0), ("drp_exits", 0), ("monthly_sep_rate_pct", 2),
+                    ("core_vol_rate_pct", 2), ("drp_rate_pct", 2))} if len(events) > 1 else {},
+                "months_hires_exceeded": [r["month_label"] for r in vis if int(r.get("hires") or 0) > int(r.get("separations") or 0)],
                 "months_hires_exceed_seps": sum(1 for r in vis if int(r.get("hires") or 0) > int(r.get("separations") or 0)),
                 "months_seps_exceed_hires": sum(1 for r in vis if int(r.get("separations") or 0) > int(r.get("hires") or 0)),
                 "total_hires": suppress_scalar(sum(int(r.get("hires") or 0) for r in vis)),
@@ -536,25 +682,32 @@ class PeopleAnalyticsEngine:
             }
 
         if split_col:
+            _add_flow_columns(rows)
             by_org: dict[str, list[dict[str, Any]]] = {}
             for r in rows:
                 by_org.setdefault(str(r.get("name") or r.get(split_col) or ""), []).append(r)
             summary = {org: _summarize_months(mrows) for org, mrows in by_org.items()}
             suppressed += sum(suppress_measures(mrows, _PEOPLE_BEHIND) for mrows in by_org.values())
         else:
+            _add_flow_columns(rows)
             summary = _summarize_months(rows)
             suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
 
+        for r in rows:  # hc_start only fed the change columns
+            before = r.pop("hc_start", None)
+            r["headcount_change"] = None if None in (before, r.get("headcount")) else r["headcount"] - before
         self._audit(role, "query_monthly_trend", {"departments": department_codes, "sub_agencies": sub_agency_codes}, "allow", {"rows": len(rows)})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
             "rows": rows,
             "summary": summary,
             "window_label": label if window else "Aug 2025 – Sep 2026",
+            **period_fields(base, start if window else "202509", end),
             "cells_suppressed": suppressed,
             "pay_redacted": False,
             "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)"],
-            "caveats": get_relevant_caveats(["opm", "drp"], depts),
+            "caveats": _headcount_caveats(get_relevant_caveats(["opm", "drp"], depts),
+                                          summary if summary.get("reconciliation") else {}, base, end, depts),
         }
 
     def query_pay_analysis(
@@ -649,9 +802,17 @@ class PeopleAnalyticsEngine:
                     rows[idx][col] = None
                 suppressed += 1
         self._audit(role, "query_pay_analysis", {"cut_by": cut_by, "departments": department_codes}, "allow", {"rows": len(rows), "suppressed": suppressed})
+        coverage = {}
+        if role.scope_level == "enterprise":
+            # Follow-ups such as "why is Defense missing?" compare departments the query itself did not return.
+            with self._connect() as con:
+                coverage = {"public_pay_coverage_pct": dict(con.execute(
+                    "SELECT department, ROUND(100.0 * COUNT(annual_pay) / COUNT(*), 1) FROM employment_latest GROUP BY 1 ORDER BY 1").fetchall())}
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
             "cut_by": cut_by,
+            **coverage,
+            **_extremes(rows),
             "rows": rows,
             "cells_suppressed": suppressed,
             "pay_redacted": False,
@@ -955,6 +1116,7 @@ class PeopleAnalyticsEngine:
             "group_by": group_by,
             "window": window,
             "window_label": w_label,
+            **period_fields(base_p, dyn_s, dyn_e),
             "base_period": base_p,
             "start_period": dyn_s,
             "end_period": dyn_e,
@@ -1180,6 +1342,7 @@ class PeopleAnalyticsEngine:
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
             "level": level,
+            **_extremes(rows),
             "rows": rows,
             "cells_suppressed": suppressed,
             "pay_redacted": False,
@@ -1310,7 +1473,8 @@ class PeopleAnalyticsEngine:
                     + (100.0 * involuntary_rif / NULLIF((hc_start + headcount) / 2.0, 0)) * 0.20,
                     1
                 ) AS restructuring_impact_score,
-                drp_exits AS _drp, involuntary_rif AS _rif, hires AS _hires, separations AS _seps
+                drp_exits AS _drp, involuntary_rif AS _rif, hires AS _hires, separations AS _seps,
+                headcount - hc_start AS net_change, headcount - hc_start - hires + separations AS change_not_in_records
             FROM b
             ORDER BY {r_col} {r_dir} NULLS LAST, headcount DESC, code ASC
             LIMIT {int(limit)}
@@ -1321,18 +1485,22 @@ class PeopleAnalyticsEngine:
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
+        moves = _bureau_moves(rows, "202508")
         suppressed += suppress_measures(rows, {
             "_drp": ("drp_takeup_pct",), "_rif": ("involuntary_rif_pct",),
-            "_hires": ("backfill_ratio",), "_seps": ("backfill_ratio",),
+            "_hires": ("backfill_ratio", "change_not_in_records"), "_seps": ("backfill_ratio", "change_not_in_records"),
         })
         self._audit(role, "query_restructuring_impact", {"departments": department_codes}, "allow", {"rows": len(rows)})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
+            **_extremes(rows),
+            **moves,
+            **period_fields("202508", "202509", "202609"),
             "rows": rows,
             "cells_suppressed": suppressed,
             "pay_redacted": False,
             "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)"],
-            "caveats": get_relevant_caveats(["opm", "drp"], depts),
+            "caveats": [*moves.values(), *get_relevant_caveats(["opm", "drp"], depts)],
         }
 
     # ------------------------------------------------------------------
@@ -1682,17 +1850,22 @@ class PeopleAnalyticsEngine:
                 rows = [r for r in rows if str(r.get("name") or "").strip().lower() not in ("unmapped", "unspecified", "")]
 
         suppressed, pay_redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        reconciled = _reconcile_rows(rows, base_p, dyn_e, depts, by_bureau=bool(sub_agency_codes))
+        _add_flow_columns(rows)
         suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
         self._audit(role, "query_monthly_cut_attrition", {"cut_type": cut_type, "window": window}, "allow", {"rows": len(rows), "suppressed": suppressed})
         out = {
             "layer": "Layer 1 Pre-Aggregated Cube",
             "cut_type": cut_type,
             "window_label": w_label,
+            **period_fields(base_p, dyn_s, dyn_e),
+            **reconciled,
+            **_extremes(rows),
             "rows": rows,
             "cells_suppressed": suppressed,
             "pay_redacted": pay_redacted,
             "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)", "Anthropic Economic Index (Dec 2026)"],
-            "caveats": get_relevant_caveats(["opm", "drp", "ai"], depts),
+            "caveats": _headcount_caveats(get_relevant_caveats(["opm", "drp", "ai"], depts), reconciled, base_p, dyn_e, depts),
         }
         if unmapped_note:
             out["unmapped_note"] = unmapped_note
@@ -1980,13 +2153,17 @@ class PeopleAnalyticsEngine:
             columns = [d[0] for d in cur.description]
             rows = [dict(zip(columns, row)) for row in cur.fetchall()]
         suppressed, redacted = apply_disclosure_controls(rows, role, count_key="headcount")
+        reconciled = _reconcile_rows(rows, periods[0], periods[2], depts) if periods else {}
+        _add_flow_columns(rows)
         suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
         self._audit(role, "endpoint_cut", {"dimension": dimension}, "allow",
                     {"rows": len(rows), "suppressed": suppressed, "pay_redacted": redacted})
-        caveats = get_relevant_caveats(["opm"] + (["ai"] if dimension == "series" else []), depts)
+        caveats = _headcount_caveats(get_relevant_caveats(["opm"] + (["ai"] if dimension == "series" else []), depts),
+                                     reconciled, "202508", "202609", depts)
         if dimension == "state":
             caveats.append("OPM withholds many duty states. Reported state totals are incomplete.")
-        return {"layer": "Layer 1 Snapshot and Event Aggregates", "rows": rows,
+        return {"layer": "Layer 1 Snapshot and Event Aggregates", "rows": rows, **reconciled, **_extremes(rows),
+                **(period_fields(*periods[:3]) if periods else {}),
                 "window_label": periods[3] if periods else "September 2026", "dimension": dimension,
                 "group_by": dimension, "cells_suppressed": suppressed, "pay_redacted": redacted,
                 "datasets": ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)"] + (["O*NET 31.1", "Anthropic Economic Index (Dec 2026)"] if dimension == "series" else []),
