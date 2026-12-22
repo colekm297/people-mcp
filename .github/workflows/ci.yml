@@ -26,4 +26,4 @@ jobs:
         env:
           PEOPLE_MCP_DB: data/synthetic.duckdb
           PEOPLE_MCP_REQUIRE_DB: "1"
-        run: python -m pytest -q -rs --ignore=tests/test_analytics_platform.py
+        run: python -m pytest -q -rs --ignore=tests/test_analytics_platform.py --ignore=tests/test_hires_exits_headcount.py

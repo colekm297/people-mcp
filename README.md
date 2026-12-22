@@ -53,6 +53,7 @@ Key design choices:
 - **Custom SQL is rewritten before it runs:** The query's own column names are not trusted. The server parses it, requires employee and event rows to be aggregated, refuses functions that can return one person's value (`MIN`, `MAX`, lists), blanks any aggregate fed by fewer than 5 people, and stops queries after 15 seconds.
 - **Single source of truth (`registry.py`):** Dimensions, workforce cuts, and time windows are defined once and flow through cube generation, query execution, driver models, semantic definitions, and UI pickers.
 - **Statistics:** Driver models report both in-sample and cross-validated R² and avoid causal claims from observational data.
+- **Answers are checked against their tables:** Before a model answer is shown, the server compares its figures, rankings and dates with the results of that turn. A figure from the wrong row, an invented figure or a false "highest" goes back to the model once with the correction, then is repaired or dropped (`answer_checks.py`). Claims without a number are not checked.
 - **Small groups:** Headcounts, event counts, the rates built on them, and pay figures are each checked against the number of people behind them. Under 5 is hidden in prose, charts and CSV. When only one cell in an answer is hidden, the next smallest is hidden too, so a total in the same answer cannot be subtracted back.
 
 What small-group suppression does not do: each answer is checked on its own. Someone who compares several differently filtered answers can still narrow down a small group. Attribute shares such as manager share, the restructuring score, and the bureau scatter and driver models (bureaus of 100+ employees) are not checked for a small numerator. Stopping that needs query tracking or added noise, which this demo does not have. The source data is public and de-identified.
@@ -68,6 +69,11 @@ Built entirely from unauthenticated US government and public research datasets (
 - **O\*NET 31.1 + Anthropic Economic Index:** `3,020` occupation-level task profiles separating AI task automation vs. augmentation shares across federal job series.
 
 Data caveats enforced in every relevant answer:
+- **Hires minus exits does not equal the headcount change.** From the end of September 2025 to the end of September 2026, headcount fell by 116,999 while recorded hires minus exits was -25,138. Headcount is a count of people in pay status on the last day of a month. Hires and exits are personnel actions, which agencies report separately and often late. Every answer and CSV that shows both also shows the gap.
+- People whose last day was September 30, 2025 are still in that month's headcount, so most of the September 2025 buyout wave leaves the count in October.
+- OPM's monthly files have holes. June 2026 repeats about 13,300 rows for four Defense components. September 2025 looks about 13,900 short in 16 Defense components. OPM's release notes say about 10,000 Army records are missing from September 2026. The app says so when a comparison opens or closes on one of these months.
+- The newest months are incomplete: earlier months gained 11% to 57% of their exits after their own file came out.
+- "Involuntary" exits are mostly terminations and expired appointments. Layoffs (reductions in force) are 380 of the 16,001.
 - OPM redacts pay records for sensitive Defense and Homeland Security positions; pay metrics state their exact reported denominators and never present annualized payroll of departing employees as realized budgetary savings.
 - OPM microdata is de-identified (no employee names, IDs, or reporting trees); security operates on real department and sub-agency org units.
 
@@ -150,12 +156,12 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 ## Verification & Tests
 
 ```bash
-make test             # full local suite (273 tests; needs both local databases)
-make test-fixture     # CI mode: synthetic data, no download (153 tests, any skip fails the run)
+make test             # full local suite (356 tests; needs both local databases)
+make test-fixture     # CI mode: synthetic data, no download (186 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, storage and roles. `tests/test_analytics_platform.py`, which exercises the web app and prebuilt tools against the real warehouse, runs locally only because the database is not in the repository.
+CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository.
 
 ### Repository Layout
 
@@ -168,6 +174,7 @@ people_mcp/
     drivers.py      Layer 3 quarterly hierarchical ridge models & LOO diagnostics
     governance.py   deterministic RBAC roles & n < 5 primary/secondary suppression
     semantic.py     metric definitions, caveats & 34-prompt library
+    answer_checks.py  compares the model's wording with the turn's tables
     chat.py         multi-turn tool-calling Gemini analyst + local fallback
     storage.py      SQLite persistence (visitor-isolated sessions/pins, $5/mo spend cap)
     web_server.py   Starlette/Uvicorn web app & JSON API
