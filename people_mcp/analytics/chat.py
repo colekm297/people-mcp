@@ -449,6 +449,7 @@ SURVEY SCORES, WORKFORCE TRAITS AND EXITS (run_driver_attribution, run_threshold
 - Each data point is a bureau. When the user asks who, or about employees, say these results cannot say which people quit.
 - When the user asks who will leave or who is a flight risk, say the data has no individual employees and stop there, or give rates a tool returned for groups. Never list kinds of people from general knowledge.
 - When the user asks about one score, answer about that score first, from its own row.
+- Every estimate has its own range, named after it: correlation_r goes with correlation_r_95_low and correlation_r_95_high, outcome_pp_per_sd with outcome_pp_per_sd_95_low and _95_high. Never mix them.
 - For one bureau give actual_rate_pct and the average. Give an expected rate only when leave_one_out_held_out_expected_pct is not null. The profile lists differences, not reasons.
 - Never call a step between quartiles a tipping point or threshold.
 - Do not suggest a follow-up question about what drove or caused something.
@@ -463,6 +464,7 @@ Keep the entire answer concise and scannable (~70 to 120 words) so the question,
 - Follow with 2–3 tight bullet points highlighting ONLY the top 1–2 standouts and any notable exception (for example, Defense's large exit volume with OPM-redacted salaries). NEVER list every single department or row in prose when the chart beside your answer already displays all rows!
 - NEVER mention base pay, locality pay, or salary redactions unless `query_pay_analysis` or `query_payroll_impact` was called in this turn (never add a salary disclaimer to a headcount, hiring, or attrition answer).
 A short follow-up keeps the previous answer's measure and filters: after an answer about buyout payroll, "Which department was biggest?" means the biggest buyout payroll.
+Never write a share in words ("a quarter of", "half of its", "a third of all") unless a tool returned that share or you give both numbers it comes from.
 Do NOT pull in extra unasked metrics. Before making ANY universal statement ("all agencies", "every department"), check EVERY row in the tool response so there are no exceptions.
 When introducing specialized federal terms (like Deferred Resignations / DRP), briefly clarify in plain English what it is (e.g., "the 2025 Deferred Resignation buyout program") so a general reader immediately follows.
 For any data-backed answer comparing 2 or more groups, showing a trend over time, or reporting payroll impact, survey-and-exit results, bureau comparisons, or scatter relationships, ALWAYS call attach_visual once with the single cleanest chart (unit="usd_m" for $M/$B payroll columns, unit="pp" for percentage-point changes) so the right-hand chart column fills automatically alongside your prose. NEVER mix incompatible units (like percentages and years) in one bar chart — plot ONE unit cleanly. Skip attach_visual ONLY on access denials, conceptual definitions, or single-number lookups (e.g. headcount of one bureau). Do NOT attach unsolicited tables — only use kind="table" when the user explicitly asks for a table.
@@ -519,6 +521,7 @@ def _split_answer(text):
     prose = re.sub(r"\$\s*\\beta\s*\$", "β", prose)
     prose = re.sub(r"\$\s*\\Delta\s*\$", "Δ", prose)
     prose = re.sub(r"\$\s*\\pm\s*\$", "±", prose)
+    prose = re.sub(r"\$([-+\u2212]\d+(?:\.\d+)?)\$", r"\1", prose)
     prose = re.sub(r"\$\s*r\s*=\s*([-+]?\d+(?:\.\d+)?)\s*\$", r"r = \1", prose)
     prose = re.sub(r"\$\s*\\beta\s*=\s*([-+]?\d+(?:\.\d+)?)\s*\$", r"β = \1", prose)
     prose = re.sub(r"\$\s*R\^\{?2\}?\s*=\s*([-+]?\d+(?:\.\d+)?)\s*\$", r"R² = \1", prose)
@@ -526,6 +529,116 @@ def _split_answer(text):
 
 
 _OUTCOME_WORDS = {key: spec["plain"] for key, spec in OUTCOME_SPECS.items()}
+
+
+_LOSING = re.compile(r"\b(?:los(?:e|es|t|ing)|shr[aiu]nk\w*|fell|dropp\w*|declin\w*)\b", re.IGNORECASE)
+_LOWEST_FIRST = re.compile(r"\b(?:lowest|fewest|least|smallest)\b", re.IGNORECASE)
+_HIGHEST_FIRST = re.compile(r"\b(?:most|highest|largest|biggest|top|greatest|fastest|steepest)\b", re.IGNORECASE)
+_SHARE_OF_ALL = re.compile(r"\b(?:share|percent(?:age)?|proportion|fraction|how much|how many|part) of (?:all|the total|total|every|federal|government)\b", re.IGNORECASE)
+
+
+def _in_words(turn):
+    """The answer from what the model already queried, when the question has one clear reading. Otherwise empty.
+
+    Used only when the model returns no usable text, so a guess here would reach the reader unchecked.
+    """
+    if answer_checks.WHO_WILL.search(turn.asked):
+        return answer_checks.NOBODY
+    results = [(args, result) for _, args, result in turn.sources]
+    model = [r for _, r in results if isinstance(r.get("verdict"), str) and "profile" not in r]
+    model.sort(key=lambda r: "supports_factor_list" in r)  # the factor model speaks before a quartile comparison
+    if model:
+        return " ".join(str(model[-1][k]) for k in ("verdict", "relationships_note") if model[-1].get(k))
+    for _, result in reversed(results):
+        if result.get("headline"):
+            return " ".join(str(result[k]) for k in ("headline", "reason_note") if result.get(k))
+        if _dict_or_empty(result.get("trendline")).get("reading"):
+            return f"{result['x_label']} against {result['y_label']}: {result['trendline']['reading']}"
+    asked = turn.asked.lower()
+    if re.search(r"\b(?:those|these|them|that|it)\b|\bwhy\b", asked):
+        return ""  # about an earlier answer, or about a reason
+    rate = re.search(r"\brates?\b|\bpercent|\bshare\b|\bfastest\b", asked) is not None
+    measures = [sorted(columns, key=lambda c: c.endswith("_pct") != rate) for columns in _named_measures(asked)]
+    if _LOSING.search(asked) and not measures:
+        measures = [["net_change_pct", "net_change"] if rate else ["net_change", "net_change_pct"]]
+    if not measures or _LOSING.search(asked) and measures[0][0] not in ("net_change", "net_change_pct"):
+        return ""
+    if _SHARE_OF_ALL.search(asked):
+        return _share_in_words(turn, results, measures)
+    return next((text for _, result in reversed(results) if (text := _rows_in_words(turn, result, measures))), "")
+
+
+def _label_key(rows):
+    key = next((k for k in ("name", "sub_agency", "department", "major_function") if rows and rows[0].get(k)), None)
+    return key if key and len({r.get(key) for r in rows}) == len(rows) else None
+
+
+def _asked_rows(turn, rows, label):
+    named = {m.label for m in answer_checks._Table([("", {}, {"rows": rows})], _short_name, _ENTITY_ALIASES).mentions(turn.asked)}
+    return [r for r in rows if str(r[label]) in named]
+
+
+def _share_in_words(turn, results, measures):
+    """"What share of all buyouts came from the IRS?" is its count over everyone's, not its own rate."""
+    totals = {column: total for _, column, total in answer_checks.COUNTED}
+    column = next((c for c in measures[0] if c in totals), None)
+    whole = max((v for _, r in results if isinstance(v := _dict_or_empty(r.get("totals")).get(totals.get(column)), (int, float))), default=0)
+    for _, result in reversed(results):
+        rows = [r for r in result.get("rows") or [] if isinstance(r, dict)]
+        label = _label_key(rows)
+        parts = [r for r in _asked_rows(turn, rows, label) if isinstance(r.get(column), (int, float))] if label else []
+        if len(measures) == 1 and whole and parts:
+            what = answer_checks.PLAIN_KEYS[column].removeprefix("number of ")
+            return " ".join(f"**{_short_name(r[label])}** had **{abs(r[column]):,}** of the {abs(whole):,} {what}, or **{100 * r[column] / whole:.1f}%**." for r in parts)
+    return ""
+
+
+def _rows_in_words(turn, result, measures):
+    rows = [r for r in result.get("rows") or [] if isinstance(r, dict)]
+    label = _label_key(rows)
+    if not label:
+        return ""
+
+    def held(key):
+        return any(isinstance(r.get(key), (int, float)) for r in rows)
+
+    keys = [next((k for k in columns if held(k)), None) for columns in measures]
+    if None in keys:
+        return ""
+
+    def what(key):
+        return answer_checks.PLAIN_KEYS.get(key) or _human_label(key).lower()
+
+    def said(row, key, positive=False):
+        value, form = row.get(key), _column_format(key, rows)
+        if not isinstance(value, (int, float)):
+            return "hidden to protect small groups"
+        value = abs(value) if positive else value
+        return f"{value:,.2f}%" if form == "pct" else f"${value:,.0f}" if form == "usd" else f"{value:,.2f}" if form in ("ratio", "score", "pp") else f"{value:,.0f}"
+
+    chosen = _asked_rows(turn, rows, label)
+    if len(chosen) >= 2 or chosen and len(rows) == 1:
+        return "\n".join(f"- **{_short_name(r[label])}:** " + ", ".join(f"{what(k)} {said(r, k)}" for k in keys) for r in chosen)
+    losing, lowest = keys[0].startswith("net_change") and _LOSING.search(turn.asked) is not None, _LOWEST_FIRST.search(turn.asked) is not None
+    if len(keys) > 1 or lowest and _HIGHEST_FIRST.search(turn.asked) or not (lowest or _HIGHEST_FIRST.search(turn.asked)):
+        return ""
+    key = keys[0]
+    order = sorted((r for r in rows if isinstance(r.get(key), (int, float))), key=lambda r: r[key], reverse=not (lowest or losing))
+    if not order:
+        return ""
+    # The rows can be the top of a longer list. The tool's own highest and lowest cover every group.
+    end = _dict_or_empty(_dict_or_empty(result.get("lowest" if lowest or losing else "highest")).get(key))
+    if end and end.get("value") != order[0][key]:
+        return ""
+    claim = f"largest drop in headcount{' in percent' if key.endswith('_pct') else ''}" if losing else f"{'lowest' if lowest else 'highest'} {what(key)}"
+    text = f"**{_short_name(order[0][label])}** has the {claim}, at **{said(order[0], key, losing)}**."
+    if len(order) > 2:
+        text += " Next: " + ", ".join(f"{_short_name(r[label])} ({said(r, key, losing)})" for r in order[1:5]) + "."
+    return text
+
+
+def _dict_or_empty(value):
+    return value if isinstance(value, dict) else {}
 
 
 def _result_rows(result):
@@ -865,6 +978,7 @@ class _Turn:
         self.failure = None
         self.corrected = False
         self.first_draft = ""
+        self.first_followups = []
         self.redraw = False  # a chart attached with the corrected answer replaces the first one
         self.asked = question  # as typed, without the sidebar hint the agent sees
         self.filters = {}
@@ -968,7 +1082,7 @@ class ConversationalAnalyst:
                                "thinking_tokens": thinking, "cost_usd": cost})
             turn.cost += cost
             turn.rounds += 1
-        return data["candidates"][0]["content"]
+        return data["candidates"][0].get("content") or {}  # a reply can come back empty
 
     def _agent(self, question, history, turn):
         turn.question = question
@@ -993,13 +1107,17 @@ class ConversationalAnalyst:
                 payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
             recheck = False
             content = self._generate(payload, turn)
-            parts = content["parts"]
+            parts = content.get("parts") or []
             calls = [p["functionCall"] for p in parts if "functionCall" in p]
             if not calls:
                 prose, followups = _split_answer("\n".join(p.get("text", "") for p in parts if not p.get("thought")))
+                if not prose and turn.first_draft:
+                    prose, followups = turn.first_draft, turn.first_followups  # its known errors are repaired below
                 if not prose:
                     if step < 6:
-                        contents.append({"role": "user", "parts": [{"text": "Write a concise, plain-English answer summarizing the verified tool results now."}]})
+                        contents.append({"role": "user", "parts": [{"text":
+                            "Write a concise, plain-English answer summarizing the verified tool results now." if turn.sources
+                            else "Call the tool that answers this question, then write the answer."}]})
                         continue
                     raise ValueError("Missing Gemini response")
                 if any(v["kind"] == "table" for v in turn.visuals):
@@ -1015,7 +1133,7 @@ class ConversationalAnalyst:
                 if problems and not turn.corrected and step < 6:
                     turn.corrected = True
                     turn.redraw = True
-                    turn.first_draft = prose
+                    turn.first_draft, turn.first_followups = prose, followups
                     contents.extend([content, {"role": "user", "parts": [{"text":
                         "Some statements do not match the tool results. Correct them, keep the rest, and send the whole "
                         "answer again with the same FOLLOWUPS line. " + " ".join(problems)}]}])
@@ -1154,6 +1272,13 @@ class ConversationalAnalyst:
             elif re.search(r"\bjob functions?\b|\bfunctions\b", wanted):
                 args["group_by"] = "major_function"
         asked = self._entities(turn.asked)
+        # "Compare quits at NAVSEA and AFMC" is about those two, in the table, the chart and the CSV.
+        if not turn.role.scope_value and not re.search(r"\b(?:other|others|all|every|each|rest|average|top|rank\w*|most|among)\b", turn.asked, re.IGNORECASE):
+            for found, field, group in (("sub_agencies", "sub_agencies", "sub_agency"), ("departments", "departments", "department")):
+                if len(asked[found]) >= 2 and field in fields and "group_by" in fields and not args.get(field) and args.get("group_by") == group:
+                    args[field] = asked[found]
+                    if field == "sub_agencies":
+                        args.pop("departments", None)
         chosen = {k: str(turn.filters.get(k) or "").strip() for k in ("window", "department", "major_function")}
         if chosen["window"] in _WINDOWS and "window" in fields and not asked["window_explicit"]:
             args["window"] = chosen["window"]
@@ -1311,6 +1436,10 @@ class ConversationalAnalyst:
         title_hint = f"{config_preview.get('title', '')} {config_preview.get('subtitle', '')}".lower()
         q_hint = (turn.question or "").lower()
 
+        calls = [args for tool, args, _ in turn.sources if not name or tool == name]
+        if not any(all(args.get(k) == v for k, v in source_args.items() if k != "sql") for args in calls):
+            # The server filled in the bureaus the question names, so the call no longer looks as the model sent it.
+            source_args = {}
         candidates = []
         for idx, (tool, original, result) in enumerate(turn.sources):
             if name and tool != name:
@@ -1593,6 +1722,9 @@ class ConversationalAnalyst:
             if config.get("x_key") != x:
                 config = {**config, "x_key": x}
                 spec["render_config"] = {**spec.get("render_config", {}), "x_key": x}
+        if not keys:
+            listed = [c.get("key") for c in config.get("columns") or [] if c.get("key") in fields and c.get("key") != x and _column_format(c["key"], rows) != "text"]
+            keys = [k for k in listed if _column_format(k, rows) == _column_format(listed[0], rows)][:4]
         if not keys:
             if tool == "monthly_trend":
                 preferred = ("monthly_sep_rate_pct", "core_vol_rate_pct", "drp_rate_pct")
@@ -2124,9 +2256,10 @@ class ConversationalAnalyst:
         if response is None:
             if turn.denied:
                 response = turn.finish(turn.denied, [])
-            elif turn.visuals:
-                verdict = next((r["verdict"] for _, _, r in reversed(turn.sources) if isinstance(r.get("verdict"), str)), "")
-                response = turn.finish(f"{verdict} The written answer could not be finished, so only the chart is shown.".strip(), [])
+            elif prose := self._answer_from_table(turn, " ".join([raw_q, *(str(m.get("content") or "") for m in history or [] if isinstance(m, dict))])):
+                if not turn.visuals and (chart := self._auto_visual_from_sources(turn.sources, raw_q)):
+                    turn.visuals.append(chart)
+                response = turn.finish(prose, turn.first_followups)
             else:
                 # Never dead-end on "I couldn't verify a complete answer" when governed local routing can answer cleanly.
                 response = self._local_answer(raw_q, history, role, filters=filters)
@@ -2163,6 +2296,14 @@ class ConversationalAnalyst:
         )
         payload["message_id"] = msg_id
         return payload
+
+    def _answer_from_table(self, turn, said):
+        """The answer in plain sentences from what the model already queried, for when it returns no usable text.
+
+        A first draft that only needed a correction is repaired and used. Otherwise the tables speak, when the question has one clear reading.
+        """
+        prose = turn.first_draft or (_in_words(turn) if turn.sources else "")
+        return answer_checks.settle(prose, turn.sources, _short_name, _ENTITY_ALIASES, said, turn.asked) if prose else ""
 
     def _local_answer(self, raw_q, history, role, filters: dict[str, Any] | None = None):
         q = _enrich_followup_query(raw_q, history)
@@ -2680,13 +2821,13 @@ class ConversationalAnalyst:
             chart = self._build_driver_chart(res, qspec)
             if res["drivers"]:
                 listed = [
-                    f"- **{d['factor_label']}** goes with {d['goes_with']}: **{d['outcome_pp_per_sd']:+.2f} pp per SD** (95% range {d['ci_low']:+.2f} to {d['ci_high']:+.2f})."
-                    for d in res["drivers"] if d["ci_excludes_zero"]
+                    f"- **{d['factor_label']}** goes with {d['goes_with']}: **{d['outcome_pp_per_sd']:+.2f} pp per SD** (95% range {d['outcome_pp_per_sd_95_low']:+.2f} to {d['outcome_pp_per_sd_95_high']:+.2f})."
+                    for d in res["drivers"] if d["outcome_pp_per_sd_excludes_zero"]
                 ][:3] or ["- No single factor has a range that excludes zero."]
                 tail = ""
             else:
                 shown = [r for r in res["relationships"] if r["factor_key"] in ("eei_overall", "workload_reasonable")]
-                listed = [f"- **{r['factor_label']}:** r = {r['correlation_r']:+.2f} (95% range {r['ci_low']:+.2f} to {r['ci_high']:+.2f})" for r in shown]
+                listed = [f"- **{r['factor_label']}:** r = {r['correlation_r']:+.2f} (95% range {r['correlation_r_95_low']:+.2f} to {r['correlation_r_95_high']:+.2f})" for r in shown]
                 held = sum(r["holds_up_after_testing_all"] for r in res["relationships"])
                 tail = f"\n\nOne at a time, {held or 'none'} of the {len(res['relationships'])} scores and traits stands out from chance once all are tested." if listed else ""
             note = f"\n\n{res['unit_note']}"
@@ -4181,7 +4322,7 @@ class ConversationalAnalyst:
                     "points": [
                         {
                             "x": d["factor_label"], "y": d["outcome_pp_per_sd"], "n": res["sample_units"],
-                            "meta": {"r": d["correlation_r"], "category": d["category"], "ci_low": d["ci_low"], "ci_high": d["ci_high"]},
+                            "meta": {"r": d["correlation_r"], "category": d["category"], "ci_low": d["outcome_pp_per_sd_95_low"], "ci_high": d["outcome_pp_per_sd_95_high"]},
                         }
                         for d in res["drivers"][:8]
                     ],
@@ -4201,7 +4342,7 @@ class ConversationalAnalyst:
                 "points": [
                     {
                         "x": r["factor_label"], "y": r["correlation_r"], "n": res["sample_units"],
-                        "meta": {"category": r["category"], "ci_low": r["ci_low"], "ci_high": r["ci_high"]},
+                        "meta": {"category": r["category"], "ci_low": r["correlation_r_95_low"], "ci_high": r["correlation_r_95_high"]},
                     }
                     for r in res["relationships"] if r["category"] == "Climate (FEVS 2024)"
                 ],
@@ -4252,7 +4393,7 @@ class ConversationalAnalyst:
     @staticmethod
     def _build_scatter_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
         tl = res.get("trendline")
-        r_str = f" | r = {tl['r']:+.2f}, 95% range {tl['r_low']:+.2f} to {tl['r_high']:+.2f}" if tl and tl["r_low"] > -1 else " | Too few bureaus to judge"
+        r_str = f" | r = {tl['r']:+.2f}, 95% range {tl['r_95_low']:+.2f} to {tl['r_95_high']:+.2f}" if tl and tl["r_95_low"] > -1 else " | Too few bureaus to judge"
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "scatter",
             "title": f"{res['x_label']} vs. {res['y_label']}",

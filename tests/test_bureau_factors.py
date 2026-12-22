@@ -38,8 +38,11 @@ def test_a_real_pattern_earns_one_and_the_right_factor_leads():
     fit = drivers._fit_model(bureaus(outcome=lambda x, d, rng: 2 * x[:, 4] + rng.normal(size=len(x))), QUITS)
     assert fit["supports_factor_list"] and fit["fit_quality"] == "Strong"
     lead = fit["drivers"][0]
-    assert lead["factor_key"] == KEYS[4] and lead["ci_low"] > 0 and lead["goes_with"] == "higher quit rates"
+    assert lead["factor_key"] == KEYS[4] and lead["outcome_pp_per_sd_95_low"] > 0 and lead["goes_with"] == "higher quit rates"
     assert fit["relationships"] == []
+    # Each estimate is stored beside its own range, and lies inside it.
+    for quantity in ("correlation_r", "outcome_pp_per_sd"):
+        assert all(d[f"{quantity}_95_low"] <= d[quantity] <= d[f"{quantity}_95_high"] for d in fit["drivers"])
 
 
 def test_a_fit_that_rests_on_one_bureau_does_not_count():
@@ -115,7 +118,7 @@ def test_the_ridge_matches_its_textbook_form():
 def test_testing_many_scores_at_once_is_allowed_for():
     """One in 20 unrelated scores clears an ordinary 95% range by luck. The joint test keeps that from being news."""
     lucky = [r for seed in range(12) for r in drivers._relationships(bureaus(seed=seed), QUITS)]
-    assert any(r["range_excludes_zero"] for r in lucky)
+    assert any(r["correlation_excludes_zero"] for r in lucky)
     assert sum(r["holds_up_after_testing_all"] for r in lucky) <= 3  # 12 runs of 19 scores
     order = [r["factor_key"] for r in lucky[:19]]
     assert order == ["eei_overall", *KEYS]  # never sorted by size

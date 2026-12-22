@@ -322,7 +322,7 @@ def _sentences(prose: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?])(?<!\bU\.S\.)(?<!\bD\.C\.)(?<!\bvs\.)\s+(?=[A-Z*\-•])|\n", prose) if s.strip()]
 
 
-_PLAIN_KEYS = {
+PLAIN_KEYS = {
     "headcount": "headcount", "net_change": "headcount change", "net_change_pct": "headcount change rate", "hires": "number of hires",
     "separations": "number of separations", "drp_exits": "number of buyout exits", "core_vol_quits": "number of quits",
     "core_retirements": "number of retirements", "hiring_rate_pct": "hiring rate", "total_sep_rate_pct": "separation rate",
@@ -350,6 +350,7 @@ _OTHER_BODY = re.compile(
     r"Corps|Activity|Fleet|Systems?|Forces?|Guard|Division)\b|\b(?!DRP|OPM|FEVS|RIFs?|STEM|EEI|SES|FY|CI|SD|USD)[A-Z][A-Z0-9]{2,}\b")
 
 
+_VERSUS = re.compile(r"\b(?:vs\.?|versus|compared (?:with|to)|against|than)\s+(?:the\s+)?\*{0,2}[-+\u2212]?\$?$", re.IGNORECASE)
 _ASIDE = re.compile(r"\b(?:after|behind|besides|unlike|outside|excluding|except|following|beyond|like|than)\s+(?:the\s+)?[*_]*$", re.IGNORECASE)
 
 
@@ -395,6 +396,9 @@ def _claims(sentence: str, mentions: list[_Mention], figures: list[re.Match]) ->
             continue
         k, settled = home[i]
         labels = runs[k][2]
+        if len(labels) == 1 and runs[k][1] <= f.start() and _VERSUS.search(sentence[:f.start(1)]):
+            out.append(([], False))  # "AFMC saw nearly double (1,573 vs. 842)": the second figure is someone else's
+            continue
         if len(labels) == 1:
             nearby = [*labels, *(runs[k - 1][2] if k and not settled else [])]
             out.append((nearby, settled))
@@ -526,6 +530,10 @@ def _figure_errors(
                     sentence, f"{shown} is all involuntary exits, mostly terminations and expired appointments. Layoffs are "
                     f"reductions_in_force only, {table.totals.get('total_reductions_in_force') or 'suppressed'} in total.", None))
                 continue
+        if any(r.start("range") <= m.start() < r.end("range") for r in _WITH_RANGE.finditer(sentence)):
+            continue  # the ends of a 95% range are checked against their own estimate
+        if unit == "%" and _table_share(values[i], shown, sentence[m.end():], subjects, values, table):
+            continue  # a right share can match another row's rate by coincidence
         if not any(_same(v, shown, unit) for v in known):
             near = hedged and "averag" not in plain and any(
                 abs(abs(v) / scale - values[i]) <= 0.03 * values[i] for v in known for scale in _SCALE.get(unit.lower(), (1.0,)))
@@ -624,7 +632,7 @@ def _ranking_errors(
                 ends = [min(column) if (claim in _LOWEST) != shrinking else max(column)] if column else []
                 if len(column) > 1 and own and not any(v in (e[0] for e in ends) for v in own):
                     value, best = ends[0]
-                    label = _PLAIN_KEYS.get(keys[0])
+                    label = PLAIN_KEYS.get(keys[0])
                     errors.append(_Error(
                         sentence, f"{short_name(subjects[0])} is not the {claim} on {keys[0]}. That is {short_name(best)} at {value:,}.",
                         f"**{short_name(best)}** has the {claim} {label}, at {value:,}{'%' if keys[0].endswith('_pct') else ''}." if label else None))
@@ -688,9 +696,9 @@ def _unbacked_findings(prose: str, sources: list[Source]) -> list[str]:
     return out
 
 
-_WHO_WILL = re.compile(
+WHO_WILL = re.compile(
     r"\bflight risks?\b|\b(?:who|which (?:employees|people|staff|workers|individuals))\b[^?.]{0,40}\b(?:will|might|may|likely|about to|going to|at risk|planning)\b", re.IGNORECASE)
-_NOBODY = "This data has no named or individual employees, and nothing here can say who will leave."
+NOBODY = "This data has no named or individual employees, and nothing here can say who will leave."
 _NOT_PEOPLE = re.compile(r"\b(?:which|individual|specific|who)\b[^.\n]{0,40}\b(?:people|employees?|staff|quits?|person)\b|\bnot (?:a )?(?:person|people|employees|individuals)\b|\bbureaus?, not\b", re.IGNORECASE)
 
 
@@ -738,7 +746,7 @@ def _missing_verdict(prose: str, sources: list[Source]) -> tuple[str, bool] | No
             return result["summary"], True
         elif name == "run_bureau_diagnostic" and result.get("reason_note") and not _NO_REASON.search(prose):
             return result["reason_note"], False
-        elif name == "query_bureau_scatter" and line.get("reading") and line["r_low"] <= 0 <= line["r_high"] and not _UNSURE.search(prose):
+        elif name == "query_bureau_scatter" and line.get("reading") and line["r_95_low"] <= 0 <= line["r_95_high"] and not _UNSURE.search(prose):
             return line["reading"], False
     return None
 
@@ -805,6 +813,138 @@ def _neutral(sentence: str) -> str | None:
     return said if not _SMALL_CLAIM.search(said) and re.search(r"\b(?:hidden|suppress\w*|withheld|masked|blank)\b", said, re.IGNORECASE) else None
 
 
+# "r = +0.46, 95% range +0.06 to +0.37": the last number before the range is the estimate it belongs to
+_SIGNED = r"[-+−–]?\d+(?:\.\d+)?"
+_WITH_RANGE = re.compile(
+    rf"(?P<est>{_SIGNED})(?P<unit>\s*(?:pp|%))?(?P<mid>[^\d\n]{{0,40}}?)(?P<range>(?:,\s*|\()?(?:with an? |and an? )?(?:a )?\*{{0,2}}95%[^\d\n+−–-]{{0,40}}(?P<low>{_SIGNED})\s*(?:pp|%)?\s*\*{{0,2}}\s*(?:to|and|,|–|-)\s*\*{{0,2}}(?P<high>{_SIGNED})\s*(?:pp|%)?\*{{0,2}}\)?)", re.IGNORECASE)
+
+
+def _estimates(node: Any, label: str = "") -> Iterator[tuple[str, str, float, float, float]]:
+    """Every (name, quantity, estimate, low, high) the tools returned. A range is stored as <quantity>_95_low and _95_high."""
+    if isinstance(node, dict):
+        label = str(node.get("factor_label") or label)
+        for key in node:
+            if key.endswith("_95_low") and isinstance(node.get(key[:-7]), (int, float)):
+                yield label, key[:-7], node[key[:-7]], node[key], node[key[:-7] + "_95_high"]
+        for value in node.values():
+            yield from _estimates(value, label)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _estimates(value, label)
+
+
+def _signed(text: str) -> float:
+    return float(re.sub("[−–]", "-", text))
+
+
+def _range_errors(prose: str, sources: list[Source]) -> list[_Error]:
+    """An estimate printed with another quantity's range, such as a correlation with the range of a model effect."""
+    known = [e for _, _, result in sources for e in _estimates(result)]
+    errors = []
+
+    def close(value: float, text: str) -> bool:
+        places = len(text.split(".")[1]) if "." in text else 0
+        return abs(value - _signed(text)) <= 0.500001 * 10 ** -places
+
+    for sentence in _sentences(prose) if known else []:
+        for m in _WITH_RANGE.finditer(sentence):
+            points = "pp" in (m["unit"] or "").lower()
+            fits = [e for e in known if close(e[2], m["est"]) and (e[1].startswith(("outcome_pp", "gap_pp")) == points)]
+            if any(close(e[3], m["low"]) and close(e[4], m["high"]) for e in fits):
+                continue
+            plain = _norm(sentence)
+            named = [e for e in fits if e[0] and any(form in plain for form in spoken_forms(e[0]))]
+            ranges = {(e[3], e[4]) for e in (named or fits)}
+            what = "the correlation" if not points else "that estimate"
+            if len(ranges) == 1:
+                low, high = next(iter(ranges))
+                fixed = sentence[:m.start("low")] + f"{low:+.2f}" + sentence[m.end("low"):m.start("high")] + f"{high:+.2f}" + sentence[m.end("high"):]
+                errors.append(_Error(sentence, f"{m['low']} to {m['high']} is another quantity's range. The 95% range of {what} {m['est']} is {low:+.2f} to {high:+.2f}.", fixed))
+            else:
+                bare = sentence[:m.start("range")].rstrip(" ,(") + sentence[m.end("range"):]
+                errors.append(_Error(sentence, f"No tool returned {m['low']} to {m['high']} as the range of {m['est']}. Give each estimate its own range, or none.", bare))
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Shares in words
+# ---------------------------------------------------------------------------
+
+_FRACTIONS = {"a quarter": .25, "one quarter": .25, "one-quarter": .25, "a third": 1 / 3, "one third": 1 / 3, "one-third": 1 / 3, "half": .5, "a half": .5,
+              "two thirds": 2 / 3, "two-thirds": 2 / 3, "three quarters": .75, "three-quarters": .75, "a fifth": .2, "one fifth": .2, "one-fifth": .2,
+              "a tenth": .1, "one-tenth": .1}
+_SHARE = re.compile(
+    rf"(?P<lead>,?\s*(?:and\s+)?(?:accounting for|representing|making up|comprising|equal to|equivalent to|or|which is)\s+)?(?P<hedge>(?:nearly|almost|about|around|roughly|approximately|just under|just over|over|more than)\s+)?"
+    rf"(?P<share>{'|'.join(sorted(map(re.escape, _FRACTIONS), key=len, reverse=True))})\s+of\s+(?P<whose>its|the \w+'s|their|all|the|total|every)?\s*(?P<base>[^.,;:()\n]{{0,60}})", re.IGNORECASE)
+# (what the words count, the row column, the total column)
+COUNTED = tuple((re.compile(words, re.IGNORECASE), column, total) for words, column, total in (
+    (r"\b(?:DRP|buyouts?|deferred resignations?)\b", "drp_exits", "total_drp_exits"), (r"\bquits\b", "core_vol_quits", "total_core_vol_quits"),
+    (r"\bretire\w*", "core_retirements", "total_core_retirements"), (r"\b(?:hires|hiring)\b", "hires", "total_hires"),
+    (r"\b(?:workforce|headcount|staff|employee|net|personnel)\s+(?:reduction|loss|losses|decline|drop|decrease|cut|contraction|change)s?\b", "net_change", "total_net_change"),
+    (r"\b(?:separations?|exits?|departures?)\b", "separations", "total_seps"),
+    (r"\b(?:workforce|headcount|staff|employees|personnel)\b", "headcount", "total_headcount")))
+
+
+def _table_share(value: float, shown: str, after: str, subjects: list[str], values: list[float], table: _Table) -> bool:
+    """"22.4% of all buyouts": one count over its own total, from the table or the sentence. A named base must be the one used."""
+    base = re.match(r"[\s*]*of\s+(?P<whose>its|their|\w+'s)?(?P<base>[^.,;:()\n]{0,60})", after, re.IGNORECASE)
+    named = next(((c, t) for words, c, t in COUNTED if base and words.search(base["base"])), None)
+    for _, column, total in COUNTED:
+        for subject in subjects:
+            row = table.rows[subject][0]
+            if not isinstance(row.get(column), (int, float)):
+                continue
+            own = row.get(named[0]) if named else None
+            wholes = [own] if base and base["whose"] else [table.totals.get(total), *values] if not named or named[0] == column else []
+            if any(isinstance(w, (int, float)) and w and _same(100 * row[column] / w, shown, "%") for w in wholes):
+                return True
+        whole = table.totals.get(total)
+        if isinstance(whole, (int, float)) and whole and not (base and base["whose"]) and (not named or named[0] == column) and any(
+                _same(100 * v / whole, shown, "%") for v in values if v != value and v > 100):
+            return True
+    return False
+
+
+def _share_errors(
+    prose: str, sources: list[Source], short_name: Callable[[str], str], aliases: dict[str, list[str]],
+) -> list[_Error]:
+    """"Nearly a quarter of its total workforce reduction", for buyouts that are a quarter of all buyouts."""
+    table = _Table(sources, short_name, aliases)
+    errors: list[_Error] = []
+    for line in prose.split("\n"):
+        carried: list[str] = []
+        for sentence in _sentences(line):
+            named = table.named(sentence) or carried
+            carried = named if len(named) == 1 else []
+            for m in _SHARE.finditer(sentence):
+                part = max(((hit.start(), c, t) for words, c, t in COUNTED for hit in words.finditer(sentence[:m.start("share")])), default=None)
+                base = next(((c, t) for words, c, t in COUNTED if words.search(m["base"])), None)
+                if len(named) != 1 or not base or not part or not table.rows.get(named[0]):
+                    continue
+                row = table.rows[named[0]][0]
+                count = row.get(part[1])
+                own, everyone = row.get(base[0]), table.totals.get(base[1])
+                if not isinstance(count, (int, float)):
+                    continue
+                mine = (m["whose"] or "").lower() in ("its", "their") or (m["whose"] or "").lower().endswith("'s")
+                shares = {name: abs(count / whole) for name, whole in ((f"{short_name(named[0])}'s own", own), ("the whole scope's", everyone))
+                          if isinstance(whole, (int, float)) and whole}
+                right = shares.get(f"{short_name(named[0])}'s own" if mine else "the whole scope's")
+                hedge = (m["hedge"] or "").lower()
+                above, below = (0.15, 0.01) if "over" in hedge or "more" in hedge else (0.01, 0.06) if re.search("nearly|almost|under", hedge) else (0.04, 0.04)
+                claimed = _FRACTIONS[m["share"].lower()]
+                if right is None or claimed - below <= right <= claimed + above:
+                    continue
+                same = table.totals.get(part[2])
+                if isinstance(same, (int, float)) and same and part[1] != base[0]:
+                    shares = {**shares, "all": count / same}
+                facts = "; ".join(f"{100 * abs(v):.0f}% of {k} {part[1] if k == 'all' else base[0]}" for k, v in shares.items())
+                fixed = sentence[:m.start()] + sentence[m.end():] if m["lead"] else None
+                errors.append(_Error(sentence, f"\"{m['share']} of {(m['whose'] or '')} {m['base'].strip()}\" is wrong. {short_name(named[0])}'s {part[1]} is {facts}. "
+                                               "Use one of those or drop the share.", fixed))
+    return errors
+
+
 def _missing_layoffs(prose: str, sources: list[Source], asked: str) -> int | None:
     """The layoff count, when the question asks for layoffs and the answer gives only the wider involuntary figure."""
     if not _LAYOFF.search(asked):
@@ -822,7 +962,8 @@ def problems(
     """Corrections only the model can make, for one rewrite."""
     wave = _wrong_wave(prose, sources)
     verdict = _missing_verdict(prose, sources)
-    found = [e.correction for e in row_errors(prose, sources, short_name, aliases, said)]
+    found = [e.correction for e in [*_range_errors(prose, sources), *_share_errors(prose, sources, short_name, aliases),
+                                    *row_errors(prose, sources, short_name, aliases, said)]]
     layoffs = _missing_layoffs(prose, sources, asked)
     claims = [f'"{sentence.strip()[:160]}": {why}' for sentence, why in _overclaims(prose, sources)]
     return [*([wave] if wave else []),
@@ -864,7 +1005,8 @@ def count_errors(
     prose: str, sources: list[Source], short_name: Callable[[str], str], aliases: dict[str, list[str]], said: str = "",
 ) -> int:
     """Figures and claims known to be wrong, to compare a rewrite with the draft it replaces."""
-    return len(_overclaims(prose, sources)) + sum(e.certain for e in row_errors(prose, sources, short_name, aliases, said))
+    return (len(_overclaims(prose, sources)) + len(_range_errors(prose, sources)) + len(_share_errors(prose, sources, short_name, aliases))
+            + sum(e.certain for e in row_errors(prose, sources, short_name, aliases, said)))
 
 
 def _swap(prose: str, sentence: str, fixed: str) -> str:
@@ -877,7 +1019,8 @@ def settle(
 ) -> str:
     """Final repairs, after the model had its chance: put the right figure in, or drop the sentence."""
     for _ in range(12):  # one at a time, because a sentence can hold two wrong figures
-        error = next((e for e in row_errors(prose, sources, short_name, aliases, said) if e.certain), None)
+        error = next((e for e in [*_range_errors(prose, sources), *_share_errors(prose, sources, short_name, aliases),
+                                  *row_errors(prose, sources, short_name, aliases, said)] if e.certain), None)
         if error is None:
             break
         prose = _swap(prose, error.sentence, error.repaired or "")
@@ -903,8 +1046,8 @@ def settle(
         prose = f"Layoffs, meaning reductions in force, came to **{layoffs:,}**.\n\n{prose}"
     if verdict:
         prose = f"{verdict[0]}\n\n{prose}" if verdict[1] else f"{prose.rstrip()}\n\n{verdict[0]}"
-    if _WHO_WILL.search(asked) and not _NOT_PEOPLE.search(prose):
-        prose = f"{_NOBODY}\n\n{prose}"
+    if WHO_WILL.search(asked) and not _NOT_PEOPLE.search(prose):
+        prose = f"{NOBODY}\n\n{prose}"
     elif _WHO.search(asked) and not _NOT_PEOPLE.search(prose):
         if note := next((r["unit_note"] for r in _model_results(sources) if r.get("unit_note")), None):
             prose = f"{prose.rstrip()}\n\n{note}"

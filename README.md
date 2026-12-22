@@ -156,8 +156,8 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 ## Verification & Tests
 
 ```bash
-make test             # full local suite (475 tests; needs both local databases)
-make test-fixture     # CI mode: synthetic data, no download (249 tests, any skip fails the run)
+make test             # full local suite (497 tests; needs both local databases)
+make test-fixture     # CI mode: synthetic data, no download (257 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
 ```
 

@@ -1973,7 +1973,7 @@ class PeopleAnalyticsEngine:
                 clear = r_low > 0 or r_high < 0
                 trendline = {
                     "slope": round(float(slope), 4), "intercept": round(float(intercept), 4), "r": round(r_val, 3),
-                    "r_low": round(r_low, 2), "r_high": round(r_high, 2),
+                    "r_95_low": round(r_low, 2), "r_95_high": round(r_high, 2),
                     "reading": f"Only {len(pts)} bureaus are in scope, too few to show a relationship either way." if not enough else (
                         f"r = {r_val:+.2f}, 95% range {r_low:+.2f} to {r_high:+.2f}. "
                         + (f"The two tend to move {'together' if r_val > 0 else 'in opposite directions'} across bureaus. A straight line fits "

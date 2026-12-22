@@ -314,7 +314,7 @@ def test_every_reported_correlation_and_rate_matches_the_warehouse(engine):
             assert n == result["sample_units"] and row["correlation_r"] == pytest.approx(r, abs=0.006)
     scatter = engine.query_bureau_scatter(get_role("enterprise_analyst"), x_metric="eei_overall")["trendline"]
     engagement = result["relationships"][0]
-    assert (round(scatter["r"], 2), scatter["r_low"], scatter["r_high"]) == (engagement["correlation_r"], engagement["ci_low"], engagement["ci_high"])
+    assert (round(scatter["r"], 2), scatter["r_95_low"], scatter["r_95_high"]) == (engagement["correlation_r"], engagement["correlation_r_95_low"], engagement["correlation_r_95_high"])
 
 
 def test_a_handful_of_bureaus_shows_no_relationship(engine):
@@ -457,17 +457,112 @@ def test_a_count_of_every_exit_cannot_be_labelled_buyouts(engine):
     assert "'Deferred Resignation (DRP)'" in sql("SUM(cnt)::BIGINT AS drp_exits", "WHERE drp_indicator = 'Yes'")["note"]
 
 
-def test_running_out_of_budget_mid_answer_says_so(client, monkeypatch):
-    script = iter([call("run_driver_attribution", outcome="core_vol_attrition_pct"), call("attach_visual", kind="chart", source_tool="run_driver_attribution")])
+def unfinished(client, monkeypatch, *parts, message, error=None):
+    """The model runs these replies, then returns nothing usable: empty content, or an error from the provider."""
+    script = iter(parts)
 
     def generate(self, payload, turn):
         part = next(script, None)
-        if part is None:
-            raise chat._BudgetReached("cap")
-        return {"role": "model", "parts": [part]}
+        if part is None and error:
+            raise error
+        return {"role": "model", "parts": [part]} if part else {}
 
     monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
     monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", generate)
-    body = client.post("/api/chat", json={"message": "Do survey scores predict quits?"}).json()
-    assert body["answer_markdown"].startswith("These survey scores and workforce traits do not predict quit rates")
-    assert "could not be finished" in body["answer_markdown"] and len(body["visuals"]) == 1
+    body = client.post("/api/chat", json={"message": message}).json()
+    assert "could not be finished" not in body["answer_markdown"] and len(body["visuals"]) == 1
+    return body["answer_markdown"]
+
+
+TENURE = "Which tenure group has the highest quit rate?"
+BY_TENURE = (call("query_workforce_cut", dimension="tenure_band", include_attrition=True, window="13m"),
+             call("attach_visual", kind="chart", chart_type="horizontal_bar", title="Quit Rate by Tenure Group", x_key="name", y_keys=["core_vol_attrition_pct"]))
+
+
+def test_a_draft_that_needed_a_correction_is_repaired_not_thrown_away(client, monkeypatch):
+    """The live model's draft was right but for "of the groups shown". It sent no usable rewrite, and the reader got no answer."""
+    draft = "The **1-3 years** tenure group has the highest quit rate, at **8.24%**, from September 2025 to September 2026."
+    answer = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, message=TENURE)
+    assert answer.startswith(draft) and "cover only the groups shown" in answer
+    echoed = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, {"text": '```json\n{"kind": "chart", "title": "Quit Rate"}\n```'}, message=TENURE)
+    assert echoed == answer
+
+
+@pytest.mark.parametrize("error", [None, chat._BudgetReached("cap"), ValueError("bad reply")])
+def test_with_no_draft_the_answer_is_written_from_the_table(client, monkeypatch, error):
+    answer = unfinished(client, monkeypatch, *BY_TENURE, message=TENURE, error=error)
+    assert answer.startswith("**1-3 yrs** has the highest quit rate, at **8.24%**. Next: 3-5 yrs (5.68%), 5-10 yrs (4.02%), 10-20 yrs (2.00%), 20+ yrs (0.87%).")
+    assert "cover only the groups shown" in answer
+
+
+def test_the_table_is_read_the_way_the_question_asks(client, monkeypatch):
+    lost = call("query_workforce_summary", window="13m", group_by="sub_agency", sort_by="net_change", sort_order="asc", limit=10)
+    answer = unfinished(client, monkeypatch, lost, call("attach_visual", kind="chart", title="Largest Losses", x_key="name", y_keys=["net_change"]),
+                        message="Which bureaus lost the most people?")
+    assert answer.startswith("**IRS** has the largest drop in headcount, at **24,189**. Next: United States Army Futures Command (15,898)")
+    buyouts = call("query_workforce_summary", window="13m", group_by="sub_agency", sort_by="drp_exits", limit=5)
+    assert unfinished(client, monkeypatch, buyouts, message="Rank the five bureaus with the most buyouts.").startswith(
+        "**IRS** has the highest number of buyout exits, at **21,125**. Next: Air Force Materiel Command (4,378), Forest Service (4,002), Naval Sea Systems Command (3,044), Army Corps of Engineers (2,793).")
+    # Seen live when the budget ran out: the IRS's own rate, 25.26%, was given as its share.
+    assert unfinished(client, monkeypatch, buyouts, message="What share of all buyouts came from the IRS?").startswith("**IRS** had **21,125** of the 94,317 buyout exits, or **22.4%**.")
+    survey = unfinished(client, monkeypatch, call("run_driver_attribution", outcome="core_vol_attrition_pct"), message="Do survey scores predict quits?")
+    assert survey.startswith("These survey scores and workforce traits do not predict quit rates")
+
+
+def test_an_empty_first_reply_is_retried(client, monkeypatch):
+    replies = iter([{}, {"parts": [call("query_workforce_summary", window="13m", group_by="department")]}, {"parts": [{"text": "Headcount fell from August 2025 to September 2026."}]}])
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", lambda self, payload, turn: {"role": "model", **next(replies)})
+    body = client.post("/api/chat", json={"message": "How did headcount change?"}).json()
+    assert body["answer_markdown"].startswith("Headcount fell") and body["provenance"]["llm_mode"] == "gemini"
+
+
+# --- a named comparison is about the named -----------------------------------------------------------------
+
+@pytest.mark.parametrize("question,group,names", [
+    ("Compare quits at Naval Sea Systems Command and Air Force Materiel Command.", "sub_agency", {"Naval Sea Systems Command", "Air Force Materiel Command"}),
+    ("Compare quits at Defense and Treasury.", "department", {"Defense", "Treasury"}),
+])
+def test_a_named_comparison_charts_only_the_named(client, monkeypatch, question, group, names):
+    """The live model fetched 50 Defense bureaus to compare two, and the chart drew twelve."""
+    wide = dict(window="13m", group_by=group, limit=50, **({"departments": ["DOD"]} if group == "sub_agency" else {}))
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", **wide),
+                        call("attach_visual", kind="chart", chart_type="horizontal_bar", title="Quits", x_key="name", y_keys=["core_vol_quits"]),
+                        {"text": "Quits from September 2025 to September 2026."}, message=question)
+    chart, = body["visuals"]
+    assert {p["x"] for p in chart["series"][0]["points"]} == names
+    # The model's chart request still quotes the call as it sent it, and may list columns without y_keys.
+    wanted = ["name", "core_vol_quits", "core_retirements", "drp_exits"]
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", **wide),
+                        call("attach_visual", kind="chart", chart_type="grouped_bar", title="Exits", x_key="name", columns=[{"key": k} for k in wanted],
+                             source_tool="query_workforce_summary", source_args=wide),
+                        {"text": "Quits from September 2025 to September 2026."}, message=question)
+    assert [s["name"] for s in body["visuals"][0]["series"]] == ["Core Voluntary Quits", "Core Retirements", "Deferred Resignations"]
+    pinned = chat.ConversationalAnalyst(PeopleAnalyticsEngine(), None).execute_visual_spec(get_role("enterprise_analyst"), chart["query_spec"])
+    assert {p["x"] for p in pinned["series"][0]["points"]} == names
+
+
+def test_a_comparison_with_everyone_else_stays_wide(client, monkeypatch):
+    body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m", group_by="department"),
+                        call("attach_visual", kind="chart", chart_type="horizontal_bar", title="Quits", x_key="name", y_keys=["core_vol_quits"]),
+                        {"text": "Quits from September 2025 to September 2026."}, message="How do Defense and Treasury quits compare with the other departments?")
+    assert len(body["visuals"][0]["series"][0]["points"]) == 7
+
+
+def test_maths_marks_around_a_number_are_removed():
+    assert chat._split_answer("r = +0.46, 95% range $+0.18$ to $+0.69$.")[0] == "r = +0.46, 95% range +0.18 to +0.69."
+    assert chat._split_answer("Pay ranges from $90,000 to $120,000.")[0] == "Pay ranges from $90,000 to $120,000."
+
+
+@pytest.mark.parametrize("question,args", [
+    ("How many of those were buyouts?", {}), ("Why did headcount drop?", {}), ("Give me an overview", {}), ("Compare hiring and separations by department", {}),
+    ("Which bureau had the lowest quit rate?", {"group_by": "sub_agency", "sort_by": "core_vol_attrition_pct", "limit": 5}),
+])
+def test_an_unclear_question_is_not_guessed_at_from_the_table(engine, question, args):
+    turn = chat._Turn(get_role("enterprise_analyst"), question)
+    turn.asked = question
+    analyst = chat.ConversationalAnalyst(engine, None)
+    turn.sources.append(("query_workforce_summary", args, analyst._query(turn.role, "query_workforce_summary", {"window": "13m", **args})))
+    assert chat._in_words(turn) == ""
+    turn.asked = "So which employees are a flight risk?"
+    assert "no named or individual employees" in chat._in_words(turn)

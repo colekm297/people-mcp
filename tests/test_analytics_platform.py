@@ -292,10 +292,10 @@ def test_driver_resampling_is_reproducible(analytics_db):
     assert a["sample_units"] == 86  # DD16 changed names mid-window, but remains one bureau.
     assert (a["cv_r_squared"], a["held_out_checks"], a["relationships"]) == (b["cv_r_squared"], b["held_out_checks"], b["relationships"])
     assert a["cv_r_squared"] <= a["r_squared"] + .05
-    assert all(r["ci_low"] <= r["correlation_r"] <= r["ci_high"] for r in a["relationships"])
+    assert all(r["correlation_r_95_low"] <= r["correlation_r"] <= r["correlation_r_95_high"] for r in a["relationships"])
 
     c, d = (drivers.compute_driver_attribution(analytics_db, "drp_takeup_rate", department_code="DOD") for _ in range(2))
-    assert c["drivers"] and c["drivers"] == d["drivers"] and all(f["ci_low"] <= f["ci_high"] for f in c["drivers"])
+    assert c["drivers"] and c["drivers"] == d["drivers"] and all(f[k + "_95_low"] <= f[k] <= f[k + "_95_high"] for f in c["drivers"] for k in ("correlation_r", "outcome_pp_per_sd"))
     e, f = (drivers.compute_threshold_curve(analytics_db) for _ in range(2))
     assert e == f
 

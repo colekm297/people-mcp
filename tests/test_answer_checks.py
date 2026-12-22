@@ -155,6 +155,7 @@ ARMY = "Army Futures Command and Army Training and Doctrine Command"
     "The IRS fell more than TSA, by 24,189.",
     f"After the IRS, {ARMY} fell by 15,898 and 10,489.",
     "The IRS lost 24,189 employees, more than the 6,761 at TSA.",
+    "The IRS lost more than three times as many people (24,189 vs. 6,761).",
     "Both the IRS and TSA lost over 6,000 people, 30,950 combined.",
     "Losses ranged from 4,066 to 24,189 at the Forest Service and the IRS.",
     "The IRS went from 95,722 to 71,533 employees, while TSA went from 63,761 to 57,000.",
@@ -283,7 +284,7 @@ VERDICT = "These survey scores do not predict quit rates across these 86 bureaus
 NOBODY = "Each data point is a bureau, not a person, so these results cannot say which employees quit."
 FAILED = [("run_driver_attribution", {}, {
     "drivers": [], "supports_factor_list": False, "fit_quality": "Not predictive", "verdict": VERDICT, "cv_r_squared": -0.02, "unit_note": NOBODY,
-    "relationships": [{"factor_label": "Overall Engagement (EEI)", "correlation_r": -0.29, "ci_low": -0.54, "ci_high": -0.05}]})]
+    "relationships": [{"factor_label": "Overall Engagement (EEI)", "correlation_r": -0.29, "correlation_r_95_low": -0.54, "correlation_r_95_high": -0.05}]})]
 WEAK = [("run_driver_attribution", {}, {
     "drivers": [{"factor_label": "Senior Leadership Trust", "outcome_pp_per_sd": 0.31}], "supports_factor_list": True, "fit_quality": "Weak",
     "verdict": "This is a weak fit.", "cv_r_squared": 0.25, "unit_note": NOBODY})]
@@ -300,6 +301,70 @@ def test_a_failed_model_supports_no_cause_and_no_ranking(claim):
     assert corrections(claim, FAILED)
     out = settle(claim, FAILED)
     assert out.startswith(VERDICT) and claim not in out
+
+
+PAY = [("run_driver_attribution", {}, {
+    "drivers": [{"factor_label": "Pay Satisfaction", "correlation_r": 0.46, "correlation_r_95_low": 0.18, "correlation_r_95_high": 0.69,
+                 "outcome_pp_per_sd": 0.24, "outcome_pp_per_sd_95_low": 0.06, "outcome_pp_per_sd_95_high": 0.37},
+                {"factor_label": "Span of Control", "correlation_r": -0.27, "correlation_r_95_low": -0.5, "correlation_r_95_high": 0.02,
+                 "outcome_pp_per_sd": -0.23, "outcome_pp_per_sd_95_low": -0.55, "outcome_pp_per_sd_95_high": 0.04}],
+    "supports_factor_list": True, "fit_quality": "Weak", "verdict": "This is a weak fit.", "cv_r_squared": 0.25})]
+
+
+def test_a_correlation_is_not_printed_with_another_quantitys_range():
+    """From the live model: r = +0.46 with a range of +0.06 to +0.37, which it lies outside of."""
+    wrong = "The fit is weak. Pay satisfaction goes with higher buyout rates (correlation r = +0.46, 95% range +0.06 to +0.37)."
+    assert "another quantity's range" in corrections(wrong, PAY)[0] and "+0.18 to +0.69" in corrections(wrong, PAY)[0]
+    assert "r = +0.46, 95% range +0.18 to +0.69" in settle(wrong, PAY)
+    swapped = "The fit is weak. Pay satisfaction goes with +0.24 pp higher buyout rates per SD (95% range +0.18 to +0.69)."
+    assert "+0.24 pp higher buyout rates per SD (95% range +0.06 to +0.37)" in settle(swapped, PAY)
+    invented = "The fit is weak. Overall trust goes with higher buyout rates (r = +0.61, 95% range +0.40 to +0.80)."
+    assert "0.40" not in settle(invented, PAY)
+
+
+@pytest.mark.parametrize("prose", [
+    "The fit is weak. Pay satisfaction goes with higher buyout rates (r = +0.46, 95% range +0.18 to +0.69).",
+    "The fit is weak. Pay satisfaction goes with higher buyout rates: **+0.24 pp per SD** (95% range +0.06 to +0.37).",
+    "The fit is weak. Span of control goes with lower buyout rates (r = \u22120.27, with a 95% range from **\u22120.50 to +0.02**).",
+])
+def test_an_estimate_with_its_own_range_is_left_alone(prose):
+    assert corrections(prose, PAY) == [] and settle(prose, PAY) == prose
+
+
+TREASURY = [("query_workforce_summary", {}, {
+    "rows": [{"name": "INTERNAL REVENUE SERVICE", "code": "TR93", "drp_exits": 21125, "net_change": -24189, "separations": 27720, "headcount": 71533}],
+    "totals": {"total_drp_exits": 94317, "total_net_change": -139447, "total_seps": 209927, "total_headcount": 1180033}, **period_fields("202508", "202509", "202609")})]
+
+
+def test_a_share_in_words_is_checked_against_the_table():
+    """The IRS's buyouts are a quarter of all buyouts, not of its own drop. The live model wrote the second."""
+    wrong = ("The IRS recorded by far the most buyouts, 21,125 from September 2025 to September 2026, "
+             "accounting for nearly a quarter of its total workforce reduction.")
+    assert "87% of IRS's own net_change" in corrections(wrong, TREASURY)[0] and "22% of all drp_exits" in corrections(wrong, TREASURY)[0]
+    out = settle(wrong, TREASURY)
+    assert "quarter" not in out and "21,125 from September 2025 to September 2026." in out
+    for right in ("nearly a quarter of all buyouts", "over three quarters of its separations", "about three quarters of its own exits"):
+        assert corrections(f"The IRS recorded 21,125 buyouts from September 2025 to September 2026, {right}.", TREASURY) == [], right
+
+
+def test_a_percent_share_of_the_right_total_is_allowed():
+    """The live model wrote 22.4% correctly and was told no tool returned it."""
+    dates = "from September 2025 to September 2026"
+    assert corrections(f"The IRS made up 22.4% of all buyouts {dates}.", TREASURY) == []
+    assert corrections(f"The IRS had 21,125 buyouts {dates}, 22.4% of the total.", TREASURY) == []
+    assert corrections(f"The IRS drove 92.6% of the 22,802 buyouts at Treasury {dates}.", TREASURY, said="22,802") == []
+    assert "22.4% is not in any tool result" in corrections(f"The IRS's buyouts were 22.4% of its headcount drop {dates}.", TREASURY)[0]
+    assert "31.0% is not in any tool result" in corrections(f"The IRS made up 31.0% of all buyouts {dates}.", TREASURY)[0]
+
+
+def test_a_right_share_is_not_mistaken_for_another_rows_rate():
+    """Agriculture had 15.0% of all buyouts. Defense's separation rate is also 15.0%, and the repair would have used Agriculture's rate."""
+    rows = [{"name": "DEPARTMENT OF DEFENSE", "code": "DOD", "drp_exits": 47616, "total_sep_rate_pct": 14.97},
+            {"name": "DEPARTMENT OF THE TREASURY", "code": "TR", "drp_exits": 22802, "total_sep_rate_pct": 31.96},
+            {"name": "DEPARTMENT OF AGRICULTURE", "code": "AG", "drp_exits": 14163, "total_sep_rate_pct": 28.25}]
+    data = [("query_workforce_summary", {}, {**TREASURY[0][2], "rows": rows})]
+    prose = "Defense led with 47,616 DRP exits from September 2025 to September 2026 (50.5% of the total), followed by Treasury (24.2%) and Agriculture (15.0%)."
+    assert corrections(prose, data) == []
 
 
 def test_an_honest_reading_of_a_failed_model_is_left_alone():
@@ -355,7 +420,7 @@ def test_quartiles_scatters_and_bureau_comparisons_carry_their_verdict():
     curve = [("run_threshold_analysis", {}, {"ok": True, "bins": [], "shape": "no_clear_pattern", "summary": "There is no clear pattern."})]
     assert settle("Quits are highest in the lowest quartile.", curve).startswith("There is no clear pattern.")
     assert settle("Workload shows no tipping point.", curve) == "Workload shows no tipping point."
-    line = {"r": -0.1, "r_low": -0.3, "r_high": 0.1, "reading": "The range includes zero, so this does not show a relationship."}
+    line = {"r": -0.1, "r_95_low": -0.3, "r_95_high": 0.1, "reading": "The range includes zero, so this does not show a relationship."}
     assert settle("Higher trust goes with fewer quits.", [("query_bureau_scatter", {}, {"trendline": line})]).endswith(line["reading"])
     bureau = [("run_bureau_diagnostic", {}, {"ok": True, "supports_factor_list": False, "profile": [], "reason_note": "The model cannot say why."})]
     assert settle("Census has fewer permanent staff than the average bureau.", bureau).endswith("cannot say why.")

@@ -443,7 +443,8 @@ def _relationships(rows: list[dict[str, Any]], outcome_key: str) -> list[dict[st
         filled[have] = (x - x.mean()) / x.std()
         columns.append(filled)
         out.append({"factor_key": col, "factor_label": label, "category": cat, "correlation_r": round(r_value, 2),
-                    "ci_low": round(low, 2), "ci_high": round(high, 2), "range_excludes_zero": bool(low > 0 or high < 0)})
+                    "correlation_r_95_low": round(low, 2), "correlation_r_95_high": round(high, 2),
+                    "correlation_excludes_zero": bool(low > 0 or high < 0)})
     if out:
         rng = np.random.default_rng(SEED)
         Z, yz = np.column_stack(columns) / len(y), (y - y.mean()) / y.std()
@@ -455,7 +456,7 @@ def _relationships(rows: list[dict[str, Any]], outcome_key: str) -> list[dict[st
 
 def _relationships_note(found: list[dict[str, Any]]) -> str:
     total, held = len(found), [r["factor_label"] for r in found if r["holds_up_after_testing_all"]]
-    clear = sum(r["range_excludes_zero"] for r in found)
+    clear = sum(r["correlation_excludes_zero"] for r in found)
     return (f"Correlations across bureaus, one score at a time, in a fixed order. {clear} of {total} have a 95% range that excludes zero. "
             + (f"After allowing for testing all {total} at once, {len(held)} still stand{'s' if len(held) == 1 else ''} out: {', '.join(held)}."
                if held else f"After allowing for testing all {total} at once, none stands out from chance."))
@@ -536,17 +537,20 @@ def _fit_model(rows: list[dict[str, Any]], outcome_key: str, *, factors: bool = 
     for i, (col, label, cat) in enumerate(D["kept"]):
         have = ~np.isnan(raw[:, i])
         clear = bool(round(float(low[i]), 2) > 0 or round(float(high[i]), 2) < 0)
+        r_value, r_low, r_high = correlation_with_range(raw[have, i], y[have])
         out["drivers"].append({
             "factor_key": col,
             "factor_label": label,
             "category": cat,
             "goes_with": f"{'higher' if fit.beta[i] > 0 else 'lower'} {OUTCOME_SPECS[outcome_key]['plain']}",
             "outcome_pp_per_sd": round(float(fit.beta[i]), 2),
-            "ci_low": round(float(low[i]), 2),
-            "ci_high": round(float(high[i]), 2),
-            "ci_excludes_zero": clear,
+            "outcome_pp_per_sd_95_low": round(float(low[i]), 2),
+            "outcome_pp_per_sd_95_high": round(float(high[i]), 2),
+            "outcome_pp_per_sd_excludes_zero": clear,
             "bootstrap_sign_stability_pct": round(100.0 * float(stable[i]), 1),
-            "correlation_r": round(float(np.corrcoef(raw[have, i], y[have])[0, 1]), 2),
+            "correlation_r": round(r_value, 2),
+            "correlation_r_95_low": round(r_low, 2),
+            "correlation_r_95_high": round(r_high, 2),
             "playbook": get_playbook_for_driver(col) if clear else [],
         })
     out["drivers"].sort(key=lambda d: abs(d["outcome_pp_per_sd"]), reverse=True)
@@ -832,7 +836,7 @@ def diagnose_bureau(
         "loo_residual_pp": None,
         "contributions": [],
         "profile": [],
-        "headline": f"{row['sub_agency']} is at {actual:.1f}%, against an average of {average:.1f}%. It ranks {rank} of {n} bureaus, highest first.",
+        "headline": f"{row['sub_agency']} is at {actual:.1f}% on {OUTCOME_SPECS[outcome]['label'].removesuffix(' (%)').lower()}, against an average of {average:.1f}%. It ranks {rank} of {n} bureaus, highest first.",
     }
     if not model["supports_factor_list"]:
         return {
@@ -995,12 +999,12 @@ def compute_threshold_curve(
         "bins": bins,
         "overall_outcome_pct": round(pooled(rows, outcome), 2),
         "gap_pp": round(gap, 2),
-        "gap_low": round(gap_low, 2),
-        "gap_high": round(gap_high, 2),
+        "gap_pp_95_low": round(gap_low, 2),
+        "gap_pp_95_high": round(gap_high, 2),
         "chance_of_groups_this_far_apart": round(by_chance, 3),
         "correlation_r": round(r_value, 2),
-        "correlation_low": round(r_low, 2),
-        "correlation_high": round(r_high, 2),
+        "correlation_r_95_low": round(r_low, 2),
+        "correlation_r_95_high": round(r_high, 2),
         "summary": summary,
         "unit_note": UNIT_NOTE,
         "caveat": "Bins are bureau-level groupings (association, not causation); each bin holds only a handful of bureaus.",
