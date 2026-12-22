@@ -4,14 +4,25 @@ Binds one authenticated caller once at startup (via `PEOPLE_MCP_CALLER` in local
 runs; in production this comes from an OAuth/SSO session mapped to HRIS security
 groups). No MCP tool accepts a caller, role, or scope parameter from the model.
 
+The Federal Brief's analytics tools are served here too, under one bound analytics
+role. Its web agent calls them through an in-process MCP session.
+
 Run:
     PEOPLE_MCP_CALLER=commerce_comp python -m people_mcp.server
+    PEOPLE_ANALYTICS_ROLE=noaa_manager python -m people_mcp.server
 """
 from __future__ import annotations
 
+import json
+import os
+from collections.abc import Callable
 from typing import Annotated, Any
 
+import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import Server
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import CallToolResult, TextContent, Tool
 from pydantic import Field
 
 from .domain import AccessDenied, Principal
@@ -189,7 +200,77 @@ def create_server(service: PeopleService, principal: Principal) -> FastMCP:
     return mcp
 
 
+# ------------------------------------------------------------------ The Federal Brief analytics tools
+AnalyticsQuery = Callable[[Any, str, dict[str, Any]], dict[str, Any]]
+
+
+def _json_schema(node: Any) -> Any:
+    """Gemini declarations use upper-case type names; MCP input schemas are JSON Schema."""
+    if isinstance(node, list):
+        return [_json_schema(n) for n in node]
+    if isinstance(node, dict):
+        return {k: v.lower() if k == "type" and isinstance(v, str) else _json_schema(v) for k, v in node.items()}
+    return node
+
+
+def create_analytics_server(role: Any, declarations: list[dict[str, Any]], query: AnalyticsQuery) -> Server:
+    """Serve the analytics tools over MCP for one role. No tool takes a role or scope argument.
+
+    `query` is the same governed entry point charts and CSV use, so every guard sits behind MCP.
+    """
+    server: Server = Server("people-mcp-analytics")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return [Tool(name=d["name"], description=d["description"], inputSchema=_json_schema(d["parameters"]))
+                for d in declarations]
+
+    @server.call_tool(validate_input=False)  # query() validates after accepting known argument aliases
+    async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+        try:
+            result = await anyio.to_thread.run_sync(query, role, name, arguments)
+        except Exception as exc:
+            denied = type(exc).__name__ == "AnalyticsAccessDenied"
+            result = {"error": str(exc)[:1200], "access_denied": denied}
+            return CallToolResult(content=[TextContent(type="text", text=json.dumps(result))], isError=True)
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, default=float))])
+
+    return server
+
+
+def call_analytics_tool(server: Server, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Call one tool through an in-process MCP client session. Returns (payload, is_error)."""
+    async def call() -> CallToolResult:
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool(name, arguments)
+
+    reply = anyio.run(call)
+    return json.loads(reply.content[0].text), bool(reply.isError)
+
+
+def _run_analytics_stdio(role_id: str) -> None:
+    from mcp.server.stdio import stdio_server
+
+    from .analytics.chat import DATA_TOOLS, ConversationalAnalyst
+    from .analytics.engine import PeopleAnalyticsEngine
+    from .analytics.governance import AnalyticsAccessDenied, get_role
+
+    try:
+        role = get_role(role_id)
+    except AnalyticsAccessDenied as exc:
+        raise SystemExit(f"people-mcp: {exc}") from None
+    server = create_analytics_server(role, DATA_TOOLS, ConversationalAnalyst(PeopleAnalyticsEngine(), store=None)._query)
+
+    async def serve() -> None:
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+
+    anyio.run(serve)
+
+
 def main() -> None:
+    if role_id := os.environ.get("PEOPLE_ANALYTICS_ROLE"):
+        return _run_analytics_stdio(role_id)
     try:
         principal = caller_from_env()  # fail fast before loading DB if identity is missing/invalid
     except AccessDenied as exc:

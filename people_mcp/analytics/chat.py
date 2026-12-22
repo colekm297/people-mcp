@@ -16,6 +16,7 @@ from typing import Any
 import duckdb
 
 from ..config import PROJECT_ROOT
+from ..server import call_analytics_tool, create_analytics_server
 from .drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .registry import (
@@ -373,6 +374,7 @@ def _declarations():
 
 _DECLARATIONS = _declarations()
 _PARAMETERS = {t["name"]: t["parameters"] for t in _DECLARATIONS}
+DATA_TOOLS = [t for t in _DECLARATIONS if t["name"] != "attach_visual"]  # attach_visual only lays out a result
 _TOOL_NAMES = {name.removeprefix("query_").removeprefix("run_"): name for name in _PARAMETERS}
 
 
@@ -908,7 +910,7 @@ class ConversationalAnalyst:
             if name not in _PARAMETERS:
                 raise ValueError("Choose a declared analytics tool.")
             args = dict(args)
-            result = self._query(turn.role, name, args)
+            result = self._query_over_mcp(turn.role, name, args)
             if result.get("ok") is False:
                 return result
             turn.sources.append((name, args, result))
@@ -951,9 +953,16 @@ class ConversationalAnalyst:
             summary["summary"] = "access denied"
             return {"access_denied": True, "error": err_msg}
         except (duckdb.Error, KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
-            if isinstance(exc, duckdb.Error) and name == "run_governed_sql":
+            if name == "run_governed_sql":
                 turn.sql.append(args.get("sql", ""))
             return {"error": str(exc)[:1200]}
+
+    def _query_over_mcp(self, role, name, args):
+        """The agent's path to data: an MCP tool call on a server bound to this role."""
+        result, failed = call_analytics_tool(create_analytics_server(role, DATA_TOOLS, self._query), name, args)
+        if failed:
+            raise (AnalyticsAccessDenied if result["access_denied"] else ValueError)(result["error"])
+        return result
 
     def _query(self, role, name, args):
         if name not in _PARAMETERS or name == "attach_visual":

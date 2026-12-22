@@ -59,3 +59,40 @@ def test_mcp_refuses_pay_summary_for_manager_and_logs_denial(service, manager, t
     assert ok and n == 1
     entry = json.loads(tmp_audit.read_text().splitlines()[0])
     assert entry["tool"] == "pay_summary" and entry["denied"].startswith("access:")
+
+
+def test_analytics_tools_are_served_over_mcp_with_the_role_bound_outside():
+    """The Federal Brief's agent reads data through this server, so its contract is tested without the warehouse."""
+    from people_mcp.analytics.chat import DATA_TOOLS
+    from people_mcp.analytics.governance import AnalyticsAccessDenied, get_role
+    from people_mcp.server import call_analytics_tool, create_analytics_server
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    seen = []
+
+    def query(role, name, args):
+        seen.append((role.id, name, args))
+        if name == "query_pay_analysis":
+            raise AnalyticsAccessDenied("no pay access")
+        if name == "run_governed_sql":
+            raise ValueError("bad sql")
+        return {"rows": [{"name": "NOAA", "headcount": 9872, "pay": None}]}
+
+    server = create_analytics_server(get_role("noaa_manager"), DATA_TOOLS, query)
+
+    async def listed():
+        async with create_connected_server_and_client_session(server) as client:
+            return (await client.list_tools()).tools
+
+    tools = asyncio.run(listed())
+    assert len(tools) == 16 and "attach_visual" not in {t.name for t in tools}
+    for tool in tools:
+        assert tool.inputSchema["type"] == "object"
+        assert {"role", "role_id", "caller", "scope"}.isdisjoint(tool.inputSchema["properties"])
+
+    # A role smuggled in as an argument is only an argument. The bound role is what the query receives.
+    assert call_analytics_tool(server, "query_workforce_summary", {"role_id": "enterprise_analyst"}) == (
+        {"rows": [{"name": "NOAA", "headcount": 9872, "pay": None}]}, False)
+    assert call_analytics_tool(server, "query_pay_analysis", {}) == ({"error": "no pay access", "access_denied": True}, True)
+    assert call_analytics_tool(server, "run_governed_sql", {"sql": "x"}) == ({"error": "bad sql", "access_denied": False}, True)
+    assert {role for role, _, _ in seen} == {"noaa_manager"}
