@@ -471,6 +471,10 @@ def row_errors(
 # A sentence that goes on about the name before it: "It lost 24,189", or a nested "- Net change: -24,189".
 _STILL = re.compile(r"\s*(?:[-*•]\s+)?[*_]*(?:(?:it|its|the (?:bureau|agency|department|command))\b|(?:net change|headcount|hires|separations|exits|quits|buyouts?)[*_]*:)", re.IGNORECASE)
 _SHARED_FIGURE = re.compile(r"\bfrom\s+\*{0,2}[-\u2212$\d]|\b(?:between|combined|together|total|led|behind|than|versus|vs|compared|gap|difference|average|up to|as (?:high|much|many) as|range\w*|respectively|near|outside|excluding|except|unlike|besides|after|followed)\b", re.IGNORECASE)
+# What a figure is said to count, by the words right after it: (words, what its column name must contain, the main column)
+_MEASURES = tuple((re.compile(rf"^[\s*_]*(?:(?:total|core|new|recorded|voluntary|early|2025|of the|its)\s+){{0,3}}(?:{words})\b", re.IGNORECASE), part, column) for words, part, column in (
+    (r"DRP|buyouts?|deferred resignations?", "drp", "drp_exits"), (r"quits", "quit", "core_vol_quits"),
+    (r"retirements|retirees", "retire", "core_retirements"), (r"(?:new )?hires|accessions", "hire", "hires"), (r"total separations|separations", "sep", "separations")))
 _AT_LEAST = re.compile(r"\b(?:over|more than|at least|above|exceed\w*|upwards of)\s+\*{0,2}[-\u2212]?\$?$", re.IGNORECASE)
 
 
@@ -542,6 +546,15 @@ def _figure_errors(
         owners = table.owners(shown, unit)
         if hedged or not subjects or not owners:
             continue
+        if len(subjects) == 1 and settled and subjects[0] in owners and not any(_same(v, shown, unit) for v in loose):
+            # "9,809 buyouts" when 9,809 is that bureau's total exits
+            for words, part, column in _MEASURES:
+                row = table.rows[subjects[0]][0]
+                if words.match(sentence[m.end(1):]) and not any(part in k for k in owners[subjects[0]]) and isinstance(row.get(column), (int, float)):
+                    right = f"{row[column]:,}"
+                    errors.append(_Error(sentence, f"{m[0].strip()} is {owners[subjects[0]][0]} for {short_name(subjects[0])}. Its {column} is {right}.",
+                                         None if unit else sentence[:m.start(1)] + right + sentence[m.end(1):]))
+                    break
         if set(owners) & set(subjects):
             lone = len(subjects) > 1 and sum(claims[j][0] == subjects and (x[2] or "") == unit for j, x in enumerate(found)) == 1
             others = [s for s in subjects if s not in owners] if lone else []
@@ -653,6 +666,28 @@ _SAYS_NO = re.compile(
     r"\b(?:not|n't|cannot|no better|worse than|never)\b[^.\n]{0,80}\b(?:predict\w*|guess\w*|forecast\w*)|\bno\b[^.\n]{0,40}\bpredict\w*|\bnot predictive\b|"
     r"\bfails? to predict|\bpredict\w*[^.\n]{0,60}\bno better", re.IGNORECASE)
 _WHO = re.compile(r"\bwho\b|\b(?:which|what)\s+(?:kinds? of\s+)?(?:employees|people|staff|workers|individuals)\b|\bflight risks?\b|\bindividuals?\b", re.IGNORECASE)
+# "OPM records show that departures concentrate among senior staff", when no tool returned any records
+_FINDING = re.compile(
+    r"\b(?:records?|data|OPM|figures|numbers|evidence|trends?|patterns?)\b[^.:\n]{0,40}\b(?:show|indicate|reveal|suggest|confirm|point)s?\b|"
+    r"\b(?:concentrat\w+|most (?:common|heavily|likely)|highest|elevated)\b[^.\n]{0,60}\b(?:among|in)\b", re.IGNORECASE)
+
+
+def _unbacked_findings(prose: str, sources: list[Source]) -> list[str]:
+    """Findings stated in a turn where only definitions were read. A line that introduces bullets takes them with it."""
+    if not sources or any(name != "get_metric_definitions_and_playbooks" for name, _, _ in sources):
+        return []
+    out, taking = [], False
+    for line in prose.split("\n"):
+        bullet = re.match(r"\s*[-*•]\s", line) is not None
+        if taking and bullet:
+            out.append(line)
+        elif line.strip():
+            claims = [s for s in _sentences(line) if _FINDING.search(s) and not _NEGATED.search(s)]
+            out += claims
+            taking = bool(claims) and line.rstrip(" *").endswith(":")
+    return out
+
+
 _WHO_WILL = re.compile(
     r"\bflight risks?\b|\b(?:who|which (?:employees|people|staff|workers|individuals))\b[^?.]{0,40}\b(?:will|might|may|likely|about to|going to|at risk|planning)\b", re.IGNORECASE)
 _NOBODY = "This data has no named or individual employees, and nothing here can say who will leave."
@@ -685,7 +720,7 @@ def _overclaims(prose: str, sources: list[Source]) -> list[tuple[str, str]]:
 
 _NO_PATTERN = re.compile(r"\bno (?:clear|real|consistent|reliable|evidence|sign|tipping|single)\b|\bchance\b|\b(?:not|n't)\b[^.\n]{0,40}\b(?:show|clear|differ|locate|evidence)", re.IGNORECASE)
 _NO_REASON = re.compile(r"\bnot (?:the )?(?:reasons?|causes?|explanations?)\b|\b(?:cannot|can't|does not|doesn't|unable to)\b[^.\n]{0,40}\b(?:why|explain|predict)", re.IGNORECASE)
-_UNSURE = re.compile(r"\bincludes? zero\b|\bcross(?:es)? zero\b|\bno (?:clear|real|reliable)\b|\b(?:not|n't)\b[^.\n]{0,40}\b(?:show|clear|relationship)|\blittle\b", re.IGNORECASE)
+_UNSURE = re.compile(r"\bincludes? zero\b|\btoo few\b|\bcross(?:es)? zero\b|\bno (?:clear|real|reliable)\b|\b(?:not|n't)\b[^.\n]{0,40}\b(?:show|clear|relationship)|\blittle\b", re.IGNORECASE)
 
 
 def _missing_verdict(prose: str, sources: list[Source]) -> tuple[str, bool] | None:
@@ -778,6 +813,8 @@ def problems(
             *claims[:4],
             *(["Do not say how many people a hidden value covers. Some cover more than 5 and are hidden so another cannot be worked out. "
                'Write "hidden to protect small groups".'] if _sizes_hidden_cells(prose, sources, asked) else []),
+            *(["No data was queried, only definitions and advice. Drop the statements about what the data or records show, or query the data first."]
+              if _unbacked_findings(prose, sources) else []),
             *(["Some of the other values are hidden, not zero. Say the rest are zero or hidden."] if _hidden_called_zero(prose, sources) else []),
             *([skipped] if (skipped := _skipped_in_ranking(prose, sources, short_name, aliases, asked)) else []),
             *list(dict.fromkeys(found))[:5]]
@@ -827,6 +864,8 @@ def settle(
         prose = _swap(prose, error.sentence, error.repaired or "")
     for sentence, _why in _overclaims(prose, sources):
         prose = _swap(prose, sentence, "")
+    for finding in _unbacked_findings(prose, sources):
+        prose = prose.replace(finding, "")
     sized = _sizes_hidden_cells(prose, sources, asked)
     for sentence in sized:
         prose = _swap(prose, sentence, _neutral(sentence) or "")

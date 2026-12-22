@@ -317,6 +317,12 @@ def test_every_reported_correlation_and_rate_matches_the_warehouse(engine):
     assert (round(scatter["r"], 2), scatter["r_low"], scatter["r_high"]) == (engagement["correlation_r"], engagement["ci_low"], engagement["ci_high"])
 
 
+def test_a_handful_of_bureaus_shows_no_relationship(engine):
+    result = engine.query_bureau_scatter(get_role("enterprise_analyst"), department_codes=["HE"])
+    assert 5 <= len(result["rows"]) < 10
+    assert "too few" in result["trendline"]["reading"] and "95%" not in chat.ConversationalAnalyst._build_scatter_chart(result, {})["subtitle"]
+
+
 def test_no_quartile_comparison_claims_a_tipping_point(engine):
     from people_mcp.analytics.drivers import EXTRA_CURVE_SPECS, PREDICTOR_SPECS
     for key, *_ in PREDICTOR_SPECS + EXTRA_CURVE_SPECS:
@@ -411,3 +417,41 @@ def test_an_answer_without_figures_is_not_sent_to_fetch_some(client, monkeypatch
     prose = "These models cannot identify which individual employees across these 7 federal departments might leave."
     body, seen = run_agent(client, monkeypatch, {"text": prose}, message="So which employees are a flight risk?")
     assert body["answer_markdown"] == prose and len(seen) == 1
+
+
+# --- rankings by count ------------------------------------------------------------------------------------
+
+COUNTS = {"drp_exits": "seps_drp", "core_vol_quits": "seps_core_vol_quit", "core_retirements": "seps_core_retirement", "separations": "seps_total", "hires": "hires_total"}
+
+
+@pytest.mark.parametrize("sort_by", COUNTS)
+def test_the_most_buyouts_quits_or_hires_can_be_asked_for(engine, sort_by):
+    """The tool once refused these, and the model's own SQL counted every exit as a buyout."""
+    with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as db:
+        expected = db.execute(f"SELECT sub_agency_code, SUM({COUNTS[sort_by]}) n FROM cube_monthly_org WHERE period >= '202509' GROUP BY 1 ORDER BY n DESC LIMIT 5").fetchall()
+    result = chat.ConversationalAnalyst(engine, None)._query(
+        get_role("enterprise_analyst"), "query_workforce_summary", {"group_by": "sub_agency", "sort_by": sort_by, "limit": 5})
+    assert [(r["code"], r[sort_by]) for r in result["rows"]] == expected
+
+
+def test_a_hidden_value_gives_nothing_away_by_its_place_in_the_order(engine):
+    rows = engine.query_workforce_summary(get_role("enterprise_analyst"), group_by="sub_agency", department_codes=["HE"], sort_by="reductions_in_force", limit=50)["rows"]
+    shown = [r["reductions_in_force"] for r in rows]
+    hidden = [r["name"] for r in rows if r["reductions_in_force"] is None]
+    assert len(hidden) >= 2 and shown[-len(hidden):] == [None] * len(hidden) and hidden == sorted(hidden)
+    assert shown[:-len(hidden)] == sorted(shown[:-len(hidden)], reverse=True)
+
+
+def test_a_count_of_every_exit_cannot_be_labelled_buyouts(engine):
+    analyst, role = chat.ConversationalAnalyst(engine, None), get_role("enterprise_analyst")
+
+    def sql(select, where=""):
+        return analyst._query(role, "run_governed_sql", {"sql": f"SELECT sub_agency, {select} FROM v_separations {where} GROUP BY sub_agency ORDER BY 2 DESC LIMIT 5"})
+
+    for alias in ("drp_exits", "buyouts", "core_quits", "retirements", "layoffs"):
+        with pytest.raises(ValueError, match="would count every kind of exit"):
+            sql(f"SUM(cnt)::BIGINT AS {alias}")
+    assert sql("SUM(cnt)::BIGINT AS separations")["rows"][0]["separations"] == 27720
+    assert sql("SUM(cnt)::BIGINT AS drp_exits", "WHERE drp_indicator = 'Y'")["rows"][0]["drp_exits"] == 21125
+    assert sql("SUM(CASE WHEN separation_bucket = 'Core Voluntary Quit' THEN cnt ELSE 0 END)::BIGINT AS core_quits")["rows"]
+    assert "'Deferred Resignation (DRP)'" in sql("SUM(cnt)::BIGINT AS drp_exits", "WHERE drp_indicator = 'Yes'")["note"]

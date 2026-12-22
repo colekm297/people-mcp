@@ -403,9 +403,10 @@ def _judge(checks: dict[str, float | None], r2_in: float, n: int, outcome: str) 
             f"The fit is weak at best, so there is no order of importance to give. Cross-validated R² for {plain} is {cv:.2f}, but on a department "
             f"the model has not seen it is {unseen:.2f}, {against_average(unseen)} guessing the average. What it picks up is mostly differences between departments.")
     lowest = min(v for v in (cv, alone, unseen) if v is not None)
+    hardest = f", and {lowest:.2f} on the hardest of the held-out checks" if round(lowest, 2) < round(cv, 2) else ""
     tier = "Strong" if lowest >= 0.40 else "Moderate" if lowest >= 0.20 else "Weak"
     return tier, True, (
-        f"This is a {tier.lower()} fit: cross-validated R² {cv:.2f}, and {lowest:.2f} on the hardest of the held-out checks, against {r2_in:.2f} "
+        f"This is a {tier.lower()} fit: cross-validated R² {cv:.2f}{hardest}, against {r2_in:.2f} "
         f"on the bureaus it was fitted to. The factors listed go together with {plain}. That does not show they cause them.")
 
 
@@ -575,7 +576,6 @@ def compute_driver_attribution(
     quarter: str = "full_window",
     department_code: str | None = None,
     sub_agency_code: str | None = None,
-    top_n: int = 8,
     major_function: str | None = None,
 ) -> dict[str, Any]:
     """Fit the smallest group that can support a model, falling back to its parent and saying so."""
@@ -688,7 +688,7 @@ def compute_driver_attribution(
         fit = ent_fit()
         model_level = "enterprise"
 
-    drivers = fit.get("drivers", [])[:top_n]
+    drivers = fit.get("drivers", [])
     # Also attach local structural comparison if a single sub-agency was requested
     local_context = None
     if local_profile:

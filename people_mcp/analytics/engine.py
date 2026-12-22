@@ -16,7 +16,7 @@ from ..config import PROJECT_ROOT
 from ..domain import MIN_CELL, REDACTED
 from ..privacy import suppress_scalar
 from .answer_checks import spoken_forms
-from .drivers import QUARTER_WINDOWS, UNIT_NOTE, compute_driver_attribution, correlation_with_range
+from .drivers import MIN_UNITS_FOR_MODEL, QUARTER_WINDOWS, UNIT_NOTE, compute_driver_attribution, correlation_with_range
 from .governance import (
     ALLOWED_SQL_VIEWS,
     AnalyticsAccessDenied,
@@ -146,6 +146,9 @@ def _headcount_caveats(caveats: list[str], reconciled: dict[str, Any], base: str
     return [*([reconciled["reconciliation"]] if reconciled else []),
             *headcount_data_notes(base, end, "DOD" in depts),
             *([RECENT_MONTHS_NOTE] if end == "202609" else []), *caveats]
+
+
+EVENT_COUNT_SORTS = ("hires", "separations", "drp_exits", "core_vol_quits", "core_retirements")
 
 
 class PeopleAnalyticsEngine:
@@ -433,6 +436,7 @@ class PeopleAnalyticsEngine:
             "retirement_risk_pct": ("retirement_risk_pct", "DESC"),
             "early_career_share_pct": ("early_career_share_pct", "DESC"),
             "senior_band_pct": ("senior_band_pct", "DESC"),
+            **{key: (key, "DESC") for key in EVENT_COUNT_SORTS},
         }
         sort_col, default_dir = allowed_sorts.get(sort_by, ("headcount", "DESC"))
         if sort_order and sort_order.lower() in ("asc", "desc"):
@@ -451,6 +455,8 @@ class PeopleAnalyticsEngine:
             post_filters.append("headcount >= 5")
         elif min_headcount is not None:
             post_filters.append(f"headcount >= {max(5, int(min_headcount))}")
+        elif sort_by in EVENT_COUNT_SORTS or sort_by == "reductions_in_force":
+            pass  # a bureau that has since closed still had its exits
         elif group_by == "sub_agency" and sort_by != "headcount" and not sub_agency_codes:
             post_filters.append("headcount >= 5")
             if sort_by in ("net_change_pct", "drp_takeup_pct", "core_vol_attrition_pct", "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio", "retirement_risk_pct", "ai_exposure_pct"):
@@ -468,6 +474,9 @@ class PeopleAnalyticsEngine:
                 "AND separation_category_code = 'SH' AND drp_indicator <> 'Y' GROUP BY 1", [*params, dyn_s, dyn_e]).fetchall())
         for r in rows:
             r["reductions_in_force"] = int(layoffs.get(r["code"], 0))
+        if sort_by == "reductions_in_force":
+            sort_col = sort_by
+            rows.sort(key=lambda r: r[sort_by], reverse=(sort_order or "desc").lower() != "asc")
 
         # If caller asked for pay without pay access, explicitly redact pay column so user sees live redaction!
         pay_redacted = False
@@ -510,6 +519,8 @@ class PeopleAnalyticsEngine:
         if _totals_only:
             return {"totals": totals}
         ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} groups" + (" that pass the filter" if post_filters else "")}
+        # A hidden value's place in the order would give away its size, so those rows go last, by name.
+        rows = [r for r in rows if r.get(sort_col) is not None] + sorted((r for r in rows if r.get(sort_col) is None), key=lambda r: str(r["name"]))
         everything, rows = len(rows), rows[:int(limit)]
         suppressed = sum(1 for r in rows if r.get("suppressed") or any(k in r and r[k] is None for k in _PEOPLE_BEHIND))
         shown_totals = {}
@@ -1956,12 +1967,13 @@ class PeopleAnalyticsEngine:
             if np.std(xs) > 1e-6 and np.std(ys) > 1e-6:
                 slope, intercept = np.polyfit(xs, ys, 1)
                 r_val = float(np.corrcoef(xs, ys)[0, 1])
-                _, r_low, r_high = correlation_with_range(xs, ys)
+                enough = len(pts) >= MIN_UNITS_FOR_MODEL
+                _, r_low, r_high = correlation_with_range(xs, ys) if enough else (0.0, -1.0, 1.0)
                 clear = r_low > 0 or r_high < 0
                 trendline = {
                     "slope": round(float(slope), 4), "intercept": round(float(intercept), 4), "r": round(r_val, 3),
                     "r_low": round(r_low, 2), "r_high": round(r_high, 2),
-                    "reading": (
+                    "reading": f"Only {len(pts)} bureaus are in scope, too few to show a relationship either way." if not enough else (
                         f"r = {r_val:+.2f}, 95% range {r_low:+.2f} to {r_high:+.2f}. "
                         + (f"The two tend to move {'together' if r_val > 0 else 'in opposite directions'} across bureaus. A straight line fits "
                            f"{100 * r_val**2:.0f}% of the variation. This is one pair out of many that could be checked, and it does not show a cause."
@@ -2135,7 +2147,7 @@ class PeopleAnalyticsEngine:
                 ROUND(200.0 * COALESCE(h.hires,0) / NULLIF(active.headcount+b.hc_start,0),2) AS hiring_rate_pct,
                 ROUND(COALESCE(h.hires,0)::DOUBLE / NULLIF(s.separations,0),2) AS backfill_ratio
             """
-        valid_sorts = {"net_change_pct", "core_vol_attrition_pct", "drp_takeup_pct",
+        valid_sorts = {"net_change_pct", "hires", "separations", "core_vol_quits", "drp_exits", "core_vol_attrition_pct", "drp_takeup_pct",
                        "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio"}
         if dimension == "series":
             valid_sorts.add("ai_exposure_pct")

@@ -234,6 +234,25 @@ def _extract_entities(text: str) -> dict[str, Any]:
     }
 
 
+_EXIT_VALUES = ("separation_bucket is one of 'Core Voluntary Quit', 'Deferred Resignation (DRP)', 'Core Retirement', 'Involuntary / RIF', 'Transfer Out', "
+                "'Other Separation', and drp_indicator is 'Y' or 'N'.")
+_EXIT_LABELS = (  # what a column is called, and what the query must filter on to earn it
+    (r"drp|buyout|deferred", r"drp_indicator|deferred"), (r"quit|resign", r"\bquit\b|deferred|drp_indicator"),
+    (r"retire", r"retire"), (r"layoff|\brif|_rif|reduction", r"reduction|\brif\b|'SH'"))
+
+
+def _check_exit_labels(sql):
+    """Refuse a count of all exits labelled as buyouts, quits, retirements or layoffs. Everything after trusts the label."""
+    if not re.search(r"\bv_separations\b", sql, re.IGNORECASE):
+        return
+    aliases = re.findall(r"\bAS\s+\"?(\w+)", sql, re.IGNORECASE)
+    body = re.sub(r"\bAS\s+\"?\w+\"?", "", sql, flags=re.IGNORECASE)
+    for alias in aliases:
+        for named, needed in _EXIT_LABELS:
+            if re.search(named, alias, re.IGNORECASE) and not re.search(needed, re.sub(rf"\b{re.escape(alias)}\b", "", body), re.IGNORECASE):
+                raise ValueError(f"The column '{alias}' would count every kind of exit, because nothing in the query selects that kind. {_EXIT_VALUES}")
+
+
 def _vis_id(prefix: str = "vis") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
@@ -343,7 +362,7 @@ def _declarations():
 
     add("query_workforce_summary", "Window opening/closing headcount, change, hiring, separations, DRP, core voluntary quits, retirements, RIF, backfill, span and mix. Use sort_order='asc'|'desc' and positive_only=true (for growing bureaus) instead of SQL UNION. State and series need 13m.",
         dict(**filters, window=window, group_by=_enum("department", "sub_agency", "major_function", "series", "state"),
-             limit=limit, sort_by=_enum("headcount", "net_change_pct", "net_change", "drp_takeup_pct", "core_vol_attrition_pct",
+             limit=limit, sort_by=_enum("headcount", "net_change_pct", "net_change", "drp_exits", "core_vol_quits", "core_retirements", "reductions_in_force", "separations", "hires", "drp_takeup_pct", "core_vol_attrition_pct",
                                        "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio", "span_of_control", "span_shift",
                                        "avg_annual_pay", "ai_exposure_pct", "retirement_risk_pct", "early_career_share_pct", "senior_band_pct"),
              sort_order=_enum("asc", "desc"), positive_only={"type": "BOOLEAN"},
@@ -428,6 +447,8 @@ SURVEY SCORES, WORKFORCE TRAITS AND EXITS (run_driver_attribution, run_threshold
 - When the fit is weak, use the word weak.
 - Never use cause words for these results: drives, driven, driver, increases, reduces, pull, push, pressure, impact, effect, protects, fuels. Write "goes with higher quits" or "bureaus with higher X had lower Y".
 - Each data point is a bureau. When the user asks who, or about employees, say these results cannot say which people quit.
+- When the user asks who will leave or who is a flight risk, say the data has no individual employees and stop there, or give rates a tool returned for groups. Never list kinds of people from general knowledge.
+- When the user asks about one score, answer about that score first, from its own row.
 - For one bureau give actual_rate_pct and the average. Give an expected rate only when leave_one_out_held_out_expected_pct is not null. The profile lists differences, not reasons.
 - Never call a step between quartiles a tipping point or threshold.
 - Do not suggest a follow-up question about what drove or caused something.
@@ -465,7 +486,7 @@ DuckDB SELECT or WITH, explicit joins, no comments, no row-level details. Includ
 for grouped atomic facts. run_governed_sql ONLY allows atomic views (v_emp_active, v_emp_start, v_separations, v_accessions, v_fevs_subagency, v_fevs_history, v_ai_tasks, occupation_enrichment) — pre-aggregated cube_* tables are blocked so median-of-medians and rate-of-rates cannot happen. Use pre-built tools for cube rollups.
 ALWAYS use descriptive semantic SQL aliases (e.g. major_function, sub_agency, duty_state, avg_annual_pay, median_annual_pay, attrition_rate_pct) — NEVER use generic aliases like `AS value` or `AS name`.
 v_emp_active is only Sep 2026; v_emp_start only Aug 2025. For pay by department, bureau, or job function, prefer `query_pay_analysis`. Whenever computing weighted average pay in SQL over atomic views, ALWAYS divide ONLY by non-null reported-pay headcount: `SUM(annual_pay * cnt) / NULLIF(SUM(CASE WHEN annual_pay IS NOT NULL THEN cnt ELSE 0 END), 0) AS avg_annual_pay` — NEVER divide by bare `SUM(cnt)` (OPM-redacted rows have NULL pay and dividing by total headcount severely understates pay). For employee-level median pay use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active.
-For rates aggregate events and denominators separately before joining. Core voluntary quits: separation_bucket='Core Voluntary Quit'.
+For rates aggregate events and denominators separately before joining. separation_bucket is exactly one of 'Core Voluntary Quit', 'Deferred Resignation (DRP)', 'Core Retirement', 'Involuntary / RIF', 'Transfer Out', 'Other Separation'. drp_indicator is 'Y' or 'N'. For the most buyouts, quits, hires or layoffs by count use query_workforce_summary with that sort_by, not SQL.
 period is 'YYYYMM'. duty_state uses TX etc, REDACTED is common, especially DOD; absent data does not mean zero.
 supervisory_tier IN ('Manager / Supervisor','Senior Executive') for managers; grade '14','15' and pay_plan_code 'GS'.
 For STEM vs non-STEM use run_governed_sql on atomic views with CASE WHEN stem_occupation_type NOT IN ('ALL OTHER OCCUPATIONS','UNSPECIFIED') THEN 'STEM' ELSE 'Non-STEM' END.
@@ -1247,7 +1268,8 @@ class ConversationalAnalyst:
         if name == "get_metric_definitions_and_playbooks":
             result = self.engine.lookup_semantic(kwargs["query"])
             catalog = result.pop("catalog")
-            return {**result, "caveats": list(catalog["caveats"].values()),
+            return {**result, "note": "Definitions and general advice only. Nothing here is a finding, so never write that the data or OPM records show it.",
+                    "caveats": list(catalog["caveats"].values()),
                     "departments": [d for d in catalog["departments"] if not kwargs.get("department_code")
                                     or d["code"] == kwargs["department_code"]],
                     "playbooks": {k: v for k, v in DRIVER_PLAYBOOKS.items()
@@ -1269,7 +1291,10 @@ class ConversationalAnalyst:
                     "Do not run MEDIAN(pay_median) or AVG(pay_median) over cube rows (that computes an unweighted median of sub-agency medians). "
                     "Use query_pay_analysis or MEDIAN(annual_pay) on v_emp_active for true employee-level median pay, or SUM(pay_sum)/NULLIF(SUM(pay_reported_hc),0) for weighted average pay."
                 )
+            _check_exit_labels(sql_txt)
         result = getattr(self.engine, name)(role, **kwargs)
+        if name == "run_governed_sql" and not result.get("rows") and re.search(r"\bv_separations\b", kwargs["sql"]):
+            result["note"] = "No rows matched. " + _EXIT_VALUES
         if result.get("cells_suppressed"):
             result["hidden_note"] = (
                 "Blank values are hidden to protect small groups. Some are larger and hidden only so another cannot be worked out, "
@@ -4225,7 +4250,7 @@ class ConversationalAnalyst:
     @staticmethod
     def _build_scatter_chart(res: dict[str, Any], qspec: dict[str, Any]) -> dict[str, Any]:
         tl = res.get("trendline")
-        r_str = f" | r = {tl['r']:+.2f}, 95% range {tl['r_low']:+.2f} to {tl['r_high']:+.2f}" if tl and tl.get("r") is not None else ""
+        r_str = f" | r = {tl['r']:+.2f}, 95% range {tl['r_low']:+.2f} to {tl['r_high']:+.2f}" if tl and tl["r_low"] > -1 else " | Too few bureaus to judge"
         return {
             "id": _vis_id("cht"), "kind": "chart", "chart_type": "scatter",
             "title": f"{res['x_label']} vs. {res['y_label']}",

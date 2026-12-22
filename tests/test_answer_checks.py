@@ -193,6 +193,16 @@ def test_one_figure_is_not_given_to_two_names():
     assert corrections("The IRS and TSA lost up to 24,189.", source(rows=BUREAUS)) == []
 
 
+@pytest.mark.parametrize("wrong,right", [
+    ("Labor recorded **1,989** DRP exits by September 2026.", "Labor recorded **887** DRP exits"),
+    ("Labor made 1,989 hires by September 2026.", "Labor made 626 hires"),
+    ("Labor had 887 total separations by September 2026.", "Labor had 1,989 total separations"),
+])
+def test_a_figure_from_the_wrong_column_is_put_right(wrong, right):
+    assert corrections(wrong) and right in settle(wrong)
+    assert corrections("Labor lost 1,989 people to exits, 887 of them buyouts, and made 626 hires.") == []
+
+
 def test_a_ranking_does_not_skip_a_bureau():
     ranked = [("query_workforce_summary", {"sort_by": "net_change"}, source(rows=BUREAUS)[0][2])]
 
@@ -308,6 +318,22 @@ def test_a_weak_fit_is_called_weak():
 def test_the_share_of_shuffles_is_not_the_chance_a_pattern_is_random():
     curve = [("run_threshold_analysis", {}, {"ok": True, "bins": [], "shape": "no_clear_pattern", "chance_of_groups_this_far_apart": 0.35, "summary": "35%"})]
     assert settle("There is no clear pattern (**35%** chance of random variation).", curve) == "There is no clear pattern (35% of random shuffles look this uneven)."
+
+
+def test_advice_is_not_reported_as_a_finding():
+    """Word for word from the live model. It had read the app's own recommended actions, not any records."""
+    advice = [("get_metric_definitions_and_playbooks", {}, {"matches": [], "playbooks": {}})]
+    prose = ("OPM files are de-identified, so these models cannot predict which staff members are flight risks.\n\n"
+             "At the enterprise level, however, OPM records show that departures concentrate most heavily among:\n"
+             "- **Mid-career and senior professionals (GS-14/15):** Specialists facing private-sector salary gaps.\n"
+             "- **STEM and specialized scientific series:** Roles with high external market demand.\n\nAsk for quit rates by bureau instead.")
+    assert any("only definitions" in c for c in corrections(prose, advice))
+    out = settle(prose, advice)
+    assert "cannot predict which staff" in out and "Ask for quit rates" in out
+    assert not any(word in out for word in ("concentrate", "GS-14", "STEM", "salary"))
+    assert settle(prose, source()).count("concentrate") == 1  # a turn with data is judged by its figures instead
+    meaning = "The Employee Engagement Index is the average of three survey scores."
+    assert settle(meaning, advice) == meaning
 
 
 def test_flight_risk_questions_are_told_nobody_is_identifiable():

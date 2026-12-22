@@ -481,7 +481,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
 DRIVER_PLAYBOOKS: dict[str, list[str]] = {
     "eei_leaders_lead": [
         "Institute bi-weekly transparent leadership Q&As linking restructuring decisions directly to bureau mission priorities.",
-        "Publish clear 90-day organizational roadmaps so senior and mid-career staff stop treating ambiguity as an exit trigger.",
+        "Publish clear 90-day organizational roadmaps so senior and mid-career staff know what is planned.",
         "Hold skip-level listening sessions in the bottom-quartile bureaus where senior-leader trust trails immediate-supervisor trust.",
     ],
     "eei_supervisors": [
@@ -509,11 +509,11 @@ DRIVER_PLAYBOOKS: dict[str, list[str]] = {
         "Create internal detail/rotation marketplaces so high-potential staff can build new skills without leaving the agency.",
     ],
     "intent_to_leave_pct": [
-        "Treat 2024 intent-to-leave hotspots as an early-warning watchlist: run immediate stay interviews with critical STEM and GS-14/15 holders.",
-        "Separate internal federal transfer intent (fixable via internal mobility) from external exit intent (driven by pay, workload, or mission burnout).",
+        "Use high 2024 intent to leave to choose where to ask questions, not to forecast exits: in this data it does not line up with later quits. Start with stay interviews for critical STEM and GS-14/15 staff.",
+        "Separate internal federal transfer intent (fixable via internal mobility) from external exit intent (staff may cite pay, workload or burnout).",
     ],
     "eei_delta_22_24": [
-        "Treat a falling 2022 → 2024 engagement trend as a lead indicator: the climate was already eroding before restructuring, so pair stay interviews with visible fixes to the top two engagement items.",
+        "Where engagement fell from 2022 to 2024, ask staff why and fix the top two items they name. The drop alone does not forecast exits in this data.",
         "Where engagement rose through 2024, protect what worked (manager cadence, recognition, clear priorities) from being disrupted by consolidation.",
     ],
     "leaders_delta_22_24": [
@@ -521,11 +521,11 @@ DRIVER_PLAYBOOKS: dict[str, list[str]] = {
         "Use skip-level sessions to hear why trust moved, and publish what leadership changed in response within 30 days.",
     ],
     "workload_delta_22_24": [
-        "Where workload sustainability was already declining 2022 → 2024, DRP and attrition exits will compound it: re-scope or retire work before redistributing it to remaining staff.",
+        "Where workload scores were already falling from 2022 to 2024, re-scope or retire work before passing departed colleagues' tasks to remaining staff.",
         "Add surge capacity (details, term hires, contractors for peaks) in units with a declining workload trend and high exit exposure.",
     ],
     "intent_delta_22_24": [
-        "A rising 2022 → 2024 intent-to-leave trend marks a bureau that was drifting toward exit before 2025: prioritize stay interviews for critical-skill and senior-band staff there first.",
+        "Where intent to leave rose from 2022 to 2024, hold stay interviews with critical-skill and senior-band staff. The rise alone does not forecast exits in this data.",
         "Split rising intent into leave-government versus transfer, and answer transfer intent with internal mobility and detail opportunities.",
     ],
     "avg_automation_pct": [
@@ -545,7 +545,7 @@ DRIVER_PLAYBOOKS: dict[str, list[str]] = {
     ],
     "avg_ai_exposure": [
         "Prioritize human-in-the-loop AI augmentation pilots in high-exposure knowledge functions (Legal/Regulatory, Finance, Data/IT, Admin) rather than reactive headcount cuts.",
-        "Track hiring velocity vs. attrition in high-AI-exposure roles to verify whether productivity gains or talent shortages are driving net contraction.",
+        "Track hiring velocity vs. attrition in high-AI-exposure roles before reading anything into a shrinking headcount.",
     ],
     "avg_job_zone": [
         "Protect deep specialist pipelines (Job Zone 4–5 roles like research scientists, patent examiners, engineers) where external backfill takes 6–12 months.",
