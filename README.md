@@ -1,27 +1,29 @@
 # The Federal Brief (`people-mcp`)
 
-**Live public app:** [The Federal Brief — Ask about the Federal Workforce](https://federal-brief-322973044211.us-central1.run.app)
+**Live public app:** [The Federal Brief: ask about the federal workforce](https://federal-brief-322973044211.us-central1.run.app)
 
-A governed conversational people analytics platform — and underlying access-controlled MCP server — over real US federal workforce data (**1.18M active employees** across 7 cabinet departments, 14 monthly snapshots from August 2025 through September 2026, 1.3M FEVS engagement responses, O\*NET 31.1 occupation profiles, and Anthropic's Economic Index AI task-exposure dataset).
+A conversational people analytics app over real US federal workforce data, and the access-controlled Python MCP server its agent gets data through (**1.18M active employees** across 7 cabinet departments, 14 monthly snapshots from August 2025 through September 2026, 1.3M FEVS engagement responses, O\*NET 31.1 occupation profiles, and Anthropic's Economic Index AI task-exposure dataset).
 
-The core engineering principle is where governance lives: **in deterministic server and query code, before any row ever reaches the language model.** The LLM never decides who can see compensation, which organizations are in scope, whether a group is too small to disclose (`n < 5`), or how aggregate rates are calculated. A prompt can be talked out of a rule. Bound SQL predicates, atomic-only fallback views, and post-query disclosure gates cannot.
+The rule the code is built around: **access decisions happen in server and query code, before any row reaches the language model.** The model never decides who can see compensation, which organizations are in scope, whether a group is too small to show (`n < 5`), or how rates are calculated. A prompt can be talked out of a rule. A bound SQL predicate cannot.
+
+**Roles are simulated.** The public demo has no sign-in. Visitors pick a role in the header and the browser sends it with each request, so the demo shows what the server enforces for a role, not who is allowed to hold it. In a real deployment the role would come from the signed-in user's session.
 
 ---
 
 ## Live Web App: The Federal Brief
 
-Try it live at **[federal-brief-322973044211.us-central1.run.app](https://federal-brief-322973044211.us-central1.run.app)** (each visitor gets an isolated private session and pinned dashboard; no sign-in required).
+Try it live at **[federal-brief-322973044211.us-central1.run.app](https://federal-brief-322973044211.us-central1.run.app)** (each visitor gets their own chats and pinned dashboard through an anonymous cookie; no sign-in).
 
 ### What you can do in the app
 - **Multi-turn conversational analysis:** Ask plain-English questions and follow-ups about headcount shifts, Deferred Resignation Program (DRP) departures and annualized payroll impact, hiring vs. separation trends, compensation distributions, leadership/engagement climate, restructuring impact, and AI task automation vs. augmentation.
-- **Role-based access control live in the UI:** Switch roles in the header at any time to see the exact same question — and every pinned chart on your dashboard — re-verified under different permissions:
+- **Role-based access control:** Switch the simulated role in the header to see the same question, and every pinned chart, re-run under different permissions:
   - **Enterprise Analyst:** All 7 departments (1.18M active employees), full pay visibility.
   - **HRBP (U.S. Census Bureau):** Scoped strictly to Census (`CM63`), pay visible; cross-agency requests are refused before query execution.
-  - **Manager (NOAA):** Scoped strictly to NOAA (`CM54`), compensation redacted or refused deterministically.
-- **Interactive charts, CSV export & pinned dashboard:** Automatic editorial SVG charts (ranked bars, diverging change bars, multi-line trends, driver attribution with confidence intervals, bureau scatters), RFC-4180 CSV downloads re-checked under the active role, an inspectable **How this was calculated** provenance drawer, and a **Dashboard** tab where pinned visuals re-execute live when you switch roles (failing closed on denial).
+  - **Manager (NOAA):** Scoped strictly to NOAA (`CM54`), compensation redacted or refused.
+- **Charts, CSV export & pinned dashboard:** SVG charts (ranked bars, diverging change bars, multi-line trends, driver attribution with confidence intervals, bureau scatters), CSV downloads re-run under the active role, a **How this was calculated** drawer, and a **Dashboard** tab where pinned visuals re-run when you switch roles and show no data if the new role is refused.
 - **Prompt Library & Filters:** Searchable 34-prompt library organized by outcome, voice input, conversation history panel, and global time-period / department / function / workforce-cut filters.
 
-### Three-Layer Governed Analytics Architecture
+### Three-Layer Analytics Architecture
 
 ```text
 Browser UI (The Federal Brief: vanilla JS, editorial SVG charts, isolated visitor sessions)
@@ -31,6 +33,8 @@ web_server.py        Starlette + Uvicorn (cookie visitor isolation, proxy IP rat
   |
   v
 chat.py              Multi-turn tool-calling Gemini 2.5 Flash analyst (hard $5/mo ledger cap + offline fallback)
+  |                  The agent's tool calls go through an in-process MCP session to server.py (16 tools, role bound).
+  |                  Charts, CSV, pins and the offline fallback call the same query code directly.
   |
   +--> Layer 1: engine.py + registry.py   Pre-aggregated DuckDB monthly & snapshot cubes (1m/3m/6m/12m/13m/Q4-Q3)
   +--> Layer 2: governed_sql              Read-only SQL restricted STRICTLY to atomic views (zero cube double-agg)
@@ -45,15 +49,19 @@ data/analytics.duckdb  Read-only warehouse (OPM EHRI Status & Dynamics + FEVS 20
 ```
 
 Key design choices:
-- **Atomic-only custom SQL:** Pre-built analytical tools query fast pre-aggregated DuckDB cubes. When the AI writes custom read-only SQL for an edge-case slice, the SQL allowlist exposes *only* employee-level and event-level atomic views (`v_emp_latest`, `v_emp_start`, `v_emp_active`, `v_accessions`, `v_separations`, `v_fevs_*`, `v_ai_tasks`). Summary cubes are excluded so median-of-medians and unweighted rate-of-rates bugs are structurally impossible.
+- **Atomic-only custom SQL:** Pre-built analytical tools query fast pre-aggregated DuckDB cubes. When the AI writes custom read-only SQL for an edge-case slice, the SQL allowlist exposes *only* employee-level and event-level atomic views (`v_emp_latest`, `v_emp_start`, `v_emp_active`, `v_accessions`, `v_separations`, `v_fevs_*`, `v_ai_tasks`). Summary cubes are excluded, so custom SQL cannot take a median of medians or an average of rates from them.
+- **Custom SQL is rewritten before it runs:** The query's own column names are not trusted. The server parses it, requires employee and event rows to be aggregated, refuses functions that can return one person's value (`MIN`, `MAX`, lists), blanks any aggregate fed by fewer than 5 people, and stops queries after 15 seconds.
 - **Single source of truth (`registry.py`):** Dimensions, workforce cuts, and time windows are defined once and flow through cube generation, query execution, driver models, semantic definitions, and UI pickers.
-- **Honest statistical & disclosure guardrails:** Driver models report both in-sample and cross-validated R² and avoid causal claims from observational data. Every pay and headcount cell is checked against its own non-null record count (`n < 5` primary + secondary suppression) before leaving the server for prose, charts, or CSV exports.
+- **Statistics:** Driver models report both in-sample and cross-validated R² and avoid causal claims from observational data.
+- **Small groups:** Headcounts, event counts, the rates built on them, and pay figures are each checked against the number of people behind them. Under 5 is hidden in prose, charts and CSV. When only one cell in an answer is hidden, the next smallest is hidden too, so a total in the same answer cannot be subtracted back.
+
+What small-group suppression does not do: each answer is checked on its own. Someone who compares several differently filtered answers can still narrow down a small group. Attribute shares such as manager share, the restructuring score, and the bureau scatter and driver models (bureaus of 100+ employees) are not checked for a small numerator. Stopping that needs query tracking or added noise, which this demo does not have. The source data is public and de-identified.
 
 ---
 
 ## Real Public Data Sources
 
-Built entirely from unauthenticated US government and public research datasets (zero synthetic employee IDs, zero sensitive demographic columns such as race, sex, or disability):
+Built entirely from unauthenticated US government and public research datasets (no employee names or IDs, and no race, sex or disability columns; age bracket and a veteran indicator are included):
 
 - **US OPM Federal Workforce Data (EHRI Status & Dynamics):** 7 cabinet departments (`DOD`, `HS`, `TR`, `HE`, `AG`, `CM`, `DL`), 14 monthly snapshots from August 2025 through September 2026 (`1,319,480` starting -> `1,180,033` latest active employees), plus 13 months of accessions (`101,333`) and separations (`209,927`, including OPM's `drp_indicator` for the 2025 Deferred Resignation Program).
 - **Federal Employee Viewpoint Survey (OPM FEVS 2022–2024):** `468,076` respondents in 2024 (`1,300,717` across 2022–2024) matched to `86` sub-agencies.
@@ -79,7 +87,7 @@ Optional: add `GEMINI_API_KEY=...` in a local `.env` file (gitignored) to enable
 
 ### Deploy to Google Cloud Run
 
-The included `Dockerfile` packages the web server and read-only `data/analytics.duckdb` with public visitor isolation (`PEOPLE_ANALYTICS_PUBLIC_MODE=1`), proxy IP rate limiting, and Secret Manager support:
+The included `Dockerfile` packages the web server and read-only `data/analytics.duckdb` with visitor isolation (`PEOPLE_ANALYTICS_PUBLIC_MODE=1`), rate limits per network address on chat, charts and CSV, and Secret Manager support. Chats, pins and the audit log sit in the container's temporary files and reset when it restarts; only the monthly spend ledger is kept outside it.
 
 ```bash
 gcloud run deploy federal-brief --source . --region us-central1 \
@@ -89,11 +97,14 @@ gcloud run deploy federal-brief --source . --region us-central1 \
 
 ---
 
-## Governed FastMCP Server (`people-mcp`)
+## MCP Server (`people-mcp`)
 
-Alongside the web application, this repository includes the original **read-only, access-controlled FastMCP server** for Claude Code and Claude Desktop (`people_mcp/server.py`, `service.py`, `rbac.py`, `privacy.py`, `audit.py`, `eib.py`, `staging.py`, `confirm.py`).
+`people_mcp/server.py` serves two tool sets, each bound to one identity when the server starts. No tool accepts a role or scope argument.
 
-### MCP Architecture
+- **Analytics tools (16):** what The Federal Brief's agent calls. The web app connects to them in process. Any MCP client can use them over stdio by setting `PEOPLE_ANALYTICS_ROLE` to `enterprise_analyst`, `census_hrbp` or `noaa_manager`.
+- **HR tools (10):** the original server over Commerce and Labor records for Claude Code and Claude Desktop, described below (`people_mcp/server.py`, `service.py`, `rbac.py`, `privacy.py`, `audit.py`, `eib.py`, `staging.py`, `confirm.py`). It uses its own database and is not part of the deployed web app.
+
+### HR Tools Architecture
 
 ```text
 Claude Code / Claude Desktop (MCP stdio)
@@ -113,20 +124,24 @@ service.py       PeopleService (single audited application boundary for every to
   v
 data/people.duckdb      real OPM Federal Workforce Data (Commerce & Labor, loaded by load.py), opened read-only
 
-confirm.py       human-only CLI that reviews and confirms staged proposals (not an MCP tool)
+confirm.py       CLI for a person to review and confirm staged proposals (not an MCP tool)
 ```
 
-### MCP Tools & Workday-Style Security Primitives
+### HR Tools & Workday-Style Security Primitives
 
-- **10 MCP tools:** `whoami`, `list_org_units`, `headcount`, `pay_summary`, `attrition`, `occupation_mix`, `tenure_distribution`, `compare_units`, `propose_reorg_eib`, `propose_org_change`. There is deliberately no confirm tool over MCP.
+- **10 tools:** `whoami`, `list_org_units`, `headcount`, `pay_summary`, `attrition`, `occupation_mix`, `tenure_distribution`, `compare_units`, `propose_reorg_eib`, `propose_org_change`. There is deliberately no confirm tool over MCP.
 - **Bound principal roles (`config/principals.json`):** `SubAgency_HRBP` (Census, pay visible, reorg drafts), `Agency_Comp_Analyst` (Department of Commerce, pay visible, read-only), `Unit_Manager_NoComp` (NOAA, pay redacted/refused).
-- **Confirm-before-write org changes:** Reads run autonomously; org change proposals write a validated `DRAFT` EIB CSV, diff, and one-time confirmation token to SQLite (`PENDING_CONFIRMATION`). Only a human running `people-mcp-confirm` commits to `staged_changes` inside an audited transaction.
+- **Confirm-before-write org changes:** Reads run autonomously; org change proposals write a validated `DRAFT` EIB CSV, diff, and one-time confirmation token to SQLite (`PENDING_CONFIRMATION`). No MCP tool can commit: `people-mcp-confirm` does, inside an audited transaction. The token comes back with the proposal, so an agent that also has a shell could run that command itself. Give it no shell if a person must be the one to confirm.
 
 ### Connect MCP Server to Claude Code
 
 ```bash
 make data             # build data/people.duckdb (Commerce & Labor)
 claude mcp add people-mcp --env PEOPLE_MCP_CALLER=census_hrbp -- \
+  /absolute/path/to/people-mcp/.venv/bin/python -m people_mcp.server
+
+make analytics-data   # build data/analytics.duckdb, then connect the analytics tools as one role
+claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
   /absolute/path/to/people-mcp/.venv/bin/python -m people_mcp.server
 ```
 
@@ -135,12 +150,12 @@ claude mcp add people-mcp --env PEOPLE_MCP_CALLER=census_hrbp -- \
 ## Verification & Tests
 
 ```bash
-make test             # full local suite (199 tests across analytics engine, live RBAC, visitor isolation, MCP, EIB, staging)
-make test-fixture     # CI mode: deterministic synthetic DB + analytics unit tests (110 tests, zero skips allowed)
+make test             # full local suite (272 tests; needs both local databases)
+make test-fixture     # CI mode: synthetic data, no download (153 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push, failing the build if any test is skipped.
+CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, storage and roles. `tests/test_analytics_platform.py`, which exercises the web app and prebuilt tools against the real warehouse, runs locally only because the database is not in the repository.
 
 ### Repository Layout
 
@@ -156,15 +171,15 @@ people_mcp/
     chat.py         multi-turn tool-calling Gemini 2.5 Flash analyst + local fallback
     storage.py      SQLite persistence (visitor-isolated sessions/pins, $5/mo spend cap)
     web_server.py   Starlette/Uvicorn web app & JSON API
-    web/            The Federal Brief editorial frontend (HTML, CSS, vanilla JS, SVG charts)
-  server.py         FastMCP stdio server (10 scoped tools)
+    web/            The Federal Brief frontend (HTML, CSS, vanilla JS, SVG charts)
+  server.py         MCP server (10 HR tools, 16 analytics tools)
   service.py        audited MCP service boundary
   rbac.py           MCP principal registry & authorization predicates
   privacy.py        small-cell suppression & pay field redaction
   audit.py          SHA-256 hash-chained JSONL audit log
   eib.py            validated DRAFT Workday-style EIB writer
   staging.py        idempotent confirm-before-write proposal store
-  confirm.py        human-only confirmation CLI
+  confirm.py        confirmation CLI (not an MCP tool)
   load.py           OPM parquet downloader & DuckDB builder
   synthetic.py      deterministic synthetic DuckDB for CI
 Dockerfile          Cloud Run production container image
