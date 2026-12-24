@@ -435,7 +435,7 @@ DIMENSIONS: tuple[DimensionSpec, ...] = (
         in_monthly_cuts_cube=True,
         in_snapshot_cuts_cube=True,
         keywords=("permanent", "term", "contingent"),
-        description="Permanent vs. Term / Non-Permanent federal appointments.",
+        description="Permanent vs. Term / Non-Permanent federal appointments. September 2026 has no usable code for 23,718 of them ('Other / Unspecified'), nearly all temporary: never call those permanent, and use August 2026 (period '202608') for a count of temporary staff.",
     ),
     DimensionSpec(
         id="patco",

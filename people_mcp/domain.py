@@ -31,6 +31,18 @@ SUPERVISORY_STATUSES: tuple[str, ...] = (
 )
 SUPERVISORY_SQL_LIST = ", ".join(f"'{s}'" for s in SUPERVISORY_STATUSES)
 
+def service_years_sql(period: str, table: str = "") -> str:
+    """Years of federal service at the end of a month, from the leave date. `period` is a yyyymm column.
+
+    OPM's own length_of_service_years changed in early 2026. Until then it left out the military time of most veterans, and
+    from March 2026 it counts all of it, so a year-to-year change in it is mostly the change in the count. The leave date
+    has included creditable military time all along. Cut to two decimals, never rounded up past a whole year.
+    """
+    t = f"{table}." if table else ""
+    days = f"date_diff('day', try_cast({t}service_computation_date_leave as date), last_day(strptime({period} || '01', '%Y%m%d')::date))"
+    return f"(floor({days} / 365.25 * 100) / 100)"
+
+
 TENURE_EXPR = (
     "case when service_years is null then 'unknown' "
     "when service_years < 1 then '00-01 yrs' "

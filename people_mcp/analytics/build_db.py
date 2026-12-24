@@ -35,6 +35,7 @@ import duckdb
 from ..config import PROJECT_ROOT
 from ..load import DYNAMICS_MONTHS, EMPLOYMENT_MONTHS
 from .registry import MONTHLY_CUT_DIMENSIONS, SNAPSHOT_CUT_DIMENSIONS
+from ..domain import service_years_sql
 from .taxonomy import (
     ACCESSION_BUCKET_SQL,
     APPOINTMENT_STABILITY_SQL,
@@ -593,8 +594,8 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
             s.pay_plan_code, s.grade,
             {SENIORITY_TIER_SQL} AS seniority_tier,
             {SUPERVISORY_TIER_SQL} AS supervisory_tier,
-            try_cast(s.length_of_service_years AS DOUBLE) AS service_years,
-            {TENURE_BAND_SQL.replace('service_years', 'try_cast(s.length_of_service_years AS DOUBLE)')} AS tenure_band,
+            {service_years_sql('s.personnel_action_effective_date_yyyymm', 's')} AS service_years,
+            {TENURE_BAND_SQL.replace('service_years', service_years_sql('s.personnel_action_effective_date_yyyymm', 's'))} AS tenure_band,
             s.age_bracket,
             {WORK_SCHEDULE_GROUP_SQL} AS work_schedule_group,
             {APPOINTMENT_STABILITY_SQL} AS appointment_stability,
@@ -633,8 +634,8 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
             a.pay_plan_code, a.grade,
             {SENIORITY_TIER_SQL} AS seniority_tier,
             {SUPERVISORY_TIER_SQL} AS supervisory_tier,
-            try_cast(a.length_of_service_years AS DOUBLE) AS service_years,
-            {TENURE_BAND_SQL.replace('service_years', 'try_cast(a.length_of_service_years AS DOUBLE)')} AS tenure_band,
+            {service_years_sql('a.personnel_action_effective_date_yyyymm', 'a')} AS service_years,
+            {TENURE_BAND_SQL.replace('service_years', service_years_sql('a.personnel_action_effective_date_yyyymm', 'a'))} AS tenure_band,
             a.age_bracket,
             {WORK_SCHEDULE_GROUP_SQL} AS work_schedule_group,
             {APPOINTMENT_STABILITY_SQL} AS appointment_stability,
@@ -672,10 +673,10 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
         {tbl}.pay_plan_code, {tbl}.grade,
         {SENIORITY_TIER_SQL.replace('pay_plan_code', f'{tbl}.pay_plan_code').replace('grade', f'{tbl}.grade')} AS seniority_tier,
         {SUPERVISORY_TIER_SQL.replace('pay_plan_code', f'{tbl}.pay_plan_code').replace('supervisory_status_code', f'{tbl}.supervisory_status_code')} AS supervisory_tier,
-        try_cast({tbl}.length_of_service_years AS DOUBLE) AS service_years,
-        {TENURE_BAND_SQL.replace('service_years', f'try_cast({tbl}.length_of_service_years AS DOUBLE)')} AS tenure_band,
+        {service_years_sql(f'{tbl}.snapshot_yyyymm', tbl)} AS service_years,
+        {TENURE_BAND_SQL.replace('service_years', service_years_sql(f'{tbl}.snapshot_yyyymm', tbl))} AS tenure_band,
         {tbl}.age_bracket,
-        {RETIREMENT_RISK_SQL.replace('age_bracket', f'{tbl}.age_bracket').replace('service_years', f'try_cast({tbl}.length_of_service_years AS DOUBLE)')} AS retirement_risk,
+        {RETIREMENT_RISK_SQL.replace('age_bracket', f'{tbl}.age_bracket').replace('service_years', service_years_sql(f'{tbl}.snapshot_yyyymm', tbl))} AS retirement_risk,
         {WORK_SCHEDULE_GROUP_SQL.replace('work_schedule_code', f'{tbl}.work_schedule_code')} AS work_schedule_group,
         {APPOINTMENT_STABILITY_SQL.replace('appointment_type_code', f'{tbl}.appointment_type_code')} AS appointment_stability,
         {tbl}.bargaining_unit_status,

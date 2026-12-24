@@ -1091,6 +1091,13 @@ class _Turn:
         }
 
 
+# From September 2026 OPM's files give no usable code to many appointments, nearly all of them temporary: 333 in August across the
+# whole government, 28,344 in September and 66,976 in October. In the seven departments here it is 23,718 in September.
+_ASKS_TEMPORARY = re.compile(r"\b(?:temporary|temps?|term[- ]limited|term (?:staff|employees|workers|appointments?)|(?:or|and) term|non-?permanent|permanent|contingent|appointment (?:types?|stability|mix))\b", re.I)
+_NO_APPOINTMENT_CODE = ("OPM's September 2026 file gives no usable code for 23,718 appointments in these seven departments, nearly all of them temporary, so temporary staff are undercounted that month. "
+                        "August 2026 is the last sound count.")
+
+
 class ConversationalAnalyst:
     """Orchestrates natural multi-turn questions over PeopleAnalyticsEngine."""
 
@@ -2348,6 +2355,8 @@ class ConversationalAnalyst:
                     prov["fallback_note"] = turn.failure
                     prov["tools_called"] = turn.calls + prov["tools_called"]
                     prov["sql_executed"] = turn.sql + prov["sql_executed"]
+        if not response["access_denied"] and _ASKS_TEMPORARY.search(raw_q) and re.search(r"\d", response["answer_markdown"]):
+            response["answer_markdown"] += "\n\n" + _NO_APPOINTMENT_CODE
         budget = self.store.get_budget_status()
         response["provenance"].update(
             model=GEMINI_MODEL if turn.rounds else None, access_denied=response["access_denied"],

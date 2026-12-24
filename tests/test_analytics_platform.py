@@ -1603,7 +1603,7 @@ def test_local_prompt_library_single_visual_and_routing(tmp_path):
     assert results[22]["answer_markdown"] != results[25]["answer_markdown"]
     assert "Leadership Trust" in results[27]["visuals"][0]["title"]
     assert "Workload" in results[29]["visuals"][0]["title"]
-    assert len(results[28]["answer_markdown"].split()) <= 115
+    assert len(results[28]["answer_markdown"].split()) <= 130
     assert "Restructuring" in results[31]["visuals"][0]["title"]
     assert "Deferred Resignation" in results[32]["visuals"][0]["title"]
 

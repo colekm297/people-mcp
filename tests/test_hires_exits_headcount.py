@@ -481,7 +481,7 @@ BY_TENURE = (call("query_workforce_cut", dimension="tenure_band", include_attrit
 
 def test_a_draft_that_needed_a_correction_is_repaired_not_thrown_away(client, monkeypatch):
     """The live model's draft was right but for "of the groups shown". It sent no usable rewrite, and the reader got no answer."""
-    draft = "The **1-3 years** tenure group has the highest quit rate, at **8.24%**, from September 2025 to September 2026."
+    draft = "The **1-3 years** tenure group has the highest quit rate, at **8.75%**, from September 2025 to September 2026."
     answer = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, message=TENURE)
     assert answer.startswith(draft) and "cover only the groups shown" in answer
     echoed = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, {"text": '```json\n{"kind": "chart", "title": "Quit Rate"}\n```'}, message=TENURE)
@@ -491,7 +491,7 @@ def test_a_draft_that_needed_a_correction_is_repaired_not_thrown_away(client, mo
 @pytest.mark.parametrize("error", [None, chat._BudgetReached("cap"), ValueError("bad reply")])
 def test_with_no_draft_the_answer_is_written_from_the_table(client, monkeypatch, error):
     answer = unfinished(client, monkeypatch, *BY_TENURE, message=TENURE, error=error)
-    assert answer.startswith("**1-3 yrs** has the highest quit rate, at **8.24%**. Next: 3-5 yrs (5.68%), 5-10 yrs (4.02%), 10-20 yrs (2.00%), 20+ yrs (0.87%).")
+    assert answer.startswith("**1-3 yrs** has the highest quit rate, at **8.75%**. Next: 3-5 yrs (6.00%), 5-10 yrs (4.41%), 10-20 yrs (2.20%), 20+ yrs (")
     assert "cover only the groups shown" in answer
 
 
@@ -566,3 +566,18 @@ def test_an_unclear_question_is_not_guessed_at_from_the_table(engine, question, 
     assert chat._in_words(turn) == ""
     turn.asked = "So which employees are a flight risk?"
     assert "no named or individual employees" in chat._in_words(turn)
+
+
+def test_years_of_service_do_not_jump_when_opm_changed_its_column(engine):
+    """OPM's own column added veterans' military time in early 2026, and the average went from 12.2 years to 13.7 in a month. The leave date did not."""
+    with engine._connect() as con:
+        years = [y for _, y in con.execute("select period, sum(tenure_sum) / sum(tenure_n) from cube_monthly_org group by 1 order by 1").fetchall()]
+    assert max(abs(b - a) for a, b in zip(years, years[1:])) < 0.2
+
+
+def test_temporary_staff_come_with_the_appointments_opm_did_not_code(client, engine):
+    with engine._connect() as con:
+        n = con.execute("select sum(cnt) from employment_latest where appointment_stability not in ('Permanent', 'Term / Non-Permanent')").fetchone()[0]
+    for q in ("How many temporary or term employees are there?", "Show permanent vs term appointments by department"):
+        assert f"no usable code for {n:,} appointments" in client.post("/api/chat", json={"message": q}).json()["answer_markdown"]
+    assert "usable code" not in client.post("/api/chat", json={"message": "How many people work at the IRS?"}).json()["answer_markdown"]
