@@ -67,7 +67,7 @@ ANALYTICS_ROLES: dict[str, AnalyticsRole] = {
         short_label="Enterprise Analyst",
         scope_level="enterprise",
         scope_value=None,
-        scope_summary="7 cabinet departments and NASA (1.20M active employees)",
+        scope_summary="8 agencies: 7 cabinet departments and NASA (1.20M active employees)",
         can_see_pay=True,
         description="Full read access across Defense, Homeland Security, Treasury, HHS, Agriculture, Commerce, Labor, and NASA with pay benchmarks and n < 5 suppression.",
     ),

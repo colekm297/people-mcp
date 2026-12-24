@@ -608,10 +608,14 @@ def test_engineers_elsewhere_and_for_everyone(client, engine):
         assert "had **9,761" not in ask(longer)["answer_markdown"] and "Defense had" not in ask(longer)["answer_markdown"]
 
 
-def test_what_opm_does_not_say_about_nasa_is_said(client):
+def test_what_opm_does_not_say_about_nasa_is_said(client, monkeypatch):
     ask = lambda q: client.post("/api/chat", json={"message": q}).json()["answer_markdown"]  # noqa: E731
     assert "doesn't name NASA" in ask("What is employee engagement at NASA?")
     assert "high school education" in ask("Break down NASA by education level")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", lambda *a, **k: pytest.fail("no model is needed"))
+    assert ask("What is employee engagement at NASA?") == "OPM's public staff survey file doesn't name NASA, so there is no engagement score for it here."
+    monkeypatch.undo()
     assert "NASA" not in ask("Break down Commerce by education level")
 
 

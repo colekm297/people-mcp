@@ -492,7 +492,7 @@ Lead with the result. Double-check every digit, rank, inequality, and sign again
 - Use query_monthly_trend's summary (monthly_average for any average, months_hires_exceeded, months_hires_exceed_seps, min_hires_month, max_drp_month) directly.
 - For any "highest", "largest", "most" or "lowest" claim read the tool's highest and lowest, which are computed over every returned row. The first row is only first in the sort you asked for. "Losing people" means headcount change unless the user asks about exits: "lost the most people" is sort_by net_change, "shrinking fastest" is net_change_pct. ranked_over says how many groups highest and lowest were chosen from.
 - If bureau_moves is present, say in a few words that most of the change at those bureaus is not recorded exits. Never say those people were lost, cut or left.
-- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly for 2022–2024 department trends — if departments_declining_eei is empty, state plainly that ALL 7 departments in the survey improved from 2022 to 2024 (NEVER invent a declining cohort). NASA is not named in OPM's public survey file, so it has no FEVS or engagement score: say so when asked, and never guess one. For a named bureau's 2024 FEVS score (such as NOAA or Census), ALWAYS call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead of quoting its parent department's score from query_fevs_history.
+- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly for 2022–2024 department trends — if departments_declining_eei is empty, state plainly that ALL 7 departments in the survey improved from 2022 to 2024 (NEVER invent a declining cohort). NASA is not named in OPM's public survey file, so it has no FEVS or engagement score: say only that, and never guess a score or a reason. For a named bureau's 2024 FEVS score (such as NOAA or Census), ALWAYS call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead of quoting its parent department's score from query_fevs_history.
 - For multi-part bureau comparisons that also ask for job-function breakdowns per bureau (such as headcount change, avg annual pay, and the biggest job-function drop in each bureau), call query_workforce_summary (group_by='sub_agency' for the bureaus, and group_by='major_function' with sub_agencies=['<code1>'] for each bureau) instead of writing custom SQL, and make sure your final reply answers EVERY part of the question.
 - Calendar year 2026 only has 9 months in OPM data (January to September 2026). Use window='2026ytd' when asked about 'during 2026' or 'in 2026' — NEVER label a 12-month window (October 2025 to September 2026) as 'during 2026'. Always state the exact start and end months returned by the tool.
 - Use query_bureau_scatter's top_y_outliers directly so you never skip the highest attrition outliers.
@@ -1121,6 +1121,7 @@ _NO_APPOINTMENT_CODE = ("OPM's September 2026 file gives no usable code for 23,7
 _ASKS_NASA_DEGREES = re.compile(r"(?=.*\b(?:nasa|space agency)\b)(?=.*\b(?:degrees?|education|high school|bachelor'?s?|master'?s?|doctorates?|phds?)\b)", re.I | re.S)
 _NASA_DEGREES = "Many of the engineers NASA has hired since July 2026 are on file with a high school education, so its degree counts are off."
 _ASKS_NASA_SURVEY = re.compile(r"(?=.*\b(?:nasa|space agency)\b)(?=.*\b(?:engagement|engaged|morale|surveys?|fevs|trust|satisfaction|satisfied|workload)\b)", re.I | re.S)
+_MORE_THAN_SURVEY = re.compile(r"\b(?:headcount|quits?|left|leav\w+|attrition|hir\w+|pay|paid|exits?|compare\w*|versus|vs|than|agenc\w+|departments?|which|jobs?)\b", re.I)
 _NASA_SURVEY = "OPM's public staff survey file doesn't name NASA, so there is no engagement score for it here."
 
 _ENGINEERS = re.compile(r"(?:so |and |ok |okay )?how many engineers\b(.*)", re.I | re.S)
@@ -2361,6 +2362,14 @@ class ConversationalAnalyst:
         turn.filters = filters if isinstance(filters, dict) else {}
         # A plain count of engineers has one right answer, so it is counted here with the AI on or off.
         response = self._engineers(raw_q, role, turn.filters)
+        if response is None and _ASKS_NASA_SURVEY.search(raw_q) and not _MORE_THAN_SURVEY.search(raw_q):
+            named = self._entities(raw_q)
+            if role.scope_level == "enterprise" and named["departments"] == ["NN"] and not named["sub_agencies"]:
+                response = self._local_answer(raw_q, None, role)
+                if response["answer_markdown"] == _NASA_SURVEY:
+                    response["provenance"].update(llm_mode="local", tool_summaries=[], redacted_fields=[], sql_executed=[])
+                else:
+                    response = None
         if response is None and self.llm_mode() == "gemini":
             try:
                 response = self._agent(scoped_q + _followup_hint(raw_q, history), history, turn)
