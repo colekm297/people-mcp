@@ -583,7 +583,7 @@ def test_temporary_staff_come_with_the_appointments_opm_did_not_code(client, eng
     assert "usable code" not in client.post("/api/chat", json={"message": "How many people work at the IRS?"}).json()["answer_markdown"]
 
 
-ENGINEERS = "SELECT sum(cnt) FROM employment_latest WHERE stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
+ENGINEERS = "SELECT sum(cnt) FROM employment_latest WHERE major_function = 'Engineering & Architecture' AND stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
 
 
 @pytest.mark.parametrize("asked", ["how many engineers does NASA have", "How many engineers does NASA have?", "how many engineers are at nasa right now", "How many engineers work for the space agency?"])

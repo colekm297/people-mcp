@@ -1127,7 +1127,7 @@ _NASA_SURVEY = "OPM's public staff survey file doesn't name NASA, so there is no
 _ENGINEERS = re.compile(r"(?:so |and |ok |okay )?how many engineers\b(.*)", re.I | re.S)
 _ENGINEERS_AND_MORE = re.compile(r"\d|\b(?:last|since|years?|months?|ago|before|left|leav\w+|quit\w*|hir\w+|los[et]|lose|retir\w+|paid|pay|earn\w*|make|over|under|old|age|with|who|compared?|than|versus|vs|by|per|each|and|or|not|manage\w*|remote\w*|did|was|were|had)\b", re.I)
 _ENGINEERS_FILLER = re.compile(r"\b(?:does|do|have|has|are|is|there|in|at|on|work(?:s|ing)?|for|the|employs?|right|now|currently|today|total|federal|government|us|u\.s\.|agency|department|all|a|of|dataset|data|this|these|eight|agencies|departments)\b|[^a-z\s]")
-_IS_ENGINEER = "stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
+_IS_ENGINEER = "major_function = 'Engineering & Architecture' AND stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
 
 
 class ConversationalAnalyst:
@@ -2457,7 +2457,7 @@ class ConversationalAnalyst:
         who = _short_name(bureau) if subs or role.scope_level != "enterprise" else _short_name(dept) if depts else "The seven cabinet departments and NASA together"
         draft = f"{who} had **{count:,} engineers** in September 2026, {100 * count / staff:.0f}% of {staff:,} employees."
         if isinstance(around, int) and around - count >= 5:
-            draft += f" Counting engineering technicians, student trainees and architects too, {around:,} people work in engineering jobs."
+            draft += f" Counting technicians, student trainees and architects too, {around:,} people work in engineering jobs."
         return {
             "answer_markdown": draft, "access_denied": False, "visuals": [],
             "visual_context": {
