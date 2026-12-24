@@ -1,7 +1,7 @@
 """Layer 3: Rich Semantic Layer — Outcome Catalog, Definitions, Caveats & Playbooks.
 
 Provides authoritative plain-English definitions, exact formulas/denominators,
-real public data caveats, 7 department mission profiles, and driver-to-action
+real public data caveats, 8 agency mission profiles, and driver-to-action
 playbooks for executive and HRBP conversations.
 """
 from __future__ import annotations
@@ -60,6 +60,13 @@ DEPARTMENTS_META: dict[str, dict[str, Any]] = {
         "mission": "Workplace safety (OSHA, MSHA), labor statistics (BLS), wage-and-hour enforcement, and employment/benefits administration.",
         "notable_bureaus": ["Bureau of Labor Statistics", "OSHA", "MSHA", "Wage and Hour Division"],
         "pay_caveat": "91% public pay coverage; -19% 14-month contraction with heavy DRP participation.",
+    },
+    "NN": {
+        "name": "National Aeronautics and Space Administration",
+        "short_name": "NASA",
+        "mission": "Human spaceflight, launch operations, aeronautics research, and space and earth science, run from headquarters and nine field centers.",
+        "notable_bureaus": ["Johnson Space Center", "Kennedy Space Center", "Marshall Space Flight Center", "Goddard Space Flight Center", "Langley Research Center"],
+        "pay_caveat": "Over 99% public pay coverage. NASA is not named in OPM's public survey file, so it has no engagement scores. Many engineers hired since July 2026 are on file with a high school education, so its degree counts are off.",
     },
 }
 
@@ -156,7 +163,7 @@ METRIC_CATALOG: list[dict[str, Any]] = [
                 "id": "involuntary_rif_rate",
                 "name": "Involuntary & RIF Separation Rate",
                 "source": "OPM Separations & Employment",
-                "definition": "Terminations, expired appointments and Reductions in Force (layoffs) divided by average headcount. Layoffs are a small part: 380 of 16,001 across the seven departments from September 2025 to September 2026.",
+                "definition": "Terminations, expired appointments and Reductions in Force (layoffs) divided by average headcount. Layoffs are a small part: 380 of 16,051 across the eight agencies here from September 2025 to September 2026.",
                 "denominator": "Average of the window's opening and closing headcount (driver models use the monthly average)",
                 "caveats": [],
             },
@@ -654,17 +661,17 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "id": "basics",
         "label": "Basics",
         "prompts": [
-            {"title": "Workforce overview", "prompt": "How many total federal employees are in this dataset, and how did headcount shift across the 7 departments?"},
+            {"title": "Workforce overview", "prompt": "How many total federal employees are in this dataset, and how did headcount shift across all departments?"},
             {"title": "Largest bureaus", "prompt": "Which 10 federal bureaus have the largest active workforce, and how did each change since August 2025?"},
             {"title": "Major function footprint", "prompt": "Break down the active workforce across the 12 major functions in a table."},
-            {"title": "Executive briefing", "prompt": "Give me a quick 3-bullet executive summary of the biggest workforce shifts across these 7 departments."},
+            {"title": "Executive briefing", "prompt": "Give me a quick 3-bullet executive summary of the biggest workforce shifts across all departments."},
         ],
     },
     {
         "id": "attrition_retention",
         "label": "Attrition",
         "prompts": [
-            {"title": "DRP vs. regular quits", "prompt": "Compare Deferred Resignation take-up versus regular voluntary quits across all 7 departments."},
+            {"title": "DRP vs. regular quits", "prompt": "Compare Deferred Resignation take-up versus regular voluntary quits across all departments."},
             {"title": "Monthly attrition trend", "prompt": "Chart the 12-month monthly separation rate trend comparing Defense and Treasury."},
             {"title": "Exit channel breakdown", "prompt": "Break down separations by reason (DRP, regular quits, retirements, and involuntary/RIF) across departments."},
             {"title": "How Census stands out", "prompt": "Diagnose how the Census Bureau stands out on core voluntary attrition and how its workforce differs from the average bureau."},
@@ -675,7 +682,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "label": "Hiring",
         "prompts": [
             {"title": "Hiring backfill ratios", "prompt": "Which departments and major functions are backfilling departures versus letting headcount shrink?"},
-            {"title": "Early-career hiring", "prompt": "Compare hiring rates and early-career Pathways hiring share across the 7 departments."},
+            {"title": "Early-career hiring", "prompt": "Compare hiring rates and early-career Pathways hiring share across all departments."},
             {"title": "Monthly hiring vs. exits", "prompt": "Chart monthly hiring against total separations over the past 12 months."},
             {"title": "Fastest-growing bureaus", "prompt": "Which bureaus had positive net headcount growth from August 2025 to September 2026?"},
         ],
@@ -685,7 +692,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "label": "Structure",
         "prompts": [
             {"title": "Manager span of control", "prompt": "Show how manager span of control shifted across departments from August 2025 to September 2026."},
-            {"title": "STEM vs. non-STEM mix", "prompt": "Break down active headcount by STEM versus non-STEM across the 7 departments."},
+            {"title": "STEM vs. non-STEM mix", "prompt": "Break down active headcount by STEM versus non-STEM across all departments."},
             {"title": "Seniority & grade bands", "prompt": "Compare senior-band (GS-14/15 and SES) share and average tenure across major functions."},
             {"title": "Retirement risk pockets", "prompt": "Which bureaus and functions carry the highest estimated retirement-risk share (age 55+ or 20+ years of service)?"},
         ],
@@ -716,7 +723,7 @@ PROMPT_LIBRARY: list[dict[str, Any]] = [
         "id": "engagement_culture",
         "label": "Engagement",
         "prompts": [
-            {"title": "3-year engagement trends", "prompt": "Chart how Employee Engagement Index scores moved from 2022 to 2024 across all 7 departments."},
+            {"title": "3-year engagement trends", "prompt": "Chart how Employee Engagement Index scores moved from 2022 to 2024 across all departments."},
             {"title": "Leadership trust vs. attrition", "prompt": "Plot 2024 leadership trust against 2025–2026 core voluntary attrition across all 86 matched bureaus."},
             {"title": "Do surveys predict quits?", "prompt": "Do 2024 survey scores and workforce traits predict voluntary quits at bureaus the model has not seen?"},
             {"title": "Workload tipping point check", "prompt": "Do workload sustainability scores show a tipping point for voluntary attrition across bureau quartiles?"},

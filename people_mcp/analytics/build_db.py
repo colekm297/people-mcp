@@ -2,7 +2,7 @@
 
 Integrates four 100% real public datasets (zero synthetic data):
   1. OPM Federal Workforce Data (14 monthly employment snapshots Aug 2025–Sep 2026
-     + 13 monthly accessions & separations files) across 7 departments (parameterized
+     + 13 monthly accessions & separations files) across 7 cabinet departments and NASA (parameterized
      so `--departments ALL` scales cleanly to all 123 federal departments).
   2. OPM Federal Employee Viewpoint Survey (3-year weighted history: 2022, 2023, 2024
      PRDFs — >1.25M scoped weighted responses, 86 exact matched bureaus in 2024,

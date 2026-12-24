@@ -2,7 +2,7 @@
 
 **Live public app:** [The Federal Brief: ask about the federal workforce](https://federal-brief-322973044211.us-central1.run.app)
 
-A conversational people analytics app over real US federal workforce data, and the access-controlled Python MCP server its agent gets data through (**1.18M active employees** across 7 cabinet departments, 14 monthly snapshots from August 2025 through September 2026, 1.3M FEVS engagement responses, O\*NET 31.1 occupation profiles, and Anthropic's Economic Index AI task-exposure dataset).
+A conversational people analytics app over real US federal workforce data, and the access-controlled Python MCP server its agent gets data through (**1.20M active employees** across 7 cabinet departments and NASA, 14 monthly snapshots from August 2025 through September 2026, 1.3M FEVS engagement responses, O\*NET 31.1 occupation profiles, and Anthropic's Economic Index AI task-exposure dataset).
 
 The rule the code is built around: **access decisions happen in server and query code, before any row reaches the language model.** The model never decides who can see compensation, which organizations are in scope, whether a group is too small to show (`n < 5`), or how rates are calculated. A prompt can be talked out of a rule. A bound SQL predicate cannot.
 
@@ -17,7 +17,7 @@ Try it live at **[federal-brief-322973044211.us-central1.run.app](https://federa
 ### What you can do in the app
 - **Multi-turn conversational analysis:** Ask plain-English questions and follow-ups about headcount shifts, Deferred Resignation Program (DRP) departures and annualized payroll impact, hiring vs. separation trends, compensation distributions, leadership/engagement climate, restructuring impact, and AI task automation vs. augmentation.
 - **Role-based access control:** Switch the simulated role in the header to see the same question, and every pinned chart, re-run under different permissions:
-  - **Enterprise Analyst:** All 7 departments (1.18M active employees), full pay visibility.
+  - **Enterprise Analyst:** Seven cabinet departments and NASA (1.20M active employees), full pay visibility.
   - **HRBP (U.S. Census Bureau):** Scoped strictly to Census (`CM63`), pay visible; cross-agency requests are refused before query execution.
   - **Manager (NOAA):** Scoped strictly to NOAA (`CM54`), compensation redacted or refused.
 - **Charts, CSV export & pinned dashboard:** SVG charts (ranked bars, diverging change bars, multi-line trends, survey-score correlations with 95% ranges, bureau scatters), CSV downloads re-run under the active role, a **How this was calculated** drawer, and a **Dashboard** tab where pinned visuals re-run when you switch roles and show no data if the new role is refused.
@@ -64,16 +64,16 @@ What small-group suppression does not do: each answer is checked on its own. Som
 
 Built entirely from unauthenticated US government and public research datasets (no employee names or IDs, and no race, sex or disability columns; age bracket and a veteran indicator are included):
 
-- **US OPM Federal Workforce Data (EHRI Status & Dynamics):** 7 cabinet departments (`DOD`, `HS`, `TR`, `HE`, `AG`, `CM`, `DL`), 14 monthly snapshots from August 2025 through September 2026 (`1,319,480` starting -> `1,180,033` latest active employees), plus 13 months of accessions (`101,333`) and separations (`209,927`, including OPM's `drp_indicator` for the 2025 Deferred Resignation Program).
+- **US OPM Federal Workforce Data (EHRI Status & Dynamics):** 7 cabinet departments (`DOD`, `HS`, `TR`, `HE`, `AG`, `CM`, `DL`) and NASA (`NN`), 14 monthly snapshots from August 2025 through September 2026 (`1,337,093` starting -> `1,197,185` latest active employees), plus 13 months of accessions (`105,912`) and separations (`214,116`, including OPM's `drp_indicator` for the 2025 Deferred Resignation Program).
 - **Federal Employee Viewpoint Survey (OPM FEVS 2022–2024):** `468,076` respondents in 2024 (`1,300,717` across 2022–2024) matched to `86` sub-agencies.
 - **O\*NET 31.1 + Anthropic Economic Index:** `3,020` occupation-level task profiles separating AI task automation vs. augmentation shares across federal job series.
 
 Data caveats enforced in every relevant answer:
-- **Hires minus exits does not equal the headcount change.** From the end of September 2025 to the end of September 2026, headcount fell by 116,999 while recorded hires minus exits was -25,138. Headcount is a count of people in pay status on the last day of a month. Hires and exits are personnel actions, which agencies report separately and often late. Every answer and CSV that shows both also shows the gap.
+- **Hires minus exits does not equal the headcount change.** From the end of September 2025 to the end of September 2026, headcount fell by 117,361 while recorded hires minus exits was -24,311. Headcount is a count of people in pay status on the last day of a month. Hires and exits are personnel actions, which agencies report separately and often late. Every answer and CSV that shows both also shows the gap.
 - People whose last day was September 30, 2025 are still in that month's headcount, so most of the September 2025 buyout wave leaves the count in October.
 - OPM's monthly files have holes. June 2026 repeats about 13,300 rows for four Defense components. September 2025 looks about 13,900 short in 16 Defense components. OPM's release notes say about 10,000 Army records are missing from September 2026. The app says so when a comparison opens or closes on one of these months.
 - The newest months are incomplete: earlier months gained 11% to 57% of their exits after their own file came out.
-- "Involuntary" exits are mostly terminations and expired appointments. Layoffs (reductions in force) are 380 of the 16,001.
+- "Involuntary" exits are mostly terminations and expired appointments. Layoffs (reductions in force) are 380 of the 16,051.
 - OPM redacts pay records for sensitive Defense and Homeland Security positions; pay metrics state their exact reported denominators and never present annualized payroll of departing employees as realized budgetary savings.
 - OPM microdata is de-identified (no employee names, IDs, or reporting trees); security operates on real department and sub-agency org units.
 

@@ -52,6 +52,7 @@ DEPT_ALIASES: dict[str, str] = {
     "agriculture": "AG", "usda": "AG",
     "commerce": "CM",
     "labor": "DL", "dol": "DL",
+    "nasa": "NN", "space agency": "NN", "national aeronautics and space administration": "NN",
 }
 
 BUREAU_ALIASES: dict[str, tuple[str, str]] = {
@@ -78,6 +79,14 @@ BUREAU_ALIASES: dict[str, tuple[str, str]] = {
     "bls": ("DLLS", "Bureau of Labor Statistics"),
     "space force": ("AF4G", "U.S. Space Force"),
     "corps of engineers": ("ARCE", "U.S. Army Corps of Engineers"),
+    "johnson space center": ("NN72", "Johnson Space Center"),
+    "kennedy space center": ("NN76", "Kennedy Space Center"),
+    "marshall space flight center": ("NN62", "Marshall Space Flight Center"),
+    "goddard": ("NN51", "Goddard Space Flight Center"),
+    "langley": ("NN23", "Langley Research Center"),
+    "glenn research center": ("NN22", "Glenn Research Center"),
+    "ames research center": ("NN21", "Ames Research Center"),
+    "stennis": ("NN64", "Stennis Space Center"),
 }
 
 _ENTITY_ALIASES = answer_checks.entity_aliases(BUREAU_ALIASES)
@@ -115,7 +124,7 @@ _UPPER_ACRO = {
     "ice", "cisa", "uscis", "osha", "msha", "bls", "dod", "dhs", "hhs", "usda", "dha",
     "dla", "disa", "dtra", "dcma", "dcaa", "dfas", "deca", "t2com", "hrsa", "ihs", "fsis",
     "nrcs", "aphis", "ars", "usmc", "usaf", "usn", "usa", "sba", "epa", "nsa", "cia", "dia",
-    "it", "hr", "ai", "stem", "ses", "gs", "rif", "drp", "opm", "fevs",
+    "nasa", "it", "hr", "ai", "stem", "ses", "gs", "rif", "drp", "opm", "fevs",
 }
 _LOWER_MINOR = {"of", "the", "and", "for", "in", "to", "on", "at", "by", "from", "with"}
 
@@ -145,6 +154,14 @@ def _short_name(name: str) -> str:
         ("BUREAU OF LABOR STATISTICS", "BLS"),
         ("HEALTH AND HUMAN SERVICES", "Health & Human Services"),
         ("HOMELAND SECURITY", "Homeland Security"),
+        ("NATIONAL AERONAUTICS AND SPACE ADMINISTRATION", "NASA"),
+        ("HEADQUARTERS, NASA", "NASA Headquarters"),
+        ("LYNDON B. JOHNSON SPACE CENTER", "Johnson Space Center"),
+        ("JOHN F. KENNEDY SPACE CENTER", "Kennedy Space Center"),
+        ("GEORGE C. MARSHALL SPACE FLIGHT CENTER", "Marshall Space Flight Center"),
+        ("JOHN GLENN RESEARCH CENTER AT LEWIS FIELD", "Glenn Research Center"),
+        ("NEIL A. ARMSTRONG FLIGHT RESEARCH CENTER", "Armstrong Flight Research Center"),
+        ("JOHN C. STENNIS SPACE CENTER", "Stennis Space Center"),
     ]
     up = s.upper()
     for old, new in replacements:
@@ -475,7 +492,7 @@ Lead with the result. Double-check every digit, rank, inequality, and sign again
 - Use query_monthly_trend's summary (monthly_average for any average, months_hires_exceeded, months_hires_exceed_seps, min_hires_month, max_drp_month) directly.
 - For any "highest", "largest", "most" or "lowest" claim read the tool's highest and lowest, which are computed over every returned row. The first row is only first in the sort you asked for. "Losing people" means headcount change unless the user asks about exits: "lost the most people" is sort_by net_change, "shrinking fastest" is net_change_pct. ranked_over says how many groups highest and lowest were chosen from.
 - If bureau_moves is present, say in a few words that most of the change at those bureaus is not recorded exits. Never say those people were lost, cut or left.
-- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly for 2022–2024 department trends — if departments_declining_eei is empty, state plainly that ALL 7 departments improved from 2022 to 2024 (NEVER invent a declining cohort). For a named bureau's 2024 FEVS score (such as NOAA or Census), ALWAYS call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead of quoting its parent department's score from query_fevs_history.
+- Use query_fevs_history's deltas_2022_to_2024, departments_declining_eei, and departments_declining_leaders_trust directly for 2022–2024 department trends — if departments_declining_eei is empty, state plainly that ALL 7 departments in the survey improved from 2022 to 2024 (NEVER invent a declining cohort). NASA is not named in OPM's public survey file, so it has no FEVS or engagement score: say so when asked, and never guess one. For a named bureau's 2024 FEVS score (such as NOAA or Census), ALWAYS call query_fevs_climate(level='sub_agency', sub_agencies=[...]) instead of quoting its parent department's score from query_fevs_history.
 - For multi-part bureau comparisons that also ask for job-function breakdowns per bureau (such as headcount change, avg annual pay, and the biggest job-function drop in each bureau), call query_workforce_summary (group_by='sub_agency' for the bureaus, and group_by='major_function' with sub_agencies=['<code1>'] for each bureau) instead of writing custom SQL, and make sure your final reply answers EVERY part of the question.
 - Calendar year 2026 only has 9 months in OPM data (January to September 2026). Use window='2026ytd' when asked about 'during 2026' or 'in 2026' — NEVER label a 12-month window (October 2025 to September 2026) as 'during 2026'. Always state the exact start and end months returned by the tool.
 - Use query_bureau_scatter's top_y_outliers directly so you never skip the highest attrition outliers.
@@ -518,7 +535,8 @@ Never reproduce the visual as a Markdown table or JSON snippet in prose.
 Use x_key and y_keys from actual rows (for horizontal_bar, bar, grouped_bar, stacked_bar, and diverging charts ALWAYS set x_key to the human label column such as 'name', NEVER a numeric column like 'headcount' or a raw code), series_by to split a line or grouped bar by group (e.g. department_code or name when comparing multiple departments over time), or columns for tables. For run_driver_attribution, run_threshold_analysis,
 run_bureau_diagnostic, scatter or FEVS history charts the defaults are tailored and the server writes the first three titles. No numeric findings in visual titles or subtitles.
 Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using 2-3 short, specific next questions.
-Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor.
+Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor, NN NASA (an independent agency, not a cabinet department).
+When asked how many engineers an agency has, count engineers (stem_occupation_type = 'ENGINEERING OCCUPATIONS'), not everyone in the Engineering & Architecture function, which also holds technicians and trainees.
 Bureaus: {", ".join(k+"="+v[0] for k,v in BUREAU_ALIASES.items())}.
 Functions: {" | ".join(MAJOR_FUNCTIONS)}.
 OPM headcounts Aug 2025 to Sep 2026; events Sep 2025 to Sep 2026. Default window="13m" (September 2025 to September 2026), which holds the main DRP wave of September 2025. Use 12m only when the user says past/last 12 months or past/last year, or a sidebar filter sets it. 12m starts in October 2025, so it leaves that wave out: say so in a few words when exits are the topic, and never write that a 12m answer includes it. Take every date from the tool's period_text. Hires and exits cover the dates in its first sentence; headcount compares the two month-ends in its second.
@@ -878,6 +896,7 @@ _DEPT_CODE_NAMES: dict[str, str] = {
     "AG": "Agriculture",
     "CM": "Commerce",
     "DL": "Labor",
+    "NN": "NASA",
 }
 
 
@@ -1092,10 +1111,22 @@ class _Turn:
 
 
 # From September 2026 OPM's files give no usable code to many appointments, nearly all of them temporary: 333 in August across the
-# whole government, 28,344 in September and 66,976 in October. In the seven departments here it is 23,718 in September.
+# whole government, 28,344 in September and 66,976 in October. In the agencies here it is 23,718 in September, none of them at NASA.
 _ASKS_TEMPORARY = re.compile(r"\b(?:temporary|temps?|term[- ]limited|term (?:staff|employees|workers|appointments?)|(?:or|and) term|non-?permanent|permanent|contingent|appointment (?:types?|stability|mix))\b", re.I)
-_NO_APPOINTMENT_CODE = ("OPM's September 2026 file gives no usable code for 23,718 appointments in these seven departments, nearly all of them temporary, so temporary staff are undercounted that month. "
+_NO_APPOINTMENT_CODE = ("OPM's September 2026 file gives no usable code for 23,718 appointments in these agencies, nearly all of them temporary, so temporary staff are undercounted that month. "
                         "August 2026 is the last sound count.")
+
+
+# Since July 2026 many of NASA's new engineers are on file with a high school education.
+_ASKS_NASA_DEGREES = re.compile(r"(?=.*\b(?:nasa|space agency)\b)(?=.*\b(?:degrees?|education|high school|bachelor'?s?|master'?s?|doctorates?|phds?)\b)", re.I | re.S)
+_NASA_DEGREES = "Many of the engineers NASA has hired since July 2026 are on file with a high school education, so its degree counts are off."
+_ASKS_NASA_SURVEY = re.compile(r"(?=.*\b(?:nasa|space agency)\b)(?=.*\b(?:engagement|engaged|morale|surveys?|fevs|trust|satisfaction|satisfied|workload)\b)", re.I | re.S)
+_NASA_SURVEY = "OPM's public staff survey file doesn't name NASA, so there is no engagement score for it here."
+
+_ENGINEERS = re.compile(r"(?:so |and |ok |okay )?how many engineers\b(.*)", re.I | re.S)
+_ENGINEERS_AND_MORE = re.compile(r"\d|\b(?:last|since|years?|months?|ago|before|left|leav\w+|quit\w*|hir\w+|los[et]|lose|retir\w+|paid|pay|earn\w*|make|over|under|old|age|with|who|compared?|than|versus|vs|by|per|each|and|or|not|manage\w*|remote\w*|did|was|were|had)\b", re.I)
+_ENGINEERS_FILLER = re.compile(r"\b(?:does|do|have|has|are|is|there|in|at|on|work(?:s|ing)?|for|the|employs?|right|now|currently|today|total|federal|government|us|u\.s\.|agency|department|all|a|of|dataset|data|this|these|eight|agencies|departments)\b|[^a-z\s]")
+_IS_ENGINEER = "stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
 
 
 class ConversationalAnalyst:
@@ -2328,8 +2359,9 @@ class ConversationalAnalyst:
                 scoped_q = f"{raw_q}\n\n[Active sidebar filters — apply these unless the user's question overrides them: {'; '.join(active_bits)}]"
         turn = _Turn(role, raw_q)
         turn.filters = filters if isinstance(filters, dict) else {}
-        response = None
-        if self.llm_mode() == "gemini":
+        # A plain count of engineers has one right answer, so it is counted here with the AI on or off.
+        response = self._engineers(raw_q, role, turn.filters)
+        if response is None and self.llm_mode() == "gemini":
             try:
                 response = self._agent(scoped_q + _followup_hint(raw_q, history), history, turn)
             except (OSError, ValueError, KeyError, IndexError, TypeError, _BudgetReached) as exc:
@@ -2357,6 +2389,10 @@ class ConversationalAnalyst:
                     prov["sql_executed"] = turn.sql + prov["sql_executed"]
         if not response["access_denied"] and _ASKS_TEMPORARY.search(raw_q) and re.search(r"\d", response["answer_markdown"]):
             response["answer_markdown"] += "\n\n" + _NO_APPOINTMENT_CODE
+        if not response["access_denied"] and _ASKS_NASA_SURVEY.search(raw_q) and not re.search(r"(?:n't|\bnot?\b)[^.]{0,90}(?:survey|FEVS|score)", response["answer_markdown"], re.I):
+            response["answer_markdown"] += "\n\n" + _NASA_SURVEY
+        if not response["access_denied"] and _ASKS_NASA_DEGREES.search(raw_q) and re.search(r"\d", response["answer_markdown"]) and "on file" not in response["answer_markdown"]:
+            response["answer_markdown"] += "\n\n" + _NASA_DEGREES
         budget = self.store.get_budget_status()
         response["provenance"].update(
             model=GEMINI_MODEL if turn.rounds else None, access_denied=response["access_denied"],
@@ -2388,6 +2424,46 @@ class ConversationalAnalyst:
         """
         prose = turn.first_draft or (_in_words(turn) if turn.sources else "")
         return answer_checks.settle(prose, turn.sources, _short_name, _ENTITY_ALIASES, said, turn.asked) if prose else ""
+
+    def _engineers(self, raw_q: str, role: AnalyticsRole, filters: dict[str, Any]) -> dict[str, Any] | None:
+        """"How many engineers does NASA have?" Engineers by job title, then everyone in engineering jobs, technicians and trainees included."""
+        asked = _ENGINEERS.match(raw_q.strip())
+        if not asked or _ENGINEERS_AND_MORE.search(asked[1]) or any(filters.get(k) for k in ("department", "major_function", "workforce_cut")):
+            return None
+        ent = self._entities(asked[1])
+        depts, subs = ent["departments"], ent["sub_agencies"]
+        if re.search(r"\b(?:army|navy|air force|marines?)\b", asked[1], re.I) or ent["functions"] or len(depts) + len(subs) > 1 or not (depts or subs) and re.search(r"[a-z]", _ENGINEERS_FILLER.sub(" ", asked[1].lower())):
+            return None
+        try:
+            res = self.engine.query_workforce_summary(role, group_by="major_function", department_codes=depts or None, sub_agency_codes=subs or None, include_pay=False, limit=20)
+            where, params, _ = self.engine.resolve_org_filters(role, department_codes=depts or None, sub_agency_codes=subs or None)
+        except AnalyticsAccessDenied:
+            return None
+        sql = f"SELECT sum(cnt) FILTER (WHERE {_IS_ENGINEER})::BIGINT, sum(cnt)::BIGINT, max(department), max(sub_agency) FROM v_emp_latest WHERE {where}"
+        with self.engine._connect() as con:
+            count, staff, dept, bureau = con.execute(sql, params).fetchone()
+        around = next((r["headcount"] for r in res["rows"] if r["name"] == "Engineering & Architecture"), None)
+        if not count or count < 5 or staff - count < 5:
+            return None
+        who = _short_name(bureau) if subs or role.scope_level != "enterprise" else _short_name(dept) if depts else "The seven cabinet departments and NASA together"
+        draft = f"{who} had **{count:,} engineers** in September 2026, {100 * count / staff:.0f}% of {staff:,} employees."
+        if isinstance(around, int) and around - count >= 5:
+            draft += f" Counting engineering technicians, student trainees and architects too, {around:,} people work in engineering jobs."
+        return {
+            "answer_markdown": draft, "access_denied": False, "visuals": [],
+            "visual_context": {
+                "tool": "query_workforce_summary", "row_count": len(res["rows"]),
+                "args": {k: v for k, v in {"group_by": "major_function", "window": "13m", "departments": depts, "sub_agencies": subs, "limit": 20}.items() if v},
+            },
+            "provenance": {
+                "engine_layer": res["layer"], "tools_called": ["query_workforce_summary"], "datasets": res["datasets"], "role_scope": role.scope_summary,
+                "window_label": "September 2026", "formulas_and_terms": [], "pay_redacted": False, "cells_suppressed": res["cells_suppressed"],
+                "fallback_note": None, "caveats": ["Engineers are staff in OPM's engineering occupations, from aerospace to civil engineering. Architects, technicians and student trainees are counted apart."],
+                "sql_preview": sql, "llm_mode": "local", "tool_summaries": [{"name": "query_workforce_summary", "summary": "Engineers by OPM occupation"}],
+                "redacted_fields": [], "sql_executed": [sql],
+            },
+            "followups": [f"Which jobs shrank most at {who}?" if depts or subs else "Which department lost the most engineers?", f"How did headcount change at {who}?" if depts or subs else "How did headcount change across all departments?"],
+        }
 
     def _local_answer(self, raw_q, history, role, filters: dict[str, Any] | None = None):
         q = _enrich_followup_query(raw_q, history)
@@ -2526,7 +2602,7 @@ class ConversationalAnalyst:
                 change = r.get("net_change")
                 dir_word = "compared with" if change is None else "down from" if change < 0 else "up from" if change > 0 else "unchanged from"
                 draft = (
-                    f"**{_short_name(r['name'])}** had **{_fmt_int(r['headcount'])} active employees** as of {end_lbl} "
+                    f"**{_short_name(r['name'])}** had **{_fmt_int(r['headcount'])} active employees**{' in ' + ' and '.join(funcs) if funcs else ''} as of {end_lbl} "
                     f"({dir_word} {_fmt_int(r['hc_start'])} in {start_lbl}, a **{_fmt_num(r['net_change_pct'], '+.1f')}** net shift). "
                     f"Over {res['window_label']}, it recorded {_fmt_int(r['core_vol_quits'])} regular voluntary quits "
                     f"({_fmt_num(r['core_vol_attrition_pct'])}), {_fmt_int(r['drp_exits'])} Deferred Resignations ({_fmt_num(r['drp_takeup_pct'])}), "
@@ -2568,7 +2644,7 @@ class ConversationalAnalyst:
         is_enterprise_lookup = (
             bool(re.fullmatch(
                 r"(?:how many(?: total)?(?: active)?(?: federal| civilian)?(?: employees| workers| people| staff)"
-                r"(?: are(?: there)?| are in (?:this|the) (?:dataset|data|workforce)| work(?: in| across)?(?: these| the)?(?: 7| seven)?(?: federal)?(?: departments| agencies)?)?"
+                r"(?: are(?: there)?| are in (?:this|the) (?:dataset|data|workforce)| work(?: in| across)?(?: these| the)?(?: 7| seven| 8| eight)?(?: federal)?(?: departments| agencies)?)?"
                 r"|what(?:'s| is) the(?: total)?(?: active)?(?: federal)?(?: headcount| workforce(?: size)?| employee count))"
                 r"[?.!\s]*",
                 low,
@@ -2585,9 +2661,9 @@ class ConversationalAnalyst:
             end_lbl = _period_month_name(end_p)
             res = self.engine.query_workforce_summary(role, group_by="department", window=window, include_pay=False, limit=15)
             tot_hc = int((res.get("totals") or {}).get("total_headcount") or sum(r.get("headcount") or 0 for r in res["rows"]))
-            draft = f"The seven departments cover **{_fmt_int(tot_hc)} active employees** as of {end_lbl}."
+            draft = f"The seven cabinet departments and NASA cover **{_fmt_int(tot_hc)} active employees** as of {end_lbl}."
             if coverage_count:
-                draft = f"This dataset covers **{len(res['rows'])} federal departments**."
+                draft = f"This dataset covers **{len(res['rows'])} federal agencies**: seven cabinet departments and NASA."
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
@@ -2662,7 +2738,7 @@ class ConversationalAnalyst:
                         "llm_mode": "local",
                     },
                     "followups": [
-                        "Compare Deferred Resignation take-up versus regular voluntary quits across the 7 departments",
+                        "Compare Deferred Resignation take-up versus regular voluntary quits across all departments",
                         "How much annualized payroll was associated with DRP exits by department?",
                     ],
                 }
@@ -3273,6 +3349,8 @@ class ConversationalAnalyst:
                 cut_by = "seniority_tier"
             elif "function" in low:
                 cut_by = "major_function"
+            elif depts and not subs and not re.search(r"bureau|sub-agenc|center|office|across|break|\bby\b|\bwhich\b|within|inside", low):
+                cut_by = "department"  # "pay at NASA" and "pay at NASA and Commerce" ask about the agencies, not their bureaus
             elif subs or depts or "bureau" in low or "sub-agency" in low or "commerce" in low:
                 cut_by = "sub_agency"
 
@@ -3287,6 +3365,9 @@ class ConversationalAnalyst:
                 redacted = [r["name"] for r in res["rows"] if (r.get("pay_coverage_pct") or 0) < 5]
                 cav = f" OPM redacts public salary records for {_short_name(redacted[0])} (0% reported)." if redacted else ""
                 draft = (
+                    f"Median annualized pay at **{_short_name(top_r['name'])}** is **{_fmt_usd(top_r['pay_median'])}** "
+                    f"(90th percentile {_fmt_usd(top_r.get('pay_p90'))}, P90/P25 ratio {top_r.get('p90_p25_ratio', '—')}x).{cav}"
+                ) if len(res["rows"]) == 1 else (
                     f"Median annualized pay spans from **{_fmt_usd(top_r['pay_median'])}** in **{_short_name(top_r['name'])}** "
                     f"(90th percentile {_fmt_usd(top_r.get('pay_p90'))}, P90/P25 ratio {top_r.get('p90_p25_ratio', '—')}x) "
                     f"to **{_fmt_usd(bot_r['pay_median'])}** in **{_short_name(bot_r['name'])}**.{cav}"
@@ -3337,7 +3418,7 @@ class ConversationalAnalyst:
                     f"**{lo['eei_overall']:.1f}%** on Engagement with **{lo['intent_to_leave_pct']:.1f}%** planning to leave within a year."
                 )
             else:
-                draft = "No 2024 FEVS records matched your filter."
+                draft = _NASA_SURVEY if depts == ["NN"] or any(str(s).startswith("NN") for s in subs or []) else "No 2024 FEVS records matched your filter."
             return {
                 "answer_markdown": draft,
                 "access_denied": False,
@@ -3607,6 +3688,8 @@ class ConversationalAnalyst:
             gb = "major_function"
         elif "function" in low or funcs:
             gb = "major_function"
+        elif len(depts or []) > 1 and not subs and not re.search(r"bureau|sub-agenc|center|office", low):
+            gb = "department"  # two agencies named are compared with each other
         elif subs or depts or "bureau" in low or "sub-agency" in low:
             gb = "sub_agency"
 
@@ -3628,7 +3711,7 @@ class ConversationalAnalyst:
             return {
                 "answer_markdown": (
                     "I can answer questions about headcount, hiring, separations (DRP buyouts, voluntary quits, retirements, and layoffs), "
-                    "compensation, AI task exposure, and employee engagement across these 7 federal departments. "
+                    "compensation, AI task exposure, and employee engagement across seven cabinet departments and NASA. "
                     "Try narrowing your question to a workforce topic or opening the Prompt library."
                 ),
                 "access_denied": False,
@@ -3648,7 +3731,7 @@ class ConversationalAnalyst:
                 },
                 "followups": [
                     "How did headcount change across departments?",
-                    "Compare Deferred Resignation take-up versus regular voluntary quits across all 7 departments.",
+                    "Compare Deferred Resignation take-up versus regular voluntary quits across all departments.",
                 ],
             }
 

@@ -52,9 +52,9 @@ def test_real_data_integrity_and_no_sensitive_columns() -> None:
     con = duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True)
     info = con.execute("SELECT * FROM analytics_build_info").fetchone()
     assert info is not None
-    # 7 approved departments: DOD, HS, TR, HE, AG, CM, DL
+    # Seven cabinet departments, and NASA
     depts = set(info[1].split(","))
-    assert depts == {"DOD", "HS", "TR", "HE", "AG", "CM", "DL"}
+    assert depts == {"DOD", "HS", "TR", "HE", "AG", "CM", "DL", "NN"}
     assert info[4] > 1_300_000  # Aug 2025 starting headcount
     assert info[5] > 1_150_000  # Sep 2026 latest headcount
     assert info[8] > 450_000    # FEVS 2024 responses
@@ -73,7 +73,7 @@ def test_layer1_arbitrary_time_windows_and_functions(engine: PeopleAnalyticsEngi
     ent = get_role("enterprise_analyst")
     for w in ("1m", "3m", "6m", "12m", "13m"):
         res = engine.query_workforce_summary(ent, group_by="department", window=w)
-        assert len(res["rows"]) == 7
+        assert len(res["rows"]) == 8
         assert res["pay_redacted"] is False
 
     custom = engine.query_workforce_summary(ent, group_by="major_function", start_period="202601", end_period="202604")
@@ -401,7 +401,7 @@ def test_chat_structured_answers(client, analytics_db, message, tool, kind):
         assert len(series) == 7
         assert all([str(p["x"]) for p in s["points"]] == ["2022", "2023", "2024"] for s in series)
     elif kind == "stacked_bar":
-        assert len(series) >= 3 and all(len(s["points"]) == 7 for s in series)
+        assert len(series) >= 3 and all(len(s["points"]) == 8 for s in series)
     else:
         assert args["predictor"] == "workload_reasonable" and len(points) == 4
 
@@ -594,7 +594,7 @@ def test_offline_agent_requeries_history_accounts_for_thinking_and_persists_turn
     assert requests[0]["contents"][1]["parts"][0]["text"] == history[1]["content"]
     visual, = body["visuals"]
     assert visual["unit"] == "count" and visual["series"][0]["name"] == "Active Employees"
-    assert sum(p["y"] for p in visual["series"][0]["points"]) == 1180033
+    assert sum(p["y"] for p in visual["series"][0]["points"]) == 1197185
     assert "points" not in json.dumps(visual["query_spec"])
     prov = body["provenance"]
     assert prov["llm_mode"] == "gemini" and prov["api_rounds"] == 3
@@ -892,10 +892,10 @@ def test_local_headcount_overview_is_narrative_first_with_exact_numbers(tmp_path
         role_id="enterprise_analyst",
     )
     md = res["answer_markdown"]
-    assert "1,180,033" in md
-    assert "1,319,480" in md
-    assert "139,447" in md
-    assert "10.6%" in md
+    assert "1,197,185" in md
+    assert "1,337,093" in md
+    assert "139,908" in md
+    assert "10.5%" in md
     assert "83,886" in md
     assert "24.3%" in md
     assert len(res["visuals"]) == 1
@@ -955,7 +955,7 @@ def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupport
     md = body["answer_markdown"]
     assert "83,812" in md and "83,063" in md and "down **749 employees (0.9%)**" in md
     assert "June 2026" in md and "September 2026" in md
-    assert "August 2025" not in md and "1,180,033" not in md
+    assert "August 2025" not in md and "1,197,185" not in md
     assert "Deferred Resignation" not in md
     assert len(body["visuals"]) == 1
     assert body["visuals"][0]["kind"] == "chart"
@@ -1011,7 +1011,7 @@ def test_local_and_budget_fallback_respect_sidebar_filters_and_decline_unsupport
     assert ub["visuals"] == []
     assert ub["visual_context"] is None
     assert "Supervisors & Executives" in ub["answer_markdown"]
-    assert "1,180,033" not in ub["answer_markdown"]
+    assert "1,197,185" not in ub["answer_markdown"]
 
 
 def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, monkeypatch):
@@ -1022,7 +1022,7 @@ def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, m
 
     q1 = analyst.answer(message="How did headcount change across departments in Q1 2026?", role_id="enterprise_analyst")
     md1 = q1["answer_markdown"]
-    assert "1,226,531" in md1 and "1,198,319" in md1 and "down **28,212 employees (2.3%)**" in md1
+    assert "1,243,400" in md1 and "1,212,285" in md1 and "down **31,115 employees (2.5%)**" in md1
     assert "December 2025" in md1 and "March 2026" in md1
     assert "August 2025" not in md1 and "September 2026" not in md1
     assert "Deferred Resignation" not in md1
@@ -1031,7 +1031,7 @@ def test_dynamic_window_dates_and_no_repeated_org_or_unsolicited_drp(tmp_path, m
 
     q3m = analyst.answer(message="How did headcount change across departments in the last 3 months?", role_id="enterprise_analyst")
     md3 = q3m["answer_markdown"]
-    assert "1,205,279" in md3 and "1,180,033" in md3 and "down **25,246 employees (2.1%)**" in md3
+    assert "1,219,527" in md3 and "1,197,185" in md3 and "down **22,342 employees (1.8%)**" in md3
     assert "June 2026" in md3 and "September 2026" in md3
     assert "August 2025" not in md3
     assert md3.count("Defense") == 1
@@ -1165,7 +1165,7 @@ def test_registry_drives_expanded_monthly_cuts_and_explicit_window_override(tmp_
         filters={"window": "3m"},
     )
     assert "December 2025" in res["answer_markdown"] and "March 2026" in res["answer_markdown"]
-    assert "1,226,531" in res["answer_markdown"] and "1,198,319" in res["answer_markdown"]
+    assert "1,243,400" in res["answer_markdown"] and "1,212,285" in res["answer_markdown"]
     assert res["visual_context"]["args"]["window"] == "2026q1"
 
     # Catalog exposes registry dimensions & top-bar time periods with short_labels for top-bar pill
@@ -1208,12 +1208,12 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     ent_role = get_role("enterprise_analyst")
     res = engine.query_payroll_impact(ent_role, group_by="department", window="13m")
     tot = res["totals"]
-    assert tot["drp_exits"] == 94317
-    assert tot["drp_pay_reported"] == 37852
-    assert abs(tot["drp_reported_payroll_m"] - 3784.0) < 5.0
-    assert tot["drp_median_pay"] == 90067.0
-    assert tot["sep_median_pay"] == 87420.0
-    assert tot["hire_median_pay"] == 48005.0
+    assert tot["drp_exits"] == 97731
+    assert tot["drp_pay_reported"] == 39392
+    assert abs(tot["drp_reported_payroll_m"] - 4036.9) < 5.0
+    assert tot["drp_median_pay"] == 93652.0
+    assert tot["sep_median_pay"] == 89102.0
+    assert tot["hire_median_pay"] == 48950.0
     by_code = {r["code"]: r for r in res["rows"]}
     assert by_code["TR"]["drp_pay_reported"] == 16748
     assert abs(by_code["TR"]["drp_reported_payroll_m"] - 1461.5) < 0.5
@@ -1233,7 +1233,7 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert not body["access_denied"]
-    assert "$3.78B" in body["answer_markdown"]
+    assert "$4.04B" in body["answer_markdown"]
     assert "$1.46B" in body["answer_markdown"]
     assert "administrative leave" in body["answer_markdown"].lower()
     assert len(body["visuals"]) == 1
@@ -1303,7 +1303,7 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     r_hc = client.post("/api/chat", json={"message": "How many federal employees are there?", "role_id": "enterprise_analyst"})
     assert r_hc.status_code == 200
     hc_body = r_hc.json()
-    assert "The seven departments cover **1,180,033 active employees** as of September 2026." in hc_body["answer_markdown"]
+    assert "The seven cabinet departments and NASA cover **1,197,185 active employees** as of September 2026." in hc_body["answer_markdown"]
     assert hc_body["visuals"] == []
 
     r_sup = client.post("/api/chat", json={"message": "How many supervisors are there?", "role_id": "enterprise_analyst"})
@@ -1311,19 +1311,19 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     assert "supervisory_tier" in r_sup.json()["provenance"]["sql_preview"] or "supervisory tier" in r_sup.json()["answer_markdown"].lower()
 
     r_ret = client.post("/api/chat", json={"message": "How many employees retired?", "role_id": "enterprise_analyst"})
-    assert r_ret.status_code == 200 and "35,263" in r_ret.json()["answer_markdown"]
+    assert r_ret.status_code == 200 and "35,591" in r_ret.json()["answer_markdown"]
 
     r_left = client.post("/api/chat", json={"message": "How many people left the workforce?", "role_id": "enterprise_analyst"})
-    assert r_left.status_code == 200 and "209,927" in r_left.json()["answer_markdown"]
+    assert r_left.status_code == 200 and "214,116" in r_left.json()["answer_markdown"]
 
     r_rif = client.post("/api/chat", json={"message": "How many people were laid off?", "role_id": "enterprise_analyst"})
-    assert r_rif.status_code == 200 and "16,001" in r_rif.json()["answer_markdown"]
+    assert r_rif.status_code == 200 and "16,051" in r_rif.json()["answer_markdown"]
 
     r_unmatched = client.post("/api/chat", json={"message": "What is the weather in Seattle?", "role_id": "enterprise_analyst"})
     assert r_unmatched.status_code == 200 and r_unmatched.json()["visuals"] == [] and "narrowing your question" in r_unmatched.json()["answer_markdown"]
 
     r_cov = client.post("/api/chat", json={"message": "How many departments are covered?", "role_id": "enterprise_analyst"})
-    assert r_cov.status_code == 200 and "7 federal departments" in r_cov.json()["answer_markdown"] and r_cov.json()["visuals"] == []
+    assert r_cov.status_code == 200 and "seven cabinet departments and NASA" in r_cov.json()["answer_markdown"] and r_cov.json()["visuals"] == []
 
     r_chg = client.post("/api/chat", json={"message": "How did headcount change across departments?", "role_id": "enterprise_analyst"})
     assert r_chg.status_code == 200
@@ -1341,7 +1341,7 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
     tr_body = r_tr.json()
     assert len(tr_body["visuals"]) == 1 and tr_body["visuals"][0]["chart_type"] == "line"
     assert tr_body["visuals"][0]["query_spec"]["tool"] == "monthly_trend"
-    assert len(tr_body["visuals"][0]["series"]) == 7
+    assert len(tr_body["visuals"][0]["series"]) == 8
 
     # 9. Small-cell payroll disclosure regression across large active bureaus with 1..4 paid exits/hires
     #    (Treasury / 3m, All departments / 1m, Census HRBP / 13m & 3m, plus CSV export)
@@ -1403,7 +1403,8 @@ def test_payroll_impact_drp_savings_and_pay_rbac(tmp_path, monkeypatch):
         "/api/chat",
         json={"message": "How much payroll left via DRP?", "role_id": "enterprise_analyst", "filters": {"window": "1m"}},
     )
-    assert r_1m.status_code == 200 and r_1m.json()["visuals"] == []
+    # In September 2026 alone, only NASA has enough buyout exits with public pay to draw.
+    assert r_1m.status_code == 200 and [p["x"] for v in r_1m.json()["visuals"] for q in v["series"] for p in q["points"] if p["y"] is not None] == ["NASA"]
 
     # 11. Guard: numeric x_key (e.g. headcount) on a bar/diverging chart is ALWAYS overridden to 'name', and *_pct forces unit='pct'
     ws_res = engine.query_workforce_summary(ent_role, group_by="sub_agency", window="13m", sort_by="headcount", limit=10)
@@ -1888,11 +1889,11 @@ def test_no_prebuilt_tool_returns_a_count_of_one_to_four(engine, role):
 
 
 def test_one_reported_salary_never_becomes_a_group_average(engine, analytics_db):
-    """62 occupations have 5+ people but only 1 to 4 public salaries. OPM redacts the rest."""
+    """56 occupations have 5+ people but only 1 to 4 public salaries. OPM redacts the rest."""
     thin = {r[0] for r in analytics_db.execute("""
         SELECT occupational_series_code FROM employment_latest GROUP BY 1
         HAVING COUNT(*) >= 5 AND COUNT(annual_pay) BETWEEN 1 AND 4""").fetchall()}
-    assert len(thin) == 62
+    assert len(thin) == 56
     role = get_role("enterprise_analyst")
     for result in (engine.query_workforce_summary(role, group_by="series", limit=1000),
                    engine.query_workforce_cut(role, dimension="series", limit=1000),

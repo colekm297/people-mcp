@@ -24,7 +24,7 @@ const PALETTE = {
   onGreen: "#ffffff",
 };
 
-// Order used when a series has no (or a repeated) color — 7 distinct civic hues for 7 departments.
+// Order used when a series has no (or a repeated) color — 8 distinct civic hues for 8 agencies.
 const SERIES_ORDER = [
   PALETTE.green,
   PALETTE.ochre,

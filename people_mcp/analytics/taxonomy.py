@@ -6,9 +6,9 @@ and provides standardized SQL classification expressions for non-sensitive cuts.
 """
 from __future__ import annotations
 
-# Default 7 approved departments (~1.32M starting employees, 468K FEVS responses).
+# The departments this app loads: seven cabinet departments, and NASA since December 24, 2026.
 # Parameterized in build_db.py so scaling to all 123 departments is a single flag.
-DEFAULT_DEPARTMENTS: tuple[str, ...] = ("DOD", "HS", "TR", "HE", "AG", "CM", "DL")
+DEFAULT_DEPARTMENTS: tuple[str, ...] = ("DOD", "HS", "TR", "HE", "AG", "CM", "DL", "NN")
 
 DEPARTMENT_LABELS: dict[str, str] = {
     "DOD": "Department of Defense",
@@ -18,6 +18,7 @@ DEPARTMENT_LABELS: dict[str, str] = {
     "AG": "Department of Agriculture",
     "CM": "Department of Commerce",
     "DL": "Department of Labor",
+    "NN": "National Aeronautics and Space Administration",
 }
 
 # Maps OPM department_code to FEVS agency code(s)

@@ -104,9 +104,9 @@ def test_cuts_and_csv_show_the_gap_too(engine, client):
 def test_offline_answers_state_the_gap(client):
     for message in ("Compare hiring and separations by department", "Chart monthly hiring against total separations"):
         body = client.post("/api/chat", json={"message": message, "filters": {"window": "12m"}}).json()
-        assert "-25,138" in body["answer_markdown"] and "116,999" in body["answer_markdown"], message
-        assert "-91,861" in body["answer_markdown"] and "shrink through attrition" not in body["answer_markdown"]
-        assert any("-91,861" in c for c in body["provenance"]["caveats"])
+        assert "-24,311" in body["answer_markdown"] and "117,361" in body["answer_markdown"], message
+        assert "-93,050" in body["answer_markdown"] and "shrink through attrition" not in body["answer_markdown"]
+        assert any("-93,050" in c for c in body["provenance"]["caveats"])
 
 
 def test_totals_cover_the_scope_not_the_top_rows(engine):
@@ -148,7 +148,7 @@ def test_quartiles_are_described_by_their_edges(engine):
 
 def test_layoffs_are_separate_from_other_involuntary_exits(engine, client):
     totals = engine.query_workforce_summary(get_role("enterprise_analyst"))["totals"]
-    assert (totals["total_involuntary_rif"], totals["total_reductions_in_force"]) == (16001, 380)
+    assert (totals["total_involuntary_rif"], totals["total_reductions_in_force"]) == (16051, 380)
     answer = client.post("/api/chat", json={"message": "How many people were laid off?"}).json()["answer_markdown"]
     history = [{"role": "user", "content": "How many people were laid off?"}, {"role": "assistant", "content": answer}]
     follow = client.post("/api/chat", json={"message": "Which department had the most?", "history": history}).json()["answer_markdown"]
@@ -193,7 +193,7 @@ def test_a_comparison_chart_draws_both_sides(client, monkeypatch, change):
                         call("attach_visual", **{**HIRING_CHART, **change}), {"text": "Exits beat hires from October 2025 to September 2026."})
     chart, = body["visuals"]
     assert [s["name"] for s in chart["series"]] == ["New Hires", "Total Separations"]
-    assert all(len(s["points"]) == 7 for s in chart["series"]) and chart["unit"] == "count" and chart["chart_type"] == "grouped_bar"
+    assert all(len(s["points"]) == 8 for s in chart["series"]) and chart["unit"] == "count" and chart["chart_type"] == "grouped_bar"
     assert "Past Year" not in chart["title"] and chart["subtitle"].endswith("October 2025 to September 2026")
 
 
@@ -212,7 +212,7 @@ def test_charts_match_their_titles_and_dates(client, monkeypatch):
     extra = drawn(title="Buyout Exits by Department", y_keys=["drp_exits", "net_change"])
     assert [s["name"] for s in extra["series"]] == ["Deferred Resignations"] and extra["subtitle"] == "September 2025 to September 2026"
     change = drawn(title="Headcount Change (Sep 2025 – Sep 2026)", y_keys=["net_change"], series_by="name")
-    assert len(change["series"]) == 1 and len(change["series"][0]["points"]) == 7
+    assert len(change["series"]) == 1 and len(change["series"][0]["points"]) == 8
     assert change["title"] == "Headcount Change" and change["subtitle"] == "End of August 2025 to end of September 2026"
 
 
@@ -230,10 +230,10 @@ def test_one_number_is_not_charted_and_a_table_keeps_the_asked_columns(client, m
 def test_a_wrong_figure_goes_back_to_the_model_once(client, monkeypatch):
     body, seen = run_agent(
         client, monkeypatch, call("query_workforce_summary", window="12m"),
-        {"text": "Labor had the highest separation rate at 12.71% in September 2026."},
-        {"text": "Labor had the highest separation rate at 16.0% in September 2026."})
-    assert "12.71% is total_sep_rate_pct for Commerce, not for Labor" in seen[-1][-1]["parts"][0]["text"]
-    assert "16.0%" in body["answer_markdown"] and "12.71" not in body["answer_markdown"]
+        {"text": "NASA had the highest separation rate at 12.71% in September 2026."},
+        {"text": "NASA had the highest separation rate at 21.58% in September 2026."})
+    assert "12.71% is total_sep_rate_pct for Commerce, not for NASA" in seen[-1][-1]["parts"][0]["text"]
+    assert "21.58%" in body["answer_markdown"] and "12.71" not in body["answer_markdown"]
 
 
 def test_sidebar_filters_survive_a_follow_up(client, monkeypatch):
@@ -481,7 +481,7 @@ BY_TENURE = (call("query_workforce_cut", dimension="tenure_band", include_attrit
 
 def test_a_draft_that_needed_a_correction_is_repaired_not_thrown_away(client, monkeypatch):
     """The live model's draft was right but for "of the groups shown". It sent no usable rewrite, and the reader got no answer."""
-    draft = "The **1-3 years** tenure group has the highest quit rate, at **8.75%**, from September 2025 to September 2026."
+    draft = "The **1-3 years** tenure group has the highest quit rate, at **8.76%**, from September 2025 to September 2026."
     answer = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, message=TENURE)
     assert answer.startswith(draft) and "cover only the groups shown" in answer
     echoed = unfinished(client, monkeypatch, *BY_TENURE, {"text": draft}, {"text": '```json\n{"kind": "chart", "title": "Quit Rate"}\n```'}, message=TENURE)
@@ -491,7 +491,7 @@ def test_a_draft_that_needed_a_correction_is_repaired_not_thrown_away(client, mo
 @pytest.mark.parametrize("error", [None, chat._BudgetReached("cap"), ValueError("bad reply")])
 def test_with_no_draft_the_answer_is_written_from_the_table(client, monkeypatch, error):
     answer = unfinished(client, monkeypatch, *BY_TENURE, message=TENURE, error=error)
-    assert answer.startswith("**1-3 yrs** has the highest quit rate, at **8.75%**. Next: 3-5 yrs (6.00%), 5-10 yrs (4.41%), 10-20 yrs (2.20%), 20+ yrs (")
+    assert answer.startswith("**1-3 yrs** has the highest quit rate, at **8.76%**. Next: 3-5 yrs (5.97%), 5-10 yrs (4.39%), 10-20 yrs (2.19%), 20+ yrs (")
     assert "cover only the groups shown" in answer
 
 
@@ -504,7 +504,7 @@ def test_the_table_is_read_the_way_the_question_asks(client, monkeypatch):
     assert unfinished(client, monkeypatch, buyouts, message="Rank the five bureaus with the most buyouts.").startswith(
         "**IRS** has the highest number of buyout exits, at **21,125**. Next: Air Force Materiel Command (4,378), Forest Service (4,002), Naval Sea Systems Command (3,044), Army Corps of Engineers (2,793).")
     # Seen live when the budget ran out: the IRS's own rate, 25.26%, was given as its share.
-    assert unfinished(client, monkeypatch, buyouts, message="What share of all buyouts came from the IRS?").startswith("**IRS** had **21,125** of the 94,317 buyout exits, or **22.4%**.")
+    assert unfinished(client, monkeypatch, buyouts, message="What share of all buyouts came from the IRS?").startswith("**IRS** had **21,125** of the 97,731 buyout exits, or **21.6%**.")
     survey = unfinished(client, monkeypatch, call("run_driver_attribution", outcome="core_vol_attrition_pct"), message="Do survey scores predict quits?")
     assert survey.startswith("These survey scores and workforce traits do not predict quit rates")
 
@@ -546,7 +546,7 @@ def test_a_comparison_with_everyone_else_stays_wide(client, monkeypatch):
     body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m", group_by="department"),
                         call("attach_visual", kind="chart", chart_type="horizontal_bar", title="Quits", x_key="name", y_keys=["core_vol_quits"]),
                         {"text": "Quits from September 2025 to September 2026."}, message="How do Defense and Treasury quits compare with the other departments?")
-    assert len(body["visuals"][0]["series"][0]["points"]) == 7
+    assert len(body["visuals"][0]["series"][0]["points"]) == 8
 
 
 def test_maths_marks_around_a_number_are_removed():
@@ -581,3 +581,50 @@ def test_temporary_staff_come_with_the_appointments_opm_did_not_code(client, eng
     for q in ("How many temporary or term employees are there?", "Show permanent vs term appointments by department"):
         assert f"no usable code for {n:,} appointments" in client.post("/api/chat", json={"message": q}).json()["answer_markdown"]
     assert "usable code" not in client.post("/api/chat", json={"message": "How many people work at the IRS?"}).json()["answer_markdown"]
+
+
+ENGINEERS = "SELECT sum(cnt) FROM employment_latest WHERE stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
+
+
+@pytest.mark.parametrize("asked", ["how many engineers does NASA have", "How many engineers does NASA have?", "how many engineers are at nasa right now", "How many engineers work for the space agency?"])
+def test_nasa_engineers_are_counted_the_same_with_the_ai_on_or_off(client, engine, monkeypatch, asked):
+    with engine._connect() as con:
+        assert con.execute(ENGINEERS + " AND department_code = 'NN'").fetchone()[0] == 9761  # counted in OPM's September 2026 file too
+    off = client.post("/api/chat", json={"message": asked}).json()
+    assert off["answer_markdown"].startswith("NASA had **9,761 engineers** in September 2026, 57% of 17,152 employees.") and "10,600" in off["answer_markdown"]
+    monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
+    monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", lambda *a, **k: pytest.fail("no model is needed"))
+    assert client.post("/api/chat", json={"message": asked}).json()["answer_markdown"] == off["answer_markdown"]
+
+
+def test_engineers_elsewhere_and_for_everyone(client, engine):
+    with engine._connect() as con:
+        commerce, every = (con.execute(ENGINEERS + where).fetchone()[0] for where in (" AND department_code = 'CM'", ""))
+    ask = lambda q, role="enterprise_analyst": client.post("/api/chat", json={"message": q, "role_id": role}).json()  # noqa: E731
+    assert f"Commerce had **{commerce:,} engineers**" in ask("How many engineers does Commerce have?")["answer_markdown"]
+    assert f"**{every:,} engineers**" in ask("How many engineers are there?")["answer_markdown"]
+    assert ask("how many engineers does NASA have", "noaa_manager")["access_denied"]
+    for longer in ("How many engineers left NASA?", "How many engineers has NASA hired since June?", "How many engineers does the Army have?"):
+        assert "had **9,761" not in ask(longer)["answer_markdown"] and "Defense had" not in ask(longer)["answer_markdown"]
+
+
+def test_what_opm_does_not_say_about_nasa_is_said(client):
+    ask = lambda q: client.post("/api/chat", json={"message": q}).json()["answer_markdown"]  # noqa: E731
+    assert "doesn't name NASA" in ask("What is employee engagement at NASA?")
+    assert "high school education" in ask("Break down NASA by education level")
+    assert "NASA" not in ask("Break down Commerce by education level")
+
+
+def test_nasa_goes_by_its_names():
+    names = {n: chat._short_name(n) for n in ("NATIONAL AERONAUTICS AND SPACE ADMINISTRATION", "HEADQUARTERS, NASA", "LYNDON B. JOHNSON SPACE CENTER", "GODDARD SPACE FLIGHT CENTER")}
+    assert list(names.values()) == ["NASA", "NASA Headquarters", "Johnson Space Center", "Goddard Space Flight Center"]
+    assert chat._extract_entities("pay at nasa")["departments"] == ["NN"] and chat._extract_entities("space agency headcount")["departments"] == ["NN"]
+
+
+def test_two_agencies_named_are_compared_with_each_other(client):
+    ask = lambda q: client.post("/api/chat", json={"message": q}).json()["answer_markdown"]  # noqa: E731
+    pay = ask("Compare pay at NASA and Commerce")
+    assert "**NASA**" in pay and "**Commerce**" in pay and "Center" not in pay
+    assert "at **NASA** is **$" in ask("What is the median pay at NASA?")
+    assert "Center" not in ask("Compare NASA and Commerce on headcount")
+    assert "Center" in ask("Which NASA center pays the most?")

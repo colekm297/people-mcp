@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 DATA = ROOT / "data"
 RAW = DATA / "raw"
 EXT = RAW / "external"
-DEPTS = ("AG", "CM", "DL", "DOD", "HE", "HS", "TR")
+DEPTS = ("AG", "CM", "DL", "DOD", "HE", "HS", "NN", "TR")
 MONTHS = [str(m) for m in (*range(202509, 202513), *range(202601, 202610))]
 ENGAGEMENT = (tuple("12345"), tuple("45"))
 LEAVING = (tuple("ABCD"), tuple("BCD"))

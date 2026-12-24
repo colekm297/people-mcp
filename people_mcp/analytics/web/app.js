@@ -1526,7 +1526,7 @@ function paintDepartmentSelect() {
     state.filters.department = "";
   } else {
     els.fDepartment.replaceChildren(
-      option("", `All ${depts.length || 7} departments`),
+      option("", `All ${depts.length || 8} agencies`),
       ...depts.map((d) => option(d.code, d.short_name || d.name || d.code)),
     );
     els.fDepartment.disabled = false;
