@@ -614,6 +614,7 @@ def test_what_opm_does_not_say_about_nasa_is_said(client, monkeypatch):
     assert "high school education" in ask("Break down NASA by education level")
     monkeypatch.setattr(chat.ConversationalAnalyst, "llm_mode", lambda self: "gemini")
     monkeypatch.setattr(chat.ConversationalAnalyst, "_generate", lambda *a, **k: pytest.fail("no model is needed"))
+    assert client.post("/api/chat", json={"message": "What is employee engagement at NASA?"}).json()["visuals"] == []
     assert ask("What is employee engagement at NASA?") == "OPM's public staff survey file doesn't name NASA, so there is no engagement score for it here."
     monkeypatch.undo()
     assert "NASA" not in ask("Break down Commerce by education level")

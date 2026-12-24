@@ -3416,8 +3416,8 @@ class ConversationalAnalyst:
             res = self.engine.query_fevs_climate(role, level=level, cut_dimension=cut_dim, department_codes=depts, sub_agency_codes=subs, limit=15)
             qspec_c = {"tool": "fevs_climate", "visual_kind": "chart", "args": {"level": level, "cut_dimension": cut_dim, "department_codes": depts, "sub_agency_codes": subs, "limit": 12}}
             qspec_t = {"tool": "fevs_climate", "visual_kind": "table", "args": {"level": level, "cut_dimension": cut_dim, "department_codes": depts, "sub_agency_codes": subs, "limit": 15}}
-            visuals = [self._build_fevs_table(res, qspec_t)] if "table" in low else [self._build_fevs_chart(res, qspec_c)]
             rows = res["rows"]
+            visuals = [] if not rows else [self._build_fevs_table(res, qspec_t)] if "table" in low else [self._build_fevs_chart(res, qspec_c)]
             if rows:
                 hi, lo = rows[0], rows[-1]
                 draft = (
