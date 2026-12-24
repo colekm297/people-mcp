@@ -206,7 +206,7 @@ def test_charts_match_their_titles_and_dates(client, monkeypatch):
     def drawn(**config):
         body, _ = run_agent(client, monkeypatch, call("query_workforce_summary", window="13m"),
                             call("attach_visual", kind="chart", chart_type="horizontal_bar", x_key="name", **config),
-                            {"text": "Headcount fell from August 2025 to September 2026."})
+                            {"text": "Headcount fell from August 2025 to September 2026."}, message="Compare the departments")
         return body["visuals"][0]
 
     extra = drawn(title="Buyout Exits by Department", y_keys=["drp_exits", "net_change"])

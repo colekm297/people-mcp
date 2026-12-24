@@ -254,12 +254,18 @@ def _run_analytics_stdio(role_id: str) -> None:
     from .analytics.chat import DATA_TOOLS, ConversationalAnalyst
     from .analytics.engine import PeopleAnalyticsEngine
     from .analytics.governance import AnalyticsAccessDenied, get_role
+    from .proof import stamp
 
     try:
         role = get_role(role_id)
     except AnalyticsAccessDenied as exc:
         raise SystemExit(f"people-mcp: {exc}") from None
-    server = create_analytics_server(role, DATA_TOOLS, ConversationalAnalyst(PeopleAnalyticsEngine(), store=None)._query)
+    engine = PeopleAnalyticsEngine()
+    try:
+        stamp.verify(engine.db_path)
+    except stamp.Unproven as exc:
+        raise SystemExit(f"people-mcp: {exc}") from None
+    server = create_analytics_server(role, DATA_TOOLS, ConversationalAnalyst(engine, store=None)._query)
 
     async def serve() -> None:
         async with stdio_server() as (read, write):

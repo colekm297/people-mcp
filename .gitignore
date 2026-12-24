@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/raw/
+data/raw
 data/*.duckdb
 data/*.duckdb.wal
 audit/

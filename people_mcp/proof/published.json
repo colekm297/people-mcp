@@ -1,0 +1,249 @@
+{
+ "source": "OPM's own Table Builder, Federal Workforce Data",
+ "link": "https://data.opm.gov/explore-data/data/table-builder",
+ "read": "2026-12-24",
+ "months": "Exits and hires dated September 2025 to September 2026",
+ "why_not_exact": "OPM's page also counts late records published in October 2026, so exits and hires differ a little. Headcount has to match to the person.",
+ "tables": [
+  {
+   "name": "headcount in August 2025",
+   "column": "headcount",
+   "from": "cube_monthly_org",
+   "where": "period = '202508'",
+   "within": 0,
+   "within_people": 0,
+   "includes": "Everyone in a pay status on the last day of the month.",
+   "counts": {
+    "AG": 92303,
+    "CM": 42692,
+    "HE": 79276,
+    "HS": 229111,
+    "DL": 13782,
+    "TR": 109706,
+    "DOD": 752610,
+    "NN": 17613,
+    "ALL": 1337093
+   }
+  },
+  {
+   "name": "headcount in March 2026",
+   "column": "headcount",
+   "from": "cube_monthly_org",
+   "where": "period = '202603'",
+   "within": 0,
+   "within_people": 0,
+   "includes": "Everyone in a pay status on the last day of the month.",
+   "counts": {
+    "AG": 72671,
+    "CM": 40891,
+    "HE": 73893,
+    "HS": 227916,
+    "DL": 11121,
+    "TR": 85214,
+    "DOD": 686613,
+    "NN": 13966,
+    "ALL": 1212285
+   }
+  },
+  {
+   "name": "headcount in September 2026",
+   "column": "headcount",
+   "from": "cube_monthly_org",
+   "where": "period = '202609'",
+   "within": 0,
+   "within_people": 0,
+   "includes": "Everyone in a pay status on the last day of the month.",
+   "counts": {
+    "AG": 76909,
+    "CM": 41300,
+    "HE": 72959,
+    "HS": 225910,
+    "DL": 11168,
+    "TR": 83063,
+    "DOD": 668724,
+    "NN": 17152,
+    "ALL": 1197185
+   }
+  },
+  {
+   "name": "exits",
+   "column": "seps_total",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.03,
+   "within_people": 30,
+   "includes": "Everyone who left an agency, transfers to another agency included.",
+   "counts": {
+    "AG": 24098,
+    "CM": 7123,
+    "HE": 9397,
+    "HS": 29450,
+    "DL": 3174,
+    "TR": 30792,
+    "DOD": 108046,
+    "NN": 4195,
+    "ALL": 216275
+   }
+  },
+  {
+   "name": "deferred resignations",
+   "column": "seps_drp",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.005,
+   "within_people": 10,
+   "includes": "Every exit OPM marks as part of the deferred resignation program, whatever form it took.",
+   "counts": {
+    "AG": 14163,
+    "CM": 1496,
+    "HE": 1443,
+    "HS": 4869,
+    "DL": 1929,
+    "TR": 22797,
+    "DOD": 47623,
+    "NN": 3416,
+    "ALL": 97736
+   }
+  },
+  {
+   "name": "quits",
+   "column": "seps_core_vol_quit + seps_drp_quit",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.04,
+   "within_people": 30,
+   "includes": "Quits, those under the deferred resignation program included.",
+   "counts": {
+    "AG": 11709,
+    "CM": 3540,
+    "HE": 3836,
+    "HS": 13092,
+    "DL": 1143,
+    "TR": 17544,
+    "DOD": 45128,
+    "NN": 1365,
+    "ALL": 97357
+   }
+  },
+  {
+   "name": "retirements",
+   "column": "seps_core_retirement + seps_drp_retire",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.03,
+   "within_people": 30,
+   "includes": "Voluntary, early and other retirements, those under the deferred resignation program included.",
+   "counts": {
+    "AG": 8177,
+    "CM": 2082,
+    "HE": 3251,
+    "HS": 10656,
+    "DL": 1792,
+    "TR": 11442,
+    "DOD": 46279,
+    "NN": 2702,
+    "ALL": 86381
+   }
+  },
+  {
+   "name": "firings, ended terms and layoffs",
+   "column": "seps_involuntary_rif",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.08,
+   "within_people": 50,
+   "includes": "Reductions in force and terminations.",
+   "counts": {
+    "AG": 3249,
+    "CM": 907,
+    "HE": 1531,
+    "HS": 1930,
+    "DL": 33,
+    "TR": 583,
+    "DOD": 7984,
+    "NN": 50,
+    "ALL": 16267
+   }
+  },
+  {
+   "name": "layoffs",
+   "column": "cnt",
+   "from": "separations",
+   "where": "separation_category_code = 'SH' AND drp_indicator <> 'Y'",
+   "within": 0.05,
+   "within_people": 45,
+   "includes": "Reductions in force only.",
+   "counts": {
+    "AG": 3,
+    "CM": 0,
+    "HE": 334,
+    "HS": 0,
+    "DL": 0,
+    "TR": 36,
+    "DOD": 12,
+    "NN": 0,
+    "ALL": 385
+   }
+  },
+  {
+   "name": "transfers out",
+   "column": "seps_transfer_out",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.08,
+   "within_people": 40,
+   "includes": "Moves to another agency.",
+   "counts": {
+    "AG": 507,
+    "CM": 224,
+    "HE": 378,
+    "HS": 1395,
+    "DL": 146,
+    "TR": 516,
+    "DOD": 4821,
+    "NN": 44,
+    "ALL": 8031
+   }
+  },
+  {
+   "name": "hires",
+   "column": "hires_total",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.03,
+   "within_people": 300,
+   "includes": "Everyone who joined an agency, transfers from another agency included.",
+   "counts": {
+    "AG": 8812,
+    "CM": 5634,
+    "HE": 3336,
+    "HS": 27531,
+    "DL": 642,
+    "TR": 5466,
+    "DOD": 49780,
+    "NN": 4551,
+    "ALL": 105752
+   }
+  },
+  {
+   "name": "transfers in",
+   "column": "hires_transfer_in",
+   "from": "cube_monthly_org",
+   "where": "true",
+   "within": 0.05,
+   "within_people": 15,
+   "includes": "Moves from another agency.",
+   "counts": {
+    "AG": 77,
+    "CM": 108,
+    "HE": 93,
+    "HS": 446,
+    "DL": 59,
+    "TR": 26,
+    "DOD": 1708,
+    "NN": 17,
+    "ALL": 2534
+   }
+  }
+ ]
+}

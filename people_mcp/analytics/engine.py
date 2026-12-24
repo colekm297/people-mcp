@@ -650,6 +650,12 @@ class PeopleAnalyticsEngine:
             r["core_vol_rate_pct"] = round(100.0 * (r.get("core_vol_quits") or 0) / hc, 2) if hc else 0.0
             r["drp_rate_pct"] = round(100.0 * (r.get("drp_exits") or 0) / hc, 2) if hc else 0.0
 
+        if split_col:
+            # A bureau OPM renamed partway through is still one line, under its newest name. It used to become two, each with part of the total.
+            latest = {r[split_col]: r["name"] for r in rows}
+            for r in rows:
+                r["name"] = latest[r[split_col]]
+
         opening: dict[Any, int] = {}
         for r in rows:
             org = r.get(split_col) if split_col else None
@@ -1181,7 +1187,7 @@ class PeopleAnalyticsEngine:
             if role.can_see_pay
             else ""
         )
-        people_expr = "SUM(core_quits_13m)::BIGINT AS _quits, SUM(drp_13m)::BIGINT AS _drp, SUM(hires_13m)::BIGINT AS _hires,"
+        people_expr = "SUM(core_quits_13m)::BIGINT AS _quits, SUM(drp_13m)::BIGINT AS _drp, SUM(hires_13m)::BIGINT AS _hires, SUM(hc_start)::BIGINT AS _start,"
 
         if group_by in ("series", "sub_function"):
             sql = f"""
@@ -1258,6 +1264,7 @@ class PeopleAnalyticsEngine:
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
         suppressed += suppress_measures(rows, {
             "_quits": ("core_vol_attrition_pct",), "_drp": ("drp_takeup_pct",), "_hires": ("hiring_rate_pct",),
+            "_start": ("net_change_pct", "core_vol_attrition_pct", "drp_takeup_pct", "hiring_rate_pct"),  # it could be worked back from the change
             "_paid": ("avg_annual_pay",),
         })
         self._audit(role, "query_skills_ai", {"group_by": group_by, "departments": department_codes}, "allow", {"rows": len(rows), "suppressed": suppressed})
@@ -2102,6 +2109,23 @@ class PeopleAnalyticsEngine:
         return self._endpoint_cut(role, dimension, where, params, depts, limit, None,
                                   resolve_window(window) if include_attrition else None)
 
+    def query_engineers(self, role: AnalyticsRole, *, department_codes: list[str] | None = None, sub_agency_codes: list[str] | None = None) -> dict[str, Any]:
+        """Engineers by job title in the newest month, and everyone in engineering jobs, technicians and trainees included."""
+        where, params, depts = self.resolve_org_filters(role, department_codes=department_codes, sub_agency_codes=sub_agency_codes)
+        sql = f"""SELECT sum(cnt) FILTER (WHERE major_function = 'Engineering & Architecture' AND stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%')::BIGINT AS engineers,
+            sum(cnt) FILTER (WHERE major_function = 'Engineering & Architecture')::BIGINT AS engineering_jobs, sum(cnt)::BIGINT AS headcount, max(department) AS department, max(sub_agency) AS sub_agency
+            FROM employment_latest WHERE {where}"""
+        with self._connect() as con:
+            cur = con.execute(sql, params)
+            row = dict(zip([d[0] for d in cur.description], cur.fetchone()))
+        counts = [row["engineers"] or 0, (row["engineering_jobs"] or 0) - (row["engineers"] or 0), (row["headcount"] or 0) - (row["engineers"] or 0)]
+        small = any(0 < n < 5 for n in counts)
+        if small:
+            row.update(engineers=None, engineering_jobs=None)
+        self._audit(role, "query_engineers", {"departments": department_codes, "sub_agencies": sub_agency_codes}, "allow", {"rows": 1, "suppressed": int(small)})
+        return {"layer": "Layer 1 Snapshot and Event Aggregates", "rows": [row], "sql_executed": sql, "cells_suppressed": int(small), "pay_redacted": False, "window_label": "September 2026",
+                "datasets": ["OPM Federal Workforce Data (Sep 2026)"], "caveats": get_relevant_caveats(["opm"], depts)}
+
     def _endpoint_cut(
         self, role, dimension, where, params, depts, limit, functions, periods,
         include_pay=True, sort_by="headcount", *, sort_order=None, positive_only=False, min_headcount=None,
@@ -2148,19 +2172,22 @@ class PeopleAnalyticsEngine:
                 ROUND(200.0 * COALESCE(h.hires,0) / NULLIF(active.headcount+b.hc_start,0),2) AS hiring_rate_pct,
                 ROUND(COALESCE(h.hires,0)::DOUBLE / NULLIF(s.separations,0),2) AS backfill_ratio
             """
-        valid_sorts = {"net_change_pct", "hires", "separations", "core_vol_quits", "drp_exits", "core_vol_attrition_pct", "drp_takeup_pct",
+        valid_sorts = {"headcount", "net_change", "net_change_pct", "hires", "separations", "core_vol_quits", "drp_exits", "core_vol_attrition_pct", "drp_takeup_pct",
                        "total_sep_rate_pct", "hiring_rate_pct", "backfill_ratio"}
         if dimension == "series":
             valid_sorts.add("ai_exposure_pct")
         if pay:
             valid_sorts.add("avg_annual_pay")
-        order = sort_by if sort_by in valid_sorts else "headcount"
+        if sort_by not in valid_sorts:
+            # It used to sort by size and say nothing, so "the occupations nearest retirement" was a list of the biggest ones.
+            raise ValueError(f"Groups by {dimension} can't be ranked by {sort_by}. Rank by one of: {', '.join(sorted(valid_sorts))}.")
+        order = "(headcount - hc_start)" if sort_by == "net_change" else sort_by
         if sort_order and sort_order.lower() in ("asc", "desc"):
             sort_dir = sort_order.upper()
-        elif positive_only and order == "net_change_pct":
+        elif positive_only and sort_by in ("net_change", "net_change_pct"):
             sort_dir = "DESC"
         else:
-            sort_dir = "ASC" if order == "net_change_pct" else "DESC"
+            sort_dir = "ASC" if sort_by in ("net_change", "net_change_pct") else "DESC"
         post_conds: list[str] = []
         if positive_only:
             post_conds.append("headcount > COALESCE(hc_start, 0) AND COALESCE(hc_start, 0) >= 25 AND headcount >= 5")
@@ -2176,7 +2203,7 @@ class PeopleAnalyticsEngine:
                 FROM employment_latest WHERE {where} GROUP BY 1
             ),
             joined AS (
-                SELECT active.code, active.name, b.hc_start, active.headcount, active.avg_annual_pay, active._paid,
+                SELECT active.code, active.name, COALESCE(b.hc_start, 0) AS hc_start, active.headcount, active.avg_annual_pay, active._paid,
                        ROUND(100.0 * active.headcount / SUM(active.headcount) OVER (),1) AS share_pct,
                        ROUND(100.0 * (active.headcount - b.hc_start) / NULLIF(b.hc_start,0),1) AS net_change_pct
                        {ai_select}
@@ -2189,7 +2216,6 @@ class PeopleAnalyticsEngine:
             )
             SELECT * FROM joined{post_where}
             ORDER BY {order} {sort_dir} NULLS LAST, headcount DESC, code
-            LIMIT {int(limit)}
         """
         with self._connect() as con:
             cur = con.execute(sql, params * (4 if periods else 2))
@@ -2198,14 +2224,18 @@ class PeopleAnalyticsEngine:
         suppressed, redacted = apply_disclosure_controls(rows, role, count_key="headcount")
         reconciled = _reconcile_rows(rows, periods[0], periods[2], depts) if periods else {}
         _add_flow_columns(rows)
-        suppressed += suppress_measures(rows, _PEOPLE_BEHIND)
+        suppress_measures(rows, _PEOPLE_BEHIND)
+        # "The most" is over every group, not over the ones that fit in the list. It was read off the short list before.
+        ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} groups"}
+        rows = ([r for r in rows if r.get(sort_by) is not None] + [r for r in rows if r.get(sort_by) is None])[:int(limit)]
+        suppressed = sum(1 for r in rows if r.get("suppressed") or any(k in r and r[k] is None for k in _PEOPLE_BEHIND))
         self._audit(role, "endpoint_cut", {"dimension": dimension}, "allow",
                     {"rows": len(rows), "suppressed": suppressed, "pay_redacted": redacted})
         caveats = _headcount_caveats(get_relevant_caveats(["opm"] + (["ai"] if dimension == "series" else []), depts),
                                      reconciled, "202508", "202609", depts)
         if dimension == "state":
             caveats.append("OPM withholds many duty states. Reported state totals are incomplete.")
-        return {"layer": "Layer 1 Snapshot and Event Aggregates", "rows": rows, **reconciled, **_extremes(rows),
+        return {"layer": "Layer 1 Snapshot and Event Aggregates", "rows": rows, **reconciled, **ranked,
                 **(period_fields(*periods[:3]) if periods else {}),
                 "window_label": periods[3] if periods else "September 2026", "dimension": dimension,
                 "group_by": dimension, "cells_suppressed": suppressed, "pay_redacted": redacted,

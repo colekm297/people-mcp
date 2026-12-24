@@ -18,11 +18,14 @@ import duckdb
 
 from ..config import PROJECT_ROOT
 from ..server import call_analytics_tool, create_analytics_server
+from ..proof import gate as proof
 from . import answer_checks
 from .drivers import EXTRA_CURVE_SPECS, OUTCOME_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .registry import (
+    ALL_PERIODS,
     DIMENSIONS,
+    MONTH_NAMES,
     MONTHLY_CUT_DIMENSIONS,
     PAY_CUT_COLUMNS,
     SNAPSHOT_CUT_DIMENSIONS,
@@ -210,6 +213,39 @@ _period_month_name = period_month_name
 _WORKFORCE_CUT_LABELS = WORKFORCE_CUT_LABELS
 
 
+# The count a "how many people ..." question is after, and how to say it. The answer opens with it.
+_COUNT_ASKED = (
+    (r"\blaid off\b|\blay-?offs?\b|\brifs?\b|reductions? in force", "reductions_in_force", "were laid off at {who}"),
+    (r"\bdeferred\b|\bdrp\b|\bbuyouts?\b", "drp_exits", "took deferred resignation at {who}"),
+    (r"\bretired?\b|\bretirements?\b", "core_retirements", "retired from {who}, deferred resignations not counted,"),
+    (r"\bquits?\b|\bresign\w*", "core_vol_quits", "quit {who}, deferred resignations not counted,"),
+    (r"\bhir(?:e|ed|es|ing)\b|\bjoined\b", "hires", "were hired at {who}"),
+    (r"\bleft\b|\bleave\b|\bexit(?:s|ed)?\b|\bseparat\w+|\bdepart(?:ed|ures?)\b", "separations", "left {who}, transfers to other agencies included,"),
+)
+
+_MONTH_NO = {name[:3].lower(): number for number, name in MONTH_NAMES.items()}
+_MONTH_YEAR = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (20\d\d)\b")
+
+
+def _typed_months(low: str) -> str | None:
+    """Dates typed out: "since March 2026", "from October 2025 to March 2026", "in December 2025", "fiscal year 2026"."""
+    first, last = ALL_PERIODS[1], ALL_PERIODS[-1]
+    if m := re.search(r"\b(?:fiscal year|fiscal|fy) ?'?(?:20)?(2[67])\b(?! ?q)", low):
+        return f"20{int(m[1]) - 1}10-{last}" if m[1] == "26" else None
+    said = [f"{year}{_MONTH_NO[month]}" for month, year in _MONTH_YEAR.findall(low)]
+    if not said or any(not ALL_PERIODS[0] <= p <= last for p in said):
+        return None
+    if len(said) == 2 and re.search(r"\b(?:from|between|to|through)\b", low):
+        a, b = sorted(said)
+        a = max(a, first)
+        return next((tp.id for tp in TIME_PERIODS if (tp.start_period, tp.end_period) == (a, b)), f"{a}-{b}")
+    if len(said) == 1 and re.search(r"\bsince\b|\bafter\b", low):
+        return f"{max(said[0], first)}-{last}"
+    if len(said) == 1 and re.search(r"\b(?:in|during|for)\b", low) and said[0] >= first:
+        return f"{said[0]}-{said[0]}"
+    return None
+
+
 def _extract_entities(text: str) -> dict[str, Any]:
     low = f" {text.lower()} "
     depts: list[str] = []
@@ -221,7 +257,10 @@ def _extract_entities(text: str) -> dict[str, Any]:
         if re.search(rf"\b{re.escape(k)}\b", low) and code not in bureaus:
             bureaus.append(code)
     funcs: list[str] = []
+    # An agency's own name is not a kind of work. "Homeland Security" used to count only its security jobs, 167,180 of 225,910 people.
     func_hay = low
+    for k in sorted([*DEPT_ALIASES, *BUREAU_ALIASES], key=len, reverse=True):
+        func_hay = re.sub(rf"\b{re.escape(k)}\b", " ", func_hay)
     for k, fn in sorted(FUNCTION_KEYWORDS.items(), key=lambda kv: -len(kv[0])):
         pat = rf"\b{re.escape(k.strip())}\b"
         if re.search(pat, func_hay):
@@ -259,6 +298,8 @@ def _extract_entities(text: str) -> dict[str, Any]:
                     break
             if window_explicit:
                 break
+        if not window_explicit and (typed := _typed_months(period_text)):
+            window, window_explicit = typed, True
         if not window_explicit and any(p in low for p in ("sep 2026", "september 2026")) and not any(p in low for p in ("since ", "from ", "through ")):
             window = "1m"
             window_explicit = True
@@ -1127,7 +1168,6 @@ _NASA_SURVEY = "OPM's public staff survey file doesn't name NASA, so there is no
 _ENGINEERS = re.compile(r"(?:so |and |ok |okay )?how many engineers\b(.*)", re.I | re.S)
 _ENGINEERS_AND_MORE = re.compile(r"\d|\b(?:last|since|years?|months?|ago|before|left|leav\w+|quit\w*|hir\w+|los[et]|lose|retir\w+|paid|pay|earn\w*|make|over|under|old|age|with|who|compared?|than|versus|vs|by|per|each|and|or|not|manage\w*|remote\w*|did|was|were|had)\b", re.I)
 _ENGINEERS_FILLER = re.compile(r"\b(?:does|do|have|has|are|is|there|in|at|on|work(?:s|ing)?|for|the|employs?|right|now|currently|today|total|federal|government|us|u\.s\.|agency|department|all|a|of|dataset|data|this|these|eight|agencies|departments)\b|[^a-z\s]")
-_IS_ENGINEER = "major_function = 'Engineering & Architecture' AND stem_occupation_type = 'ENGINEERING OCCUPATIONS' AND occupational_series NOT ILIKE '%ARCHITECTURE%'"
 
 
 class ConversationalAnalyst:
@@ -1135,8 +1175,9 @@ class ConversationalAnalyst:
 
     def __init__(self, engine: PeopleAnalyticsEngine, store: AnalyticsStore) -> None:
         _load_env(PROJECT_ROOT / ".env")
-        self.engine = engine
+        self.engine = engine if isinstance(engine, proof.Checked) else proof.Checked(engine)
         self.store = store
+        self.gate = proof.Gate(self.engine, _short_name)
 
     def llm_mode(self) -> str:
         if os.environ.get("GEMINI_API_KEY", "").strip() and self.store.can_spend():
@@ -1304,6 +1345,7 @@ class ConversationalAnalyst:
                 raise ValueError("Choose a declared analytics tool.")
             args = self._with_sidebar_filters(turn, name, dict(args))
             result = self._query_over_mcp(turn.role, name, args)
+            proof.stop_if_failed()
             if result.get("ok") is False:
                 return result
             turn.sources.append((name, args, result))
@@ -1467,7 +1509,7 @@ class ConversationalAnalyst:
             spec = params["properties"].get(key)
             if not spec:
                 raise ValueError(f"Unknown parameter '{key}' for {name}. Allowed parameters: {sorted(params['properties'].keys())}")
-            if "enum" in spec and value not in spec["enum"]:
+            if "enum" in spec and value not in spec["enum"] and not (key == "window" and re.fullmatch(r"20\d{4}-20\d{4}", str(value))):
                 raise ValueError(f"Invalid {key}='{value}' for {name}. Allowed values: {spec['enum']}")
             if spec["type"] == "ARRAY" and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
                 raise ValueError(f"Expected a list of strings for {key}")
@@ -2040,7 +2082,12 @@ class ConversationalAnalyst:
         except Exception:
             return None
 
-    def visualize_context(
+    def visualize_context(self, role: AnalyticsRole, visual_context: dict[str, Any], *, question: str = "") -> dict[str, Any]:
+        """A chart on request, held against the second count before it is sent."""
+        with proof.watch() as seen:
+            return self.gate.visual(self._visualize(role, visual_context, question=question), seen)
+
+    def _visualize(
         self,
         role: AnalyticsRole,
         visual_context: dict[str, Any],
@@ -2205,7 +2252,13 @@ class ConversationalAnalyst:
         }
         return self._render(spec, result)
 
-    def export_csv_context(
+    def export_csv_context(self, role: AnalyticsRole, visual_context: dict[str, Any]) -> tuple[str, str]:
+        """A download, read back against the second count before it is sent."""
+        with proof.watch() as seen:
+            name, text = self._csv(role, visual_context)
+            return name, self.gate.file(text, seen)
+
+    def _csv(
         self,
         role: AnalyticsRole,
         visual_context: dict[str, Any],
@@ -2236,6 +2289,11 @@ class ConversationalAnalyst:
         return f"federal-workforce-{safe_name}.csv", buf.getvalue()
 
     def execute_visual_spec(self, role: AnalyticsRole, query_spec: dict[str, Any]) -> dict[str, Any]:
+        """A pin drawn again, held against the second count before it is sent."""
+        with proof.watch() as seen:
+            return self.gate.visual(self._drawn_again(role, query_spec), seen)
+
+    def _drawn_again(self, role: AnalyticsRole, query_spec: dict[str, Any]) -> dict[str, Any]:
         """Re-execute any pinned chart/table query_spec under the active role for live RBAC refresh."""
         tool = query_spec.get("tool", "")
         args = dict(query_spec.get("args") or {})
@@ -2323,6 +2381,7 @@ class ConversationalAnalyst:
         history: list[dict[str, str]] | None = None,
         filters: dict[str, Any] | None = None,
         visitor_id: str = "default",
+        use_ai: bool = True,
     ) -> dict[str, Any]:
         started = time.monotonic()
         role = get_role(role_id)
@@ -2360,6 +2419,40 @@ class ConversationalAnalyst:
                 scoped_q = f"{raw_q}\n\n[Active sidebar filters — apply these unless the user's question overrides them: {'; '.join(active_bits)}]"
         turn = _Turn(role, raw_q)
         turn.filters = filters if isinstance(filters, dict) else {}
+        turn.use_ai = use_ai
+        with proof.watch() as seen:
+            response = None
+            try:
+                response = self._made(raw_q, scoped_q, role, turn, history, filters)
+                response = self.gate.finish(raw_q, response, seen, role=role, filters=turn.filters, history=history)
+            except proof.CheckFailed as failed:
+                response = self._after_a_failed_check(failed, raw_q, role, turn, history, filters, seen)
+        budget = self.store.get_budget_status()
+        response["provenance"].update(
+            model=GEMINI_MODEL if turn.rounds else None, access_denied=response["access_denied"],
+            turn_cost_usd=round(turn.cost, 10), cost_usd=round(turn.cost, 10),
+            latency_ms=round(1000 * (time.monotonic() - started)), monthly_spent_usd=budget["spent_usd"],
+            monthly_cap_usd=budget["cap_usd"], api_rounds=turn.rounds, usage_by_round=turn.usage,
+        )
+        payload = {
+            "session_id": sid,
+            "role": role.as_dict(),
+            "is_followup": bool(history),
+            "filters_applied": filters or {},
+            **response,
+        }
+        msg_id = self.store.save_turn(
+            session_id=sid,
+            role_id=role.id,
+            user_message=raw_q,
+            assistant_payload=payload,
+            visitor_id=vid,
+        )
+        payload["message_id"] = msg_id
+        return payload
+
+    def _made(self, raw_q, scoped_q, role, turn, history, filters):
+        """The answer as first written, before it is held against the second count."""
         # A plain count of engineers has one right answer, so it is counted here with the AI on or off.
         response = self._engineers(raw_q, role, turn.filters)
         if response is None and _ASKS_NASA_SURVEY.search(raw_q) and not _MORE_THAN_SURVEY.search(raw_q):
@@ -2370,7 +2463,7 @@ class ConversationalAnalyst:
                     response["provenance"].update(llm_mode="local", tool_summaries=[], redacted_fields=[], sql_executed=[])
                 else:
                     response = None
-        if response is None and self.llm_mode() == "gemini":
+        if response is None and turn.use_ai and self.llm_mode() == "gemini":
             try:
                 response = self._agent(scoped_q + _followup_hint(raw_q, history), history, turn)
             except (OSError, ValueError, KeyError, IndexError, TypeError, _BudgetReached) as exc:
@@ -2402,29 +2495,38 @@ class ConversationalAnalyst:
             response["answer_markdown"] += "\n\n" + _NASA_SURVEY
         if not response["access_denied"] and _ASKS_NASA_DEGREES.search(raw_q) and re.search(r"\d", response["answer_markdown"]) and "on file" not in response["answer_markdown"]:
             response["answer_markdown"] += "\n\n" + _NASA_DEGREES
-        budget = self.store.get_budget_status()
-        response["provenance"].update(
-            model=GEMINI_MODEL if turn.rounds else None, access_denied=response["access_denied"],
-            turn_cost_usd=round(turn.cost, 10), cost_usd=round(turn.cost, 10),
-            latency_ms=round(1000 * (time.monotonic() - started)), monthly_spent_usd=budget["spent_usd"],
-            monthly_cap_usd=budget["cap_usd"], api_rounds=turn.rounds, usage_by_round=turn.usage,
-        )
-        payload = {
-            "session_id": sid,
-            "role": role.as_dict(),
-            "is_followup": bool(history),
-            "filters_applied": filters or {},
-            **response,
-        }
-        msg_id = self.store.save_turn(
-            session_id=sid,
-            role_id=role.id,
-            user_message=raw_q,
-            assistant_payload=payload,
-            visitor_id=vid,
-        )
-        payload["message_id"] = msg_id
-        return payload
+        return response
+
+    def _after_a_failed_check(self, failed, raw_q, role, turn, history, filters, seen):
+        """The model's answer didn't hold up. The built-in one gets a try, is checked the same way, and if that fails too nothing is shown."""
+        seen.calls.clear()
+        seen.failed = None
+        if turn.rounds and not turn.denied:
+            proof.log("retry", question=raw_q, why=failed.why[:2])
+            try:
+                turn.sources, turn.visuals, turn.first_draft = [], [], ""
+                spare = self._local_answer(raw_q, history, role, filters=filters)
+                spare["provenance"].update(llm_mode="local", tool_summaries=[], redacted_fields=[], sql_executed=[], fallback_note="The AI's answer didn't match a second count, so this one is built in.")
+                return self.gate.finish(raw_q, spare, seen, role=role, filters=turn.filters, history=history)
+            except proof.CheckFailed as again:
+                failed = again
+        turn.sources, turn.visuals = [], []
+        return self.gate.refuse(turn.finish("", []), failed, raw_q)
+
+    @staticmethod
+    def _asked_first(res, low, named):
+        """The numbers a comparison asked for, before anything else the table has to say."""
+        rows = [r for r in res["rows"] if not r.get("suppressed")][:5]
+        span = f"From {_period_month_name(res['period_months'][1])} through {_period_month_name(res['period_months'][2])}"
+        asked = next(((key, said) for words, key, said in _COUNT_ASKED if re.search(words, low)), None)
+        if 2 <= named <= 5 and len(rows) >= 2 and asked:
+            what = {"separations": "exits, transfers included", "hires": "hires", "core_vol_quits": "quits, deferred resignations not counted", "drp_exits": "deferred resignations",
+                    "core_retirements": "retirements, deferred resignations not counted", "reductions_in_force": "layoffs"}[asked[0]]
+            return f"{span}, {what}: " + ", ".join(f"**{_short_name(r['name'])}** {_fmt_int(r.get(asked[0])).replace('suppressed', 'hidden')}" for r in rows) + ".\n\n"
+        if named == 1 and len(res["rows"]) and re.search(r"\b(?:attrition|turnover|separation) rate\b", low) and (t := res["totals"]).get("total_seps") and res["group_by"] != "major_function":
+            rate = 200 * t["total_seps"] / max(1, t["total_headcount"] + t["total_start_headcount"])
+            return f"{span}, **{t['total_seps']:,} people** left, **{rate:.1f}%** of average staff.\n\n"
+        return ""
 
     def _answer_from_table(self, turn, said):
         """The answer in plain sentences from what the model already queried, for when it returns no usable text.
@@ -2444,17 +2546,14 @@ class ConversationalAnalyst:
         if re.search(r"\b(?:army|navy|air force|marines?)\b", asked[1], re.I) or ent["functions"] or len(depts) + len(subs) > 1 or not (depts or subs) and re.search(r"[a-z]", _ENGINEERS_FILLER.sub(" ", asked[1].lower())):
             return None
         try:
-            res = self.engine.query_workforce_summary(role, group_by="major_function", department_codes=depts or None, sub_agency_codes=subs or None, include_pay=False, limit=20)
-            where, params, _ = self.engine.resolve_org_filters(role, department_codes=depts or None, sub_agency_codes=subs or None)
+            res = self.engine.query_engineers(role, department_codes=depts or None, sub_agency_codes=subs or None)
         except AnalyticsAccessDenied:
             return None
-        sql = f"SELECT sum(cnt) FILTER (WHERE {_IS_ENGINEER})::BIGINT, sum(cnt)::BIGINT, max(department), max(sub_agency) FROM v_emp_latest WHERE {where}"
-        with self.engine._connect() as con:
-            count, staff, dept, bureau = con.execute(sql, params).fetchone()
-        around = next((r["headcount"] for r in res["rows"] if r["name"] == "Engineering & Architecture"), None)
-        if not count or count < 5 or staff - count < 5:
+        row = res["rows"][0]
+        count, around, staff, sql = row["engineers"], row["engineering_jobs"], row["headcount"], res["sql_executed"]
+        if not count:
             return None
-        who = _short_name(bureau) if subs or role.scope_level != "enterprise" else _short_name(dept) if depts else "The seven cabinet departments and NASA together"
+        who = _short_name(row["sub_agency"]) if subs or role.scope_level != "enterprise" else _short_name(row["department"]) if depts else "The seven cabinet departments and NASA together"
         draft = f"{who} had **{count:,} engineers** in September 2026, {100 * count / staff:.0f}% of {staff:,} employees."
         if isinstance(around, int) and around - count >= 5:
             draft += f" Counting technicians, student trainees and architects too, {around:,} people work in engineering jobs."
@@ -2610,7 +2709,14 @@ class ConversationalAnalyst:
                     pay_bit = f" Average reported pay is {_fmt_usd(r['avg_annual_pay'])}."
                 change = r.get("net_change")
                 dir_word = "compared with" if change is None else "down from" if change < 0 else "up from" if change > 0 else "unchanged from"
-                draft = (
+                asked = next(((key, said) for words, key, said in _COUNT_ASKED if re.search(words, low)), None)
+                lead = ""
+                if asked:
+                    span = f"in {end_lbl}" if start_lbl == _period_month_name(end_p) or res["period_months"][1] == res["period_months"][2] else f"from {_period_month_name(res['period_months'][1])} through {end_lbl}"
+                    n = r.get(asked[0])
+                    lead = (f"That number is hidden, because it would give away a group of under five people. " if n is None
+                            else f"**{n:,} {'person' if n == 1 else 'people'}** {asked[1].format(who=_short_name(r['name']))} {span}. ")
+                draft = lead + (
                     f"**{_short_name(r['name'])}** had **{_fmt_int(r['headcount'])} active employees**{' in ' + ' and '.join(funcs) if funcs else ''} as of {end_lbl} "
                     f"({dir_word} {_fmt_int(r['hc_start'])} in {start_lbl}, a **{_fmt_num(r['net_change_pct'], '+.1f')}** net shift). "
                     f"Over {res['window_label']}, it recorded {_fmt_int(r['core_vol_quits'])} regular voluntary quits "
@@ -3408,7 +3514,7 @@ class ConversationalAnalyst:
             }
 
         # 11. 2024 FEVS Climate Scorecard
-        if any(k in low for k in ("fevs", "engagement", "survey", "climate", "culture", "leadership trust", "leaders lead", "supervisor effectiveness", "supervisor score", "supervisor rating", "workload", "burnout", "satisfaction", "intent to leave", "morale", "innovation", "learning")):
+        if any(k in low for k in ("fevs", "engagement", "survey", "climate", "leadership trust", "leaders lead", "supervisor effectiveness", "supervisor score", "supervisor rating", "workload", "burnout", "satisfaction", "intent to leave", "morale", "innovation", "learning")) or re.search(r"\bculture\b", low):  # not the "culture" in Agriculture
             cut_dim = "supervisory_tier" if ("supervisor" in low and ("vs" in low or "by" in low or "compared" in low)) else (
                 "tenure_band" if "tenure" in low else ("age_group" if "age" in low else None)
             )
@@ -3581,13 +3687,15 @@ class ConversationalAnalyst:
                     if len(rows) >= 2:
                         first, last = rows[0], rows[-1]
                         peak_drp = max(rows[1:], key=lambda r: r.get("drp_exits") or 0)
+                        peaked = bool(peak_drp.get("drp_exits"))  # every month can be zero or hidden, and then there is no peak
                         chg = round(100.0 * (last["headcount"] - first["headcount"]) / max(first["headcount"], 1), 1)
                         draft = (
                             f"Active headcount moved from **{_fmt_int(first['headcount'])}** in {first['month_label']} "
-                            f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**). "
-                            f"Deferred Resignations peaked in **{peak_drp['month_label']}** with **{_fmt_int(peak_drp['drp_exits'])} exits** "
-                            f"({_fmt_num(peak_drp['drp_rate_pct'])} of active workforce that month), while regular voluntary quits held steadier month to month."
+                            f"to **{_fmt_int(last['headcount'])}** in {last['month_label']} (**{chg:+.1f}%**)."
                         )
+                        if peaked:
+                            draft += (f" Deferred Resignations peaked in **{peak_drp['month_label']}** with **{_fmt_int(peak_drp['drp_exits'])} exits** "
+                                      f"({_fmt_num(peak_drp['drp_rate_pct'])} of active workforce that month).")
                     else:
                         draft = "Insufficient monthly points inside your active scope."
             return {
@@ -3954,6 +4062,7 @@ class ConversationalAnalyst:
                     f"**{_short_name(lead['name'])}** led at **{_fmt_num(lead['drp_takeup_pct'])} DRP take-up** vs. **{_fmt_num(lead['core_vol_attrition_pct'])} core voluntary quits** "
                     f"(net headcount change **{_fmt_num(lead['net_change_pct'], '+.1f')}**)."
                 )
+            draft = self._asked_first(res, low, len(depts or []) + len(subs or [])) + draft
             if res["pay_redacted"]:
                 draft += " Compensation values are redacted under your current Manager role."
             shows_flow = any(k in low for k in ("hire", "hiring", "backfill", "separation", "exit", "left "))

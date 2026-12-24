@@ -272,7 +272,7 @@ def major_function_sql(group_col: str = "occupational_group_code", series_col: s
 
 SENIORITY_TIER_SQL = """
 CASE
-  WHEN pay_plan_code IN ('ES', 'EX', 'SL', 'ST', 'AL', 'EF', 'EI') THEN 'Executive (SES / Senior Level)'
+  WHEN pay_plan_code IN ('ES', 'EX', 'SL', 'ST', 'AL') THEN 'Executive (SES / Senior Level)'
   WHEN pay_plan_code IN ('GS', 'GG', 'GM', 'GL', 'GW', 'GP') AND try_cast(grade as integer) >= 14 THEN 'Senior (GS-14 / GS-15)'
   WHEN pay_plan_code IN ('GS', 'GG', 'GM', 'GL', 'GW', 'GP') AND try_cast(grade as integer) IN (12, 13) THEN 'Mid-Senior (GS-12 / GS-13)'
   WHEN pay_plan_code IN ('GS', 'GG', 'GM', 'GL', 'GW', 'GP') AND try_cast(grade as integer) BETWEEN 9 AND 11 THEN 'Mid-Level (GS-9 to GS-11)'

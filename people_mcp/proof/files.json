@@ -1,0 +1,202 @@
+{
+ "employment_202508_4.parquet": {
+  "sha256": "78e79fece8768bac7beaa1c3f5ed9ec7231c6ba18a82b8f4e6f17489c8051583",
+  "rows": 2218561,
+  "people": 2218561
+ },
+ "employment_202509_4.parquet": {
+  "sha256": "9991de6e41c3b139d80a2e3843fd5ea1dfd17aa7b5919ced1a992249191e336f",
+  "rows": 2190219,
+  "people": 2190219
+ },
+ "employment_202510_4.parquet": {
+  "sha256": "db4c7757c55eae7fd1777c675748890c583f95224c8913e8723409b27edd6f67",
+  "rows": 2097534,
+  "people": 2097534
+ },
+ "employment_202511_4.parquet": {
+  "sha256": "aac10e59001036891b72286ac22e73ecf9d645a92df98aa1f8485a063bfb0118",
+  "rows": 2084618,
+  "people": 2084618
+ },
+ "employment_202512_4.parquet": {
+  "sha256": "1bd2b08bd9f6a81c01d924595ab37057a573e19255272e020ec210f687da0132",
+  "rows": 2074649,
+  "people": 2074649
+ },
+ "employment_202601_3.parquet": {
+  "sha256": "8db2af40c7d3de39e1cba3ca8ff380bd67f898bca12f6c65aacaaae916da98ff",
+  "rows": 2035344,
+  "people": 2035344
+ },
+ "employment_202602_3.parquet": {
+  "sha256": "10866eeceed54e558e075f859d78a7b18a1efa518562247c6dea22156f67ae52",
+  "rows": 2027301,
+  "people": 2027301
+ },
+ "employment_202603_2.parquet": {
+  "sha256": "f7d7e7fdd9b156c03546142be147dd35eef264359522ef6d811fb7df049d8175",
+  "rows": 2023318,
+  "people": 2023318
+ },
+ "employment_202604_2.parquet": {
+  "sha256": "549c4968c96135a0e3814e9ffffbd4e7560270aff96d3fc16febaa61dd10e329",
+  "rows": 2021167,
+  "people": 2021167
+ },
+ "employment_202605_2.parquet": {
+  "sha256": "c723b5208f74ba99092a03c4da6b9825f83f8823b2a6508fe2787d81bb3c536a",
+  "rows": 2025993,
+  "people": 2025993
+ },
+ "employment_202606_3.parquet": {
+  "sha256": "a83a66b8ab6d47c53e28664dc73d041557d7ca4fae8a1c70f4609af6a2ee2c81",
+  "rows": 2035533,
+  "people": 2035533
+ },
+ "employment_202607_2.parquet": {
+  "sha256": "d0c821569067e19db5ce4c9f8ba00d727bb7419323bab381e886c411c3f196b7",
+  "rows": 2020230,
+  "people": 2020230
+ },
+ "employment_202608_1.parquet": {
+  "sha256": "b3518369a77bb86cf3418e2df4443e9f6a413acd2ae6ba938f94b1e7de591995",
+  "rows": 2024832,
+  "people": 2024832
+ },
+ "employment_202609_1.parquet": {
+  "sha256": "86d9944463bdd28610ee1c36502baf94d79251d95c33b95f8a3a38add6fc5545",
+  "rows": 2017021,
+  "people": 2017021
+ },
+ "separations_202509_5.parquet": {
+  "sha256": "770adc249a01d0c929448dde443a11261ab5a45db1900ab6565f5d76937c35b0",
+  "rows": 120540,
+  "people": 120540
+ },
+ "separations_202510_5.parquet": {
+  "sha256": "6770b377a75562449d35487ca6a558240c691a313ceb527928b26f0938db97d1",
+  "rows": 12407,
+  "people": 12407
+ },
+ "separations_202511_5.parquet": {
+  "sha256": "fd3265dbf3d2c9394841385e4e504ad6ba6545f25c5c9ee354a557080dd874fc",
+  "rows": 19357,
+  "people": 19357
+ },
+ "separations_202512_4.parquet": {
+  "sha256": "39815a604050062bf62f59084b737ca306d91f919aeb392e72ab3084ecee4e6e",
+  "rows": 29908,
+  "people": 29908
+ },
+ "separations_202601_3.parquet": {
+  "sha256": "d8445be75c486c84291a9675ed35ff53160d9831f8b9dc88c06cb6ed9202155c",
+  "rows": 37597,
+  "people": 37597
+ },
+ "separations_202602_3.parquet": {
+  "sha256": "8b006add12eefe4263f91d89e404c5d48e6e7e2d8c7e2a6db79c1e862d9e00bb",
+  "rows": 16627,
+  "people": 16627
+ },
+ "separations_202603_2.parquet": {
+  "sha256": "ad24aca410058060906801cf1cfc51f340b9d9d28be7f7ab21e19e4aa6b8e91e",
+  "rows": 21531,
+  "people": 21531
+ },
+ "separations_202604_2.parquet": {
+  "sha256": "dacb39fd762f0c470d020a5743d463b406c35912e78029f20f09c72d68cb4734",
+  "rows": 15312,
+  "people": 15312
+ },
+ "separations_202605_2.parquet": {
+  "sha256": "f8632206788e8dde002c018c602fccdf50ddad7ef18343091b03f04adbd52b17",
+  "rows": 17105,
+  "people": 17105
+ },
+ "separations_202606_4.parquet": {
+  "sha256": "bf1600c7984c0be1d69907dea78b5b339e1fce3d9f1670b30a9e4ebad26b9d93",
+  "rows": 16271,
+  "people": 16271
+ },
+ "separations_202607_2.parquet": {
+  "sha256": "56002aaed6f8e90b1adb7c48b349ffb4e861c9c848884a53fba6d26ea019b651",
+  "rows": 16521,
+  "people": 16521
+ },
+ "separations_202608_1.parquet": {
+  "sha256": "68a4149570f9c34227ab4a3f13362be793e70f732b7d0ef60bcaced2b7e50a94",
+  "rows": 12270,
+  "people": 12270
+ },
+ "separations_202609_1.parquet": {
+  "sha256": "491765e0e86ed1adc52efdb019a28fa08c642aa3db8aee8af5b7f397ef8a50c8",
+  "rows": 14350,
+  "people": 14350
+ },
+ "accessions_202509_5.parquet": {
+  "sha256": "3a40ddabc74b63b74a4cff75f3c9b930e6a832d5fcee0038e147ac4a8d631247",
+  "rows": 11632,
+  "people": 11632
+ },
+ "accessions_202510_5.parquet": {
+  "sha256": "ea17c2964a2c99b3e8c48107e4592f3f747716fafba00e657e06fafc86bf94bb",
+  "rows": 5723,
+  "people": 5723
+ },
+ "accessions_202511_5.parquet": {
+  "sha256": "e3f478c2f1add3ce12bd03372a5eaec9e2ebd243d6d66b907cfbe069dcd2932e",
+  "rows": 11668,
+  "people": 11668
+ },
+ "accessions_202512_4.parquet": {
+  "sha256": "1bad3a95d985133e9fa2b4197f5744ab390d613030a2355d45bfea19a6067a56",
+  "rows": 8070,
+  "people": 8070
+ },
+ "accessions_202601_3.parquet": {
+  "sha256": "91108bcfdebe2aa89600d914665686f330d5ed462f234da9e4de0f5b395ff22a",
+  "rows": 14717,
+  "people": 14717
+ },
+ "accessions_202602_3.parquet": {
+  "sha256": "2364202111e55d85a131ac058268c6c782dfd62bbc0cfb8ada62ca7e1ff54a6e",
+  "rows": 8609,
+  "people": 8609
+ },
+ "accessions_202603_2.parquet": {
+  "sha256": "89b967b703912401b7a42f40a8d986c71262666ca1827cd5264a4dfa697eb10b",
+  "rows": 14204,
+  "people": 14204
+ },
+ "accessions_202604_2.parquet": {
+  "sha256": "c4a3fb6bfd8f391324c6a5c0f9c097bfbbe71ea756cd281c92221f8713a3e921",
+  "rows": 15127,
+  "people": 15127
+ },
+ "accessions_202605_2.parquet": {
+  "sha256": "dfc7a06af5db22dd8e686cbecb0ce33da3369bf2b805f1e088b5c244247e403a",
+  "rows": 22700,
+  "people": 22700
+ },
+ "accessions_202606_4.parquet": {
+  "sha256": "a9a2c822ffa15a8a261e5d5b51b4fa813712872f109af0fa5c93d0a3816f72b3",
+  "rows": 16352,
+  "people": 16352
+ },
+ "accessions_202607_2.parquet": {
+  "sha256": "e99eb44e9bbebc6bb0569956040f3c4400ed5bb77dbc2bdbc395bd969b9376f6",
+  "rows": 18488,
+  "people": 18488
+ },
+ "accessions_202608_1.parquet": {
+  "sha256": "c8f5f55edcc26234615c4215243d5a67bfa1c21024e9260b60057b1a48f85bca",
+  "rows": 20562,
+  "people": 20562
+ },
+ "accessions_202609_1.parquet": {
+  "sha256": "ed50e79de9e95437d55528afd476360726ef3d86fe15b584a14fdf1d569ccd60",
+  "rows": 22163,
+  "people": 22163
+ }
+}

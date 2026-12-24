@@ -7,6 +7,7 @@ window happens in exactly one place.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -207,9 +208,13 @@ def resolve_window(
             sp, ep = ep, sp
         idx = ALL_PERIODS.index(sp) if sp in ALL_PERIODS else 1
         base = ALL_PERIODS[max(0, idx - 1)]
-        return (base, sp, ep, f"{sp[:4]}-{sp[4:]} to {ep[:4]}-{ep[4:]}")
+        return (base, sp, ep, f"{period_month_name(sp)} to {period_month_name(ep)}" if sp != ep else period_month_name(sp))
 
     w = (window or DEFAULT_WINDOW_ID).lower().strip()
+    if re.fullmatch(r"20\d{4}-20\d{4}", w):  # two months, first and last
+        a, b = w.split("-")
+        if DYNAMICS_START_PERIOD <= a <= b <= DYNAMICS_END_PERIOD:
+            return resolve_window(start_period=a, end_period=b)
     spec = _PERIOD_BY_ALIAS.get(w, _PERIOD_BY_ALIAS[DEFAULT_WINDOW_ID])
     return (spec.base_period, spec.start_period, spec.end_period, spec.label)
 

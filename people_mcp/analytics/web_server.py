@@ -26,6 +26,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ..proof import stamp
 from .chat import ConversationalAnalyst
 from .engine import DEFAULT_ANALYTICS_DB, PeopleAnalyticsEngine
 from .governance import ANALYTICS_ROLES, DEFAULT_ROLE_ID, AnalyticsAccessDenied, AnalyticsRole, get_role
@@ -113,6 +114,8 @@ def create_app(
     audit_path: Path | None = None,
 ) -> Starlette:
     engine = PeopleAnalyticsEngine(db_path=db_path or DEFAULT_ANALYTICS_DB, audit_path=audit_path)
+    # No server without a passing check for exactly the database it is about to serve.
+    proof = stamp.verify(engine.db_path) if engine.db_path.exists() else {}
     store = AnalyticsStore(db_path=state_db_path or DEFAULT_STATE_DB)
     analyst = ConversationalAnalyst(engine, store)
 
@@ -132,6 +135,7 @@ def create_app(
             "fevs_2022_2024_responses": info.get("fevs_2022_2024_respondents", 0),
             "fevs_matched_bureaus": info.get("fevs_matched_subagencies", 0),
             "ai_task_profiles": info.get("ai_task_profiles", 0),
+            "proof": proof,
             "llm_mode": analyst.llm_mode(),
             "budget": store.get_budget_status(),
         })
@@ -188,7 +192,9 @@ def create_app(
         return None
 
     async def chat_endpoint(request: Request):
-        if limited := _rate_limited(request, "chat"):
+        # The nightly check asks with ?ai=off, so it costs nothing and uses up nobody's questions.
+        use_ai = request.query_params.get("ai") != "off"
+        if limited := _rate_limited(request, "chat" if use_ai else "check"):
             return limited
         body = await _json_object(request)
         message = str(body.get("message") or "").strip()
@@ -208,6 +214,7 @@ def create_app(
                 history=history,
                 filters=filters,
                 visitor_id=vid,
+                use_ai=use_ai,
             )
             return JSONResponse(result)
         except AnalyticsAccessDenied as exc:

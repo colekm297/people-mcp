@@ -1,0 +1,325 @@
+[
+ {
+  "month": "202510",
+  "agencies": [
+   "AG",
+   "TR",
+   "DOD",
+   "ALL"
+  ],
+  "split": "*",
+  "up_to": 0.6,
+  "why": "People whose last day was September 30, 2025, most of them in the deferred resignation program, are gone from the October count. The exit files hold 91,766 exits dated that month."
+ },
+ {
+  "month": "202511",
+  "agencies": [
+   "AG"
+  ],
+  "split": [
+   "hours",
+   "band",
+   "work",
+   "service",
+   "age",
+   "lasting"
+  ],
+  "up_to": 0.35,
+  "why": "The Forest Service's summer staff finish."
+ },
+ {
+  "month": "202601",
+  "agencies": [
+   "NN",
+   "DL",
+   "TR"
+  ],
+  "split": "*",
+  "up_to": 0.5,
+  "why": "The deferred resignation program's last leavers went at the end of December 2025 and in January 2026. NASA's exit files hold 3,108 for those two months."
+ },
+ {
+  "month": "202509",
+  "agencies": [
+   "ALL",
+   "DOD"
+  ],
+  "split": [
+   "service"
+  ],
+  "groups": [
+   "Under 1 yr"
+  ],
+  "up_to": 0.25,
+  "why": "Few people were hired during the 2025 freeze, so fewer are in their first year each month."
+ },
+ {
+  "month": "202605",
+  "agencies": [
+   "AG",
+   "ALL",
+   "DOD"
+  ],
+  "split": [
+   "work",
+   "band",
+   "service",
+   "lasting",
+   "category",
+   "age",
+   "hours"
+  ],
+  "up_to": 1.2,
+  "why": "The Forest Service brings on seasonal firefighters. Its hire files hold 4,756 for April and May 2026. Defense also hired 5,000 that month."
+ },
+ {
+  "month": "202606",
+  "agencies": [
+   "AG"
+  ],
+  "split": [
+   "work"
+  ],
+  "groups": [
+   "Safety, Security & Law Enforcement"
+  ],
+  "up_to": 0.25,
+  "why": "The Forest Service brings on seasonal firefighters. Its hire files hold 4,756 for April and May 2026."
+ },
+ {
+  "month": "202603",
+  "agencies": [
+   "AG"
+  ],
+  "split": [
+   "hours"
+  ],
+  "groups": [
+   "Seasonal / Intermittent"
+  ],
+  "up_to": 0.45,
+  "why": "The Forest Service brings on seasonal firefighters. Its hire files hold 4,756 for April and May 2026."
+ },
+ {
+  "month": "202606",
+  "agencies": [
+   "DOD",
+   "ALL"
+  ],
+  "split": [
+   "work",
+   "hours",
+   "service",
+   "age"
+  ],
+  "up_to": 0.8,
+  "why": "Defense's schools (DD16) take teachers off the count for the summer and bring them back in August. Defense's commissary agency (DD34) is short about 1,800 part-time rows in September 2025 and has about 4,000 twice in June 2026. Both are in OPM's file, and answers that open or close on those months say so."
+ },
+ {
+  "month": "202607",
+  "agencies": [
+   "DOD",
+   "ALL"
+  ],
+  "split": [
+   "hours"
+  ],
+  "groups": [
+   "Part-Time"
+  ],
+  "up_to": 0.45,
+  "why": "Defense's commissary agency (DD34) is short about 1,800 part-time rows in September 2025 and has about 4,000 twice in June 2026. Both are in OPM's file, and answers that open or close on those months say so."
+ },
+ {
+  "month": "202608",
+  "agencies": [
+   "DOD",
+   "ALL"
+  ],
+  "split": [
+   "work",
+   "hours"
+  ],
+  "up_to": 0.6,
+  "why": "Defense's schools (DD16) take teachers off the count for the summer and bring them back in August."
+ },
+ {
+  "month": "202509",
+  "agencies": [
+   "DOD"
+  ],
+  "split": [
+   "hours"
+  ],
+  "groups": [
+   "Part-Time"
+  ],
+  "up_to": 0.35,
+  "why": "Defense's commissary agency (DD34) is short about 1,800 part-time rows in September 2025 and has about 4,000 twice in June 2026. Both are in OPM's file, and answers that open or close on those months say so."
+ },
+ {
+  "month": "202609",
+  "agencies": [
+   "DOD"
+  ],
+  "split": [
+   "hours",
+   "service"
+  ],
+  "up_to": 0.2,
+  "why": "About 10,000 Army records are missing from OPM's September 2026 file, and Defense's school substitutes drop off it."
+ },
+ {
+  "month": "202609",
+  "agencies": [
+   "ALL",
+   "AG",
+   "CM",
+   "DOD",
+   "HS",
+   "TR"
+  ],
+  "split": [
+   "lasting"
+  ],
+  "up_to": 9000000000.0,
+  "why": "No one moved. OPM's September 2026 file has no usable appointment code for 23,718 people here, nearly all of them temporary. Answers about temporary staff say so."
+ },
+ {
+  "month": "202609",
+  "agencies": [
+   "NN"
+  ],
+  "split": [
+   "role",
+   "lasting",
+   "band",
+   "work",
+   "stem",
+   "service",
+   "age",
+   "category",
+   "hours"
+  ],
+  "up_to": 1.6,
+  "why": "NASA hired 1,497 people in September 2026, most of them engineers."
+ },
+ {
+  "month": "202607",
+  "agencies": [
+   "NN"
+  ],
+  "split": [
+   "degree"
+  ],
+  "groups": [
+   "HIGH SCHOOL OR LESS"
+  ],
+  "up_to": 2.0,
+  "why": "Most of these are engineers NASA has hired since July 2026 whose degrees are not on file yet. Answers about NASA degrees say so."
+ },
+ {
+  "month": "202608",
+  "agencies": [
+   "NN"
+  ],
+  "split": [
+   "degree"
+  ],
+  "groups": [
+   "HIGH SCHOOL OR LESS"
+  ],
+  "up_to": 2.0,
+  "why": "Most of these are engineers NASA has hired since July 2026 whose degrees are not on file yet. Answers about NASA degrees say so."
+ },
+ {
+  "month": "202609",
+  "agencies": [
+   "NN"
+  ],
+  "split": [
+   "degree"
+  ],
+  "groups": [
+   "HIGH SCHOOL OR LESS"
+  ],
+  "up_to": 2.0,
+  "why": "Most of these are engineers NASA has hired since July 2026 whose degrees are not on file yet. Answers about NASA degrees say so."
+ },
+ {
+  "month": "202509",
+  "agencies": [
+   "ALL",
+   "AG",
+   "CM"
+  ],
+  "split": [
+   "member"
+  ],
+  "up_to": 1.6,
+  "why": "No one moved. The bargaining-unit code was changed for whole bureaus in this file, from in a union or eligible to not eligible."
+ },
+ {
+  "month": "202603",
+  "agencies": [
+   "HS",
+   "NN"
+  ],
+  "split": [
+   "member"
+  ],
+  "up_to": 4,
+  "why": "No one moved. The bargaining-unit code was changed for whole bureaus in this file, from in a union or eligible to not eligible."
+ },
+ {
+  "month": "202604",
+  "agencies": [
+   "ALL",
+   "TR"
+  ],
+  "split": [
+   "member"
+  ],
+  "up_to": 3,
+  "why": "No one moved. The bargaining-unit code was changed for whole bureaus in this file, from in a union or eligible to not eligible."
+ },
+ {
+  "month": "202605",
+  "agencies": [
+   "HS"
+  ],
+  "split": [
+   "member"
+  ],
+  "up_to": 0.8,
+  "why": "No one moved. The bargaining-unit code was changed for whole bureaus in this file, from in a union or eligible to not eligible."
+ },
+ {
+  "month": "202602",
+  "agencies": [
+   "TR"
+  ],
+  "split": [
+   "lasting"
+  ],
+  "groups": [
+   "Term / Non-Permanent"
+  ],
+  "up_to": 0.7,
+  "why": "The IRS brings on temporary staff for the filing season. Its hire files hold 646 for January and February 2026."
+ },
+ {
+  "month": "202607",
+  "agencies": [
+   "ALL"
+  ],
+  "split": [
+   "member"
+  ],
+  "groups": [
+   "UNKNOWN"
+  ],
+  "up_to": 1,
+  "why": "No one moved. The files stop using this code after June 2026."
+ }
+]

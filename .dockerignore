@@ -13,6 +13,7 @@ logs/
 tests/
 tools/
 data/raw/
+data/raw
 data/people.duckdb
 data/people.duckdb.wal
 data/synthetic.duckdb

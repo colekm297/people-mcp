@@ -36,6 +36,7 @@ from ..config import PROJECT_ROOT
 from ..load import DYNAMICS_MONTHS, EMPLOYMENT_MONTHS
 from .registry import MONTHLY_CUT_DIMENSIONS, SNAPSHOT_CUT_DIMENSIONS
 from ..domain import service_years_sql
+from ..proof.stamp import prove
 from .taxonomy import (
     ACCESSION_BUCKET_SQL,
     APPOINTMENT_STABILITY_SQL,
@@ -53,7 +54,7 @@ from .taxonomy import (
     major_function_sql,
 )
 
-RAW_OPM = PROJECT_ROOT / "data" / "raw"
+RAW_OPM = Path(os.environ.get("PEOPLE_ANALYTICS_RAW", PROJECT_ROOT / "data" / "raw"))
 RAW_EXT = RAW_OPM / "external"
 DEFAULT_ANALYTICS_DB = Path(
     os.environ.get("PEOPLE_ANALYTICS_DB", PROJECT_ROOT / "data" / "analytics.duckdb")
@@ -1085,7 +1086,9 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
         GROUP BY {snap_group_idxs}
     """)
 
-    con.execute("""
+    # A record with no state on it still counts. USING never matches one blank to another, and dropped 37 Coast Guard exits.
+    same = " AND ".join(f"{{t}}.{c} IS NOT DISTINCT FROM k.{c}" for c in ("department_code", "agency_code", "sub_agency_code", "duty_state", "locality_pay_area"))
+    con.execute(f"""
         CREATE TABLE cube_geo_locality AS
         WITH emp_g AS (
             SELECT department_code, MAX(department) AS department, agency_code, MAX(agency) AS agency,
@@ -1131,9 +1134,9 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
                COALESCE(s.seps_13m, 0)::BIGINT AS seps_13m,
                COALESCE(s.drp_13m, 0)::BIGINT AS drp_13m
         FROM keys k
-        LEFT JOIN emp_g e USING (department_code, agency_code, sub_agency_code, duty_state, locality_pay_area)
-        LEFT JOIN acc_g a USING (department_code, agency_code, sub_agency_code, duty_state, locality_pay_area)
-        LEFT JOIN sep_g s USING (department_code, agency_code, sub_agency_code, duty_state, locality_pay_area)
+        LEFT JOIN emp_g e ON {same.format(t="e")}
+        LEFT JOIN acc_g a ON {same.format(t="a")}
+        LEFT JOIN sep_g s ON {same.format(t="s")}
     """)
 
     con.execute("""
@@ -1310,6 +1313,10 @@ def build(departments: tuple[str, ...] | None = DEFAULT_DEPARTMENTS, offline: bo
         ],
     )
     con.close()
+    # Nothing is put in place until every cell has been counted again from the source files.
+    report = prove(tmp_db, RAW_OPM)
+    if not report.passed:
+        raise SystemExit(f"The new database failed its check and was left at {tmp_db}:\n  " + "\n  ".join(report.faults[:20]))
     tmp_db.replace(db_path)
 
     size_mb = db_path.stat().st_size / (1024 * 1024)

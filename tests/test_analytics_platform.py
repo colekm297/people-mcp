@@ -78,7 +78,7 @@ def test_layer1_arbitrary_time_windows_and_functions(engine: PeopleAnalyticsEngi
 
     custom = engine.query_workforce_summary(ent, group_by="major_function", start_period="202601", end_period="202604")
     assert len(custom["rows"]) == 12
-    assert "2026-01 to 2026-04" in custom["window_label"]
+    assert custom["window_label"] == "January 2026 to April 2026"
 
 
 def test_rbac_scope_and_pay_redaction(engine: PeopleAnalyticsEngine) -> None:
@@ -1480,7 +1480,8 @@ def test_qa_swarm_root_cause_regressions(tmp_path):
     cm_sr = engine.query_restructuring_impact(ent, department_codes=["CM"], sort_by="senior_drain_ratio", limit=10)
     sr_vals = [r["senior_drain_ratio"] for r in cm_sr["rows"] if r.get("senior_drain_ratio") is not None]
     assert sr_vals == sorted(sr_vals, reverse=True)
-    assert any("STANDARDS AND TECHNOLOGY" in (r["name"] or "").upper() for r in cm_sr["rows"][:3])
+    # NIST was in the top three only while its 26 advisory committee members counted as executives.
+    assert {r["name"]: r["senior_drain_ratio"] for r in cm_sr["rows"]}["NATIONAL INSTITUTE OF STANDARDS AND TECHNOLOGY"] == 1.03
 
     # 8. query_fevs_history deterministic 2022->2024 deltas confirm all 7 departments improved
     fevs_h = engine.query_fevs_history(ent)

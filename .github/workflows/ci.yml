@@ -10,6 +10,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      PEOPLE_ANALYTICS_RAW: /tmp/made
+      PEOPLE_ANALYTICS_DB: /tmp/made/made.duckdb
+      PEOPLE_ANALYTICS_MADE_UP: "1"
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
@@ -26,4 +30,15 @@ jobs:
         env:
           PEOPLE_MCP_DB: data/synthetic.duckdb
           PEOPLE_MCP_REQUIRE_DB: "1"
-        run: python -m pytest -q -rs --ignore=tests/test_analytics_platform.py --ignore=tests/test_hires_exits_headcount.py
+        run: python -m pytest -q -rs --ignore=tests/test_analytics_platform.py --ignore=tests/test_hires_exits_headcount.py --ignore=tests/test_proof.py
+      # The Federal Brief checks itself here on made-up people: every table counted twice, every planted error caught, no false alarms.
+      - name: Build the app's database from made-up source files
+        run: |
+          python tests/made_up.py /tmp/made
+          python -m people_mcp.analytics.build_db --offline
+      - name: Check everything
+        env:
+          PEOPLE_MCP_REQUIRE_DB: "1"
+        run: |
+          python -m people_mcp.proof all --no-tests
+          python -m pytest -q -rs tests/test_proof.py

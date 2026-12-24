@@ -1,0 +1,573 @@
+"""Each number in the words, charts, tables and files, tied back to its agency, measure, unit and direction in the second count."""
+from __future__ import annotations
+
+import bisect
+import csv
+import io
+import re
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from .ask import EXITS, Asked, Reader, fits, plain
+from .codes import HIDE_UNDER as HIDE
+from .count import FIGURES, MONTHLY, People, Spec, Verdict, hidden_label, same
+
+FAMILY = {
+    "headcount": "size", "hc_start": "size", "net_change": "change", "net_change_pct": "change", "headcount_change": "change", "hires": "hired", "hiring_rate_pct": "hired", "pathways_hires": "early", "early_career_share_pct": "early",
+    "transfers_in": "moved", "transfers_out": "moved", "separations": "left", "total_sep_rate_pct": "left", "monthly_sep_rate_pct": "left", "core_vol_quits": "quit", "core_vol_attrition_pct": "quit", "core_vol_rate_pct": "quit", "drp_quits": "deferred",
+    "drp_exits": "deferred", "drp_takeup_pct": "deferred", "drp_rate_pct": "deferred", "drp_retirements": "deferred", "core_retirements": "retired", "core_retirement_pct": "retired", "involuntary_rif": "let_go", "involuntary_rif_pct": "let_go",
+    "reductions_in_force": "laid_off", "backfill_ratio": "backfill", "span_of_control": "span", "span_shift": "span", "manager_share_pct": "bosses", "senior_band_pct": "senior", "stem_pct": "stem", "retirement_risk_pct": "near", "permanent_pct": "lasting",
+    "adv_degree_pct": "degree", "union_coverage_pct": "union", "recorded_net_flow": "flow", "change_not_in_records": "gap", "share_pct": "share", "stem_drain_ratio": "stem", "senior_drain_ratio": "senior", "restructuring_impact_score": "score",
+    "total_seps": "left", "total_hires": "hired", "engineers": "engineers", "engineering_jobs": "engineers",
+}
+LABELS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((k, re.compile(p, re.I)) for k, p in (
+    ("gap", r"not in (?:opm's )?(?:hire|the hire)"), ("flow", r"hires minus|net flow"), ("backfill", r"backfill|hires per (?:separation|exit)"), ("span", r"\bspan\b|per manager"), ("near", r"retirement[- ](?:eligible|risk|cliff)|near(?:ing)? retirement"),
+    ("score", r"impact score"), ("early", r"early[- ]career|pathways"), ("deferred", r"deferred|\bdrp\b|buyout"), ("quit", r"\bquit|\bvoluntary"), ("retired", r"retire"), ("laid_off", r"lay-?offs?|laid off|reductions? in force"),
+    ("let_go", r"involuntary|\brif\b|terminat|fired|firing"), ("moved", r"transfer"), ("left", r"separation|\bexits?\b|\bleft\b|departure|attrition|turnover"), ("hired", r"\bhir(?:e|es|ed|ing)\b|accession"), ("engineers", r"engineer"),
+    ("senior", r"senior"), ("stem", r"\bstem\b"), ("lasting", r"permanent"), ("bosses", r"manager share|supervisor share|managers"), ("degree", r"degree"), ("union", r"union"), ("share", r"\bshare\b|distribution"),
+    ("change", r"\bnet\b|change|chg|growth|shrink|shift"), ("size", r"headcount|employees|\bhc\b|staff|workforce|people|active"),
+))
+
+
+def family(label: str) -> str:
+    return next((k for k, p in LABELS if p.search(label or "")), "")
+
+
+def _fam(figure: str) -> str:
+    """The measure behind a figure. A custom query's columns are read by their names."""
+    return family(figure[4:].replace("_", " ")) if figure.startswith("sql:") else FAMILY.get(figure, "")
+
+
+def unit_of(figure: str) -> str:
+    if figure.startswith("sql:"):
+        return "pct" if re.search(r"pct|percent|share|rate", figure) else "ratio" if "ratio" in figure else "count"
+    return "pct" if figure.endswith("_pct") else "score" if figure.endswith("_score") else "ratio" if figure in ("backfill_ratio", "span_of_control", "span_shift", "stem_drain_ratio", "senior_drain_ratio") else "count"
+
+
+_FORMAT = {"count": "count", "int": "count", "pct": "pct", "ratio": "ratio", "score": "score", "x": "ratio"}
+
+
+@dataclass(frozen=True)
+class Fact:
+    who: str  # "" when the number is for everyone the request covers
+    key: Any
+    figure: str
+    value: float
+    places: int
+    table: int
+
+
+@dataclass
+class Table:
+    """One checked table, ready to be read against what was written about it."""
+    verdict: Verdict
+    kind: str  # d, a, o, or "" when its groups aren't agencies
+    result: dict[str, Any]
+
+    @property
+    def spec(self) -> Spec:
+        return self.verdict.spec  # type: ignore[return-value]
+
+
+class Book:
+    """Everything the second count knows about the tables behind one answer."""
+
+    def __init__(self, tables: list[Table], labels: dict[str, dict[str, Any]], reader: Reader, custom: list[Fact] | tuple[()] = ()) -> None:
+        self.tables, self.labels, self.reader = tables, labels, reader
+        self.facts: list[Fact] = []
+        self.by_value: dict[tuple[str, int], list[Fact]] = {}
+        for i, t in enumerate(tables):
+            v = t.verdict
+            single = self._single(t.spec)
+            for key, people in v.truth.items():
+                who = str(key[1] or "") if isinstance(key, tuple) else str(key)
+                for figure, (work, places, _) in v.figures.items():
+                    if (value := work(people)) is not None:
+                        self.facts.append(Fact(who if not isinstance(key, tuple) or who else single, key, figure, value, places, i))
+            for figure, value in self._totals(t):
+                self.facts.append(Fact(single, None, figure, value, 1 if figure.endswith("_pct") else 0, i))
+        self.facts += custom
+        for f in self.facts:
+            self.by_value.setdefault((unit_of(f.figure), round(abs(f.value))), []).append(f)
+
+    @staticmethod
+    def _single(s: Spec) -> str:
+        return s.bureaus[0] if len(s.bureaus) == 1 else s.agencies[0] if len(s.agencies) == 1 and not s.bureaus else ""
+
+    @staticmethod
+    def _totals(t: Table) -> Iterator[tuple[str, float]]:
+        groups = list(t.verdict.truth.values())
+        if not groups:
+            return
+        whole = {k: sum(g[k] for g in groups if k in g) for k in groups[0]}
+        if t.spec.by == "month":
+            months = {k: c for k, c in t.verdict.truth.items() if isinstance(k, tuple) and k[0] >= t.spec.first}
+            whole = {k: sum(g[k] for g in months.values()) for k in groups[0] if k not in ("now", "bosses", "doers")}
+            for org in {k[1] for k in months}:  # a line's own start and finish
+                line = sorted(k for k in months if k[1] == org)
+                a, b = months[line[0]]["now"], months[line[-1]]["now"]
+                yield "net_change", b - a
+                if a:
+                    yield "net_change_pct", 100 * (b - a) / a
+            for figure, bit in (("hires", "hired"), ("separations", "left"), ("core_vol_quits", "quit"), ("drp_exits", "deferred"), ("core_retirements", "retired"), ("involuntary_rif", "let_go")):
+                if bit in whole:
+                    yield figure, whole[bit]
+            return
+        for figure, (work, _, _) in t.verdict.figures.items():
+            if figure != "share_pct" and (value := work(whole)) is not None:
+                yield figure, value
+
+    def near(self, value: float, places: int, unit: str) -> list[Fact]:
+        """The facts a printed number could be, at the precision it was printed."""
+        slack = 0.5000001 * 10 ** -places if places or unit != "count" else 0.5
+        out = []
+        for whole in range(int(abs(value)) - 1, int(abs(value)) + 3):
+            out += [f for f in self.by_value.get((unit, whole), ()) if abs(abs(f.value) - abs(value)) <= max(slack, 0.5000001 * 10 ** -f.places if f.places and places >= f.places else 0)]
+        return out
+
+    # ---------- who a word in the text is about ----------
+
+    def official(self, code: str) -> tuple[str, set[str]]:
+        for kind in "doa":
+            if names := self.labels["any"].get(f"{kind}:{code}"):
+                return kind, names
+        return "", {code}
+
+    def is_called(self, label: str, code: str) -> bool:
+        kind, names = self.official(code)
+        if not kind:
+            return plain(label) == plain(code)
+        return any(fits(label, n, kind, code) for n in names)
+
+
+NUMBER = re.compile(r"(?<![\w.,$/#-])(?P<sign>[-−+–]?)(?P<usd>\$?)(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<unit>\s?(?:%|percent\b|percentage points?\b|pp\b|x\b|K\b|M\b|B\b|(?:million|billion|thousand)\b))?(?![\w])")
+_SPLIT = re.compile(r"(?<!\.[A-Z]\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")  # not after the "U.S." in "U.S. Army"
+_CLAUSE = re.compile(r"[;]|,\s+(?:while|and|but|with|against|whereas|followed by|compared)\b|\bwhile\b|\bwhereas\b|\bbut\b|\bcompared (?:with|to)\b|\bagainst\b")
+_YEAR = re.compile(r"^(?:19|20)\d\d$")
+_UP = re.compile(r"\b(?:rose|grew|gr[eo]w(?:th|ing)?|gain(?:ed|s)?|added|adding|increas\w+|climb\w*|expand\w*|up(?! to)|swelled|net gain)\b", re.I)
+_DOWN = re.compile(r"\b(?:fell|fall(?:en|ing)?|drop\w*|lost|los(?:e|es|ing)|loss(?:es)?|declin\w+|decreas\w+|shr[aiu]nk\w*|down|cut|fewer|reduc\w+|contract\w+|net loss|smaller)\b", re.I)
+_MOST = re.compile(r"\b(?:most|highest|largest|biggest|greatest|led|leads|leading|top|widest|steepest|sharpest|fastest)\b", re.I)
+_LEAST = re.compile(r"\b(?:fewest|lowest|smallest|least|slowest|narrowest)\b", re.I)
+_HEDGE = re.compile(r"\b(?:next|second|third|followed|among|one of|after|shown|these|of the)\b", re.I)
+
+
+@dataclass
+class Slip:
+    """Something written that the second count doesn't bear out."""
+    sentence: str
+    why: str
+
+
+def _worth_checking(m: re.Match[str], text: str) -> bool:
+    n, unit = m["n"], (m["unit"] or "").strip()
+    after, before = text[m.end():m.end() + 24].lower(), text[max(0, m.start() - 24):m.start()].lower()
+    if unit or m["usd"] or "," in n or "." in n:
+        return True
+    if n == "0" and re.match(r"\*{0,2} (?:exits?|hires?|people|quits?|deferred|separations?|retirements?|layoffs?)\b", after):
+        return True  # "0 exits" is a claim, and a hidden number is not a zero
+    if _YEAR.match(n) or re.search(r"(?:january|february|march|april|may|june|july|august|september|october|november|december|sept?|oct|nov|dec|jan|feb|aug)\.? $", before):
+        return False
+    if re.search(r"(?:gs|top|q|fy|of|n <|under|title|layer|step)[- ]?$", before) or re.match(r"[- ]?(?:month|mo\b|year|yr|week|day|department|agenc|function|bureau|group|kinds|of the|of \d|st\b|nd\b|rd\b|th\b|people\b(?= or more)|cabinet)", after):
+        return False
+    counted = r"(?:people|persons?|employees|staff|workers|hires?|hired|exits?|quits?|left|separations?|retire\w*|layoffs?|engineers|active|deferred|new|were|jobs|months)\b"
+    return bool(re.match(rf"\*{{0,2}}\s+{counted}", after) or re.search(r"\b(?:hired|lost|left|quit|retired|added|gained|cut|only|just|total(?:ed|ing)?) $", before)) and int(n) >= 13
+
+
+def read_prose(prose: str, book: Book, asked: Asked, question: str, extra: Iterable[str] = (), loose: Iterable[float] = (), money: bool = False) -> list[Slip]:
+    """Every number in the text. Is it in the second count, for this agency, as this measure, in this unit, this way up?"""
+    slips: list[Slip] = []
+    if not book.facts:
+        return slips
+    allowed = {m["n"] for t in (question, *extra) for m in NUMBER.finditer(t)}
+    others = sorted(set(loose))  # figures the app looked up that aren't counts of people, so they aren't covered here
+    for raw in _SPLIT.split(prose):
+        text = re.sub(r"\*\*|__|`", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", raw)).strip()
+        if not text:
+            continue
+        names = book.reader.names(text, shared=True)
+        numbers = [m for m in NUMBER.finditer(text) if _worth_checking(m, text)]
+        seen: list[tuple[float, str]] = []
+        for m in numbers:
+            digits = m["n"].replace(",", "")
+            value, places = float(digits), len(digits.split(".")[1]) if "." in digits else 0
+            unit_text = (m["unit"] or "").strip().lower()
+            if unit_text in ("k", "thousand", "m", "million", "b", "billion"):
+                continue  # rounded by the writer; the exact figure beside it is what gets checked
+            unit = "pct" if unit_text in ("%", "percent", "percentage point", "percentage points", "pp") else "ratio" if unit_text == "x" else "count"
+            if m["usd"]:
+                if not money:
+                    slips.append(Slip(raw, f"${m['n']} is money, and nothing about money was looked up"))
+                continue
+            matches = book.near(value, places, "ratio") + book.near(value, places, "score") if unit == "count" and places else book.near(value, places, unit)
+            if not matches:
+                if _holds(others, value, places):
+                    seen.append((value, unit))
+                    continue
+                other = [u for u in ("pct", "count", "ratio") if u != unit and (places or u == "count") and book.near(value, places, u)]
+                if other and unit == "count":
+                    slips.append(Slip(raw, f"{m['n']} is a {'percentage' if other[0] == 'pct' else other[0]}, and it's written as a number of people"))
+                elif other and unit == "pct" and places == 0:
+                    slips.append(Slip(raw, f"{m['n']} is a number of people, and it's written as a percentage"))
+                elif m["n"] not in allowed and not _worked_out(value, places, unit, seen, book):
+                    slips.append(Slip(raw, f"{m[0].strip()} isn't in the data that was looked up"))
+                seen.append((value, unit))
+                continue
+            seen.append((value, unit))
+            if small := next((f for f in matches if unit == "count" and not places and 0 < abs(f.value) < HIDE and all(0 < abs(x.value) < HIDE for x in matches)), None):
+                slips.append(Slip(raw, f"a count under {HIDE} is written out ({small.figure})"))
+                continue
+            said = family(_tail(m, text)) if value == 0 and unit == "count" else ""
+            if said == "left":  # "Deferred Resignations (0 exits)" is about the kind named just before
+                said = next((k for k in map(family, reversed(re.split(r"[,;:.()]", text[max(0, m.start() - 48):m.start()]))) if k in ("quit", "deferred", "retired", "laid_off", "let_go")), said)
+            if said and not any(_fam(f.figure) == said and f.value == 0 for f in matches):
+                slips.append(Slip(raw, f"{m[0].strip()} {said} is written, and it isn't zero"))
+                continue
+            if why := (not _worked_out(value, places, unit, seen[:-1], book) and _wrong_owner(m, text, names, matches, book)) or _wrong_measure(m, text, matches, names, book) or _wrong_way(m, text, matches):
+                slips.append(Slip(raw, why))
+        if why := _wrong_rank(text, names, numbers, book):
+            slips.append(Slip(raw, why))
+    return slips
+
+
+def _holds(ordered: list[float], value: float, places: int) -> bool:
+    slack = 0.5000001 * 10 ** -places if places else 0.5
+    i = bisect.bisect_left(ordered, value - slack)
+    return i < len(ordered) and ordered[i] <= value + slack
+
+
+def _worked_out(value: float, places: int, unit: str, seen: list[tuple[float, str]], book: Book) -> bool:
+    """A sum, a difference or a share of numbers already in the sentence, or a total of the rows."""
+    counts = [v for v, u in seen if u == "count"]
+    slack = 0.5000001 * 10 ** -places if places else 0.51
+    if unit == "count":
+        return any(abs(abs(a - b) - value) <= slack or abs(a + b - value) <= slack for i, a in enumerate(counts) for b in counts[i + 1:]) or (len(counts) > 2 and abs(sum(counts) - value) <= slack)
+    if unit == "pct":
+        bases = [f.value for f in book.facts if f.key is None and unit_of(f.figure) == "count" and f.value] + counts
+        return any(b and abs(100 * a / b - value) <= slack for a in counts for b in bases) or any(b and abs(100 * abs(a - b) / b - value) <= slack for a in counts for b in counts)
+    return any(b and abs(a / b - value) <= slack for a in counts for b in counts)
+
+
+def _owner(m: re.Match[str], text: str, names: list[Any]) -> Any:
+    """The agency a number belongs to: the nearest one before it in its own part of the sentence, or the one after "at" or "in"."""
+    cuts = [0, *(c.start() for c in _CLAUSE.finditer(text)), len(text)]
+    left = max(c for c in cuts if c <= m.start())
+    after = [n for n in names if n.start >= m.end()]
+    if after and (gap := text[m.end():after[0].start]) and len(gap) < 60 and re.search(r"\b(?:at|in|for|from|across)\b(?: the)?\s*$", gap) and not NUMBER.search(gap) and not _CLAUSE.search(gap):
+        return after[0]
+    before = [n for n in names if n.end <= m.start()]
+    figures = [x for x in NUMBER.finditer(text) if _worth_checking(x, text)]
+    if len(before) > 1 and len(figures) > 1 and not any(before[-2].start < x.start() < before[-1].end for x in figures):
+        # "A, B and C fell by 15,898, 10,489 and 10,192": the last names go with the numbers, in order
+        run = [x for x in figures if x.start() >= before[-1].end and re.fullmatch(r"(?:[\s,*%–−-]|and|by|to|\d[\d,.]*)*", text[figures[0].start() if figures[0].start() >= before[-1].end else x.start():x.start()])]
+        if len(run) > 1 and m.start() in [x.start() for x in run] and len(before) >= len(run):
+            return before[-len(run):][[x.start() for x in run].index(m.start())]
+    inside = [n for n in before if n.start >= left]
+    if inside:
+        return inside[-1]
+    return before[-1] if before else None
+
+
+def _wrong_owner(m: re.Match[str], text: str, names: list[Any], matches: list[Fact], book: Book) -> str:
+    owner = _owner(m, text, names)
+    if owner is None or owner.kind == "?" or any(f.who == "" or f.who == owner.code for f in matches):
+        return ""
+    if owner.kind == "d" and any(book.labels["home"].get(f.who) == owner.code for f in matches):
+        return ""
+    if owner.kind == "o" and any(f.who == book.labels["home"].get(owner.code) for f in matches):
+        return ""
+    held = {f.figure: f for f in book.facts if f.who == owner.code}
+    for f in matches:
+        if (own := held.get(f.figure)) and not same(abs(f.value), abs(own.value), f.places):
+            real = next(iter(sorted(book.official(f.who)[1])), f.who)
+            return f"{m[0].strip()} is given to {owner.text}, and it belongs to {real}"
+    return ""
+
+
+def _tail(m: re.Match[str], text: str) -> str:
+    """The few words after a number, up to where the sentence turns to something else."""
+    return re.split(r"[,.;:()]|\b(?:and|out of|against|versus|vs|to|than|while|from|in|at|over)\b|\bof\b(?= [\d*])|\d", text[m.end():m.end() + 48])[0]
+
+
+def _wrong_measure(m: re.Match[str], text: str, matches: list[Fact], names: list[Any], book: Book) -> str:
+    """The word right after a number says what it counts."""
+    if (m["unit"] or "").strip() == "x" or "." in m["n"]:
+        return ""  # a ratio is of two measures, so the words after it name the other one
+    tail = _tail(m, text)
+    said = family(re.sub(r"(?:minus|total|recorded|regular|core|new|active|average) ", "", tail)) if tail.strip() else ""
+    if not said or said in ("share", "senior", "degree", "bosses", "union", "engineers", "change"):
+        return ""
+    mine = {_fam(f.figure) for f in matches}
+    kin = {"left": {"left", "quit", "deferred", "retired", "let_go", "laid_off", "moved", "flow"}, "size": {"size", "change", "left", "hired", "quit", "deferred", "retired", "let_go", "laid_off", "engineers", "stem", "senior", "gap", "flow", "early", "moved", "bosses"},
+           "let_go": {"let_go", "laid_off"}, "hired": {"hired", "early", "flow", "backfill"}, "quit": {"quit", "deferred"} if re.search(r"deferred|drp|buyout", text, re.I) else {"quit"}}.get(said, {said})
+    if mine & kin:
+        return ""
+    who = {f.who for f in matches}
+    if any(_fam(f.figure) == said and f.who in who for f in book.facts):
+        return f"{m[0].strip()} is called {tail.strip() or said}, and it counts something else ({next(iter(matches)).figure})"
+    return ""
+
+
+def _wrong_way(m: re.Match[str], text: str, matches: list[Fact]) -> str:
+    moves = [f for f in matches if _fam(f.figure) in ("change", "flow")]
+    by = re.search(r"\b(\w+)(?: by)(?: about| almost| nearly| roughly| just| only)? $", text[:m.start()])  # "grew by 341" can only mean a change
+    if not moves or len({f.value > 0 for f in moves}) > 1 or len(moves) < len(matches) and not (by and (_UP.search(by[1]) or _DOWN.search(by[1]))):
+        return ""
+    if m["sign"] in "+" and m["sign"] and moves[0].value < 0 or m["sign"] in ("-", "−", "–") and moves[0].value > 0:
+        return f"{m[0].strip()} has the wrong sign"
+    cuts = [0, *(c.start() for c in _CLAUSE.finditer(text)), len(text)]
+    near = text[max(m.start() - 60, max(c for c in cuts if c <= m.start())):min(m.end() + 40, min(c for c in cuts if c >= m.end()))]
+    up, down = _UP.search(near), _DOWN.search(near)
+    if moves[0].value < 0 and up and not down:
+        return f"{m[0].strip()} is a drop, and the sentence says it went up"
+    if moves[0].value > 0 and down and not up:
+        return f"{m[0].strip()} is a gain, and the sentence says it went down"
+    return ""
+
+
+def _wrong_rank(text: str, names: list[Any], numbers: list[re.Match[str]], book: Book) -> str:
+    """'NASA had the most hires, 4,579.' Is that the most of the groups on the table?"""
+    most, least = _MOST.search(text), _LEAST.search(text)
+    if not (bool(most) ^ bool(least)) or not numbers or not names or _HEDGE.search(text[:(most or least).start()]):  # type: ignore[union-attr]
+        return ""
+    m = numbers[0]
+    owner = _owner(m, text, names)
+    if owner is None or abs(m.start() - (most or least).start()) > 90:  # type: ignore[union-attr]
+        return ""
+    value = float(m["n"].replace(",", ""))
+    unit = "pct" if (m["unit"] or "").strip() == "%" else "ratio" if (m["unit"] or "").strip() == "x" else "count"
+    for f in book.near(value, len(m["n"].split(".")[1]) if "." in m["n"] else 0, unit):
+        if f.table < 0:
+            continue
+        t = book.tables[f.table]
+        if f.who != owner.code or f.key is None or isinstance(f.key, tuple) or t.kind != owner.kind:
+            continue
+        between = text[min(m.start(), (most or least).start()):max(m.end(), (most or least).end()) + 30]  # type: ignore[union-attr]
+        if family(between) != _fam(f.figure):
+            continue
+        work, places, behind = t.verdict.figures[f.figure]
+        floor = 50 if unit != "count" else 0
+        rows = {r.get("code"): r for r in t.result.get("rows") or []}
+        rivals = [x for k, c in t.verdict.truth.items() if k in rows and rows[k].get(f.figure) is not None and c.get("now", 0) >= floor and (x := work(c)) is not None]
+        if len(rivals) < 2:
+            continue
+        falling = _fam(f.figure) == "change" and (_DOWN.search(text) or f.value < 0)
+        best = min(rivals) if bool(most) == bool(falling) else max(rivals)
+        beaten = f.value > best + 10 ** -places if best == min(rivals) else f.value < best - 10 ** -places
+        return f"{owner.text} isn't the {(most or least)[0].lower()} for {f.figure}" if beaten else ""  # type: ignore[index]
+    return ""
+
+
+# ---------- charts, tables and files ----------
+
+def _groups_called(label: Any, t: Table, book: Book) -> list[Any]:
+    out = []
+    for key in t.verdict.truth:
+        if isinstance(key, tuple):
+            month = f"{key[0][:4]}-{key[0][4:]}"
+            if str(label) in (month, key[0]):
+                out.append(key)
+        elif t.kind in ("d", "a", "o"):
+            if book.is_called(str(label), str(key)):
+                out.append(key)
+        elif t.spec.by == "s":
+            if plain(str(label)) in {plain(n) for n in book.labels["any"].get(f"s:{key}", ())} or str(label) == key:
+                out.append(key)
+        elif str(label).strip().lower() == str(key).strip().lower():
+            out.append(key)
+    return out
+
+
+def _named_figures(name: str, unit: str, t: Table, config: dict[str, Any], about: str) -> list[str]:
+    said = family(name) or family(about)
+    fits_unit = [f for f in t.verdict.figures if unit_of(f) == unit]
+    if said:
+        close = [f for f in fits_unit if FAMILY.get(f) == said]
+        if said == "change" and not close:
+            close = [f for f in fits_unit if FAMILY.get(f) == "change"]
+        if said == "size":
+            close = [f for f in close if (f == "hc_start") == bool(re.search(r"start", name, re.I))] or close
+        return close
+    return [f for f in fits_unit if f in (config.get("y_keys") or [])]
+
+
+def read_visual(visual: dict[str, Any], tables: list[Table], book: Book) -> tuple[list[str], int, bool]:
+    """(what is wrong with it, cells checked, whether anything in it could be checked)."""
+    best: tuple[list[str], int, bool] | None = None
+    for t in tables:
+        wrong, cells = _table_visual(visual, t, book) if visual.get("kind") == "table" else _chart_visual(visual, t, book)
+        if cells and (best is None or (len(wrong), -cells) < (len(best[0]), -best[1])):
+            best = (wrong, cells, True)
+    return best or ([], 0, False)
+
+
+def _chart_visual(visual: dict[str, Any], t: Table, book: Book) -> tuple[list[str], int]:
+    wrong, cells = [], 0
+    unit = _FORMAT.get(str(visual.get("unit") or "count"), "")
+    config = (visual.get("query_spec") or {}).get("render_config") or {}
+    about = f"{visual.get('y_label') or ''} {visual.get('title') or ''} {visual.get('x_label') or ''}"
+    for series in visual.get("series") or []:
+        name = str(series.get("name") or "")
+        lines = _line_keys(name, t, book)  # a line per agency carries the measure in its title
+        figures = _named_figures("" if lines else name, unit, t, config, about)
+        if not figures:
+            continue
+        for p in series.get("points") or []:
+            keys = _groups_called(p.get("x"), t, book)
+            if lines:
+                keys = [k for k in keys if k in lines]
+            if not keys:
+                if t.spec.by == "month" or t.kind:
+                    wrong.append(f"{p.get('x')} is on the chart and not in the request")
+                continue
+            if p.get("y") is None:
+                continue
+            cells += 1
+            good = [(k, f) for k in keys for f in figures if same(p["y"], t.verdict.figures[f][0](t.verdict.truth[k]), t.verdict.figures[f][1])]
+            if not good:
+                truth = t.verdict.figures[figures[0]][0](t.verdict.truth[keys[0]])
+                wrong.append(f"{name or about.strip()} for {p.get('x')} is drawn as {hidden_label(p['y'])}, counted again {hidden_label(truth)}")
+                continue
+            people = [t.verdict.truth[k] for k, _ in good]
+            if any(0 < c[b] < HIDE for c, (_, f) in zip(people, good) for b in t.verdict.figures[f][2]):
+                wrong.append(f"{p.get('x')} rests on under {HIDE} people")
+            if isinstance(p.get("n"), int):
+                cells += 1
+                if 0 < p["n"] < HIDE:
+                    wrong.append(f"the count behind {p.get('x')} is under {HIDE}")
+                elif not any(p["n"] in c.values() for c in people):
+                    wrong.append(f"the count behind {p.get('x')} is {hidden_label(p['n'])}, and nothing there is")
+    return wrong, cells
+
+
+def _line_keys(name: str, t: Table, book: Book) -> set[Any]:
+    if not name or t.spec.by != "month" or not t.spec.split:
+        return set()
+    return {k for k in t.verdict.truth if isinstance(k, tuple) and k[1] and book.is_called(name, str(k[1]))}
+
+
+def _table_visual(visual: dict[str, Any], t: Table, book: Book) -> tuple[list[str], int]:
+    wrong, cells = [], 0
+    columns = [c for c in visual.get("columns") or [] if isinstance(c, dict)]
+    for c in columns:
+        key, said = str(c.get("key")), family(str(c.get("label") or ""))
+        if key in t.verdict.figures and said and said != FAMILY.get(key) and not (said == "size" and FAMILY.get(key) in ("size", "change")) and not (said == "change" and FAMILY.get(key) == "span"):
+            wrong.append(f"the column {c.get('label')} holds {key}")
+        if key in t.verdict.figures and _FORMAT.get(str(c.get("format"))) not in (None, unit_of(key)):
+            wrong.append(f"the column {c.get('label')} is printed as {c.get('format')}")
+    for r in visual.get("rows") or []:
+        label = r.get("month_label") if t.spec.by == "month" else r.get("name")
+        keys = _groups_called(label, t, book)
+        if t.spec.by == "month" and t.spec.split:
+            keys = [k for k in keys if k[1] == r.get("department_code" if t.spec.split == "d" else "sub_agency_code")]
+        elif r.get("code") in t.verdict.truth:
+            keys = [r["code"]] if r["code"] in keys else []
+        if not keys:
+            if t.kind or t.spec.by == "month":
+                wrong.append(f"{label} is in the table and not in the request, or isn't its name")
+            continue
+        for c in columns:
+            key = c.get("key")
+            if key not in t.verdict.figures or r.get(key) is None:
+                continue
+            cells += 1
+            work, places, behind = t.verdict.figures[key]
+            if not any(same(r[key], work(t.verdict.truth[k]), places) for k in keys):
+                wrong.append(f"{c.get('label')} for {label} is {hidden_label(r[key])}, counted again {hidden_label(work(t.verdict.truth[keys[0]]))}")
+            elif all(any(0 < t.verdict.truth[k][b] < HIDE for b in behind) for k in keys):
+                wrong.append(f"{c.get('label')} for {label} rests on under {HIDE} people")
+    return wrong, cells
+
+
+def read_csv(text: str, t: Table, book: Book) -> tuple[list[str], int]:
+    """A download, read back the way the person who opens it will: by its headings."""
+    wrong, cells = [], 0
+    rows = list(csv.reader(io.StringIO(text)))
+    head, body = rows[0], rows[1:]
+    names = [i for i, h in enumerate(head) if h in ("Organization", "Month", "Department", "Bureau", "Group", "Job Function")]
+    figures: dict[int, list[str]] = {}
+    for i, h in enumerate(head):
+        said = "" if re.search(r"\bpay|payroll|salary|\$|exposure|tenure|complexity|coverage", h, re.I) else family(h)  # not covered yet
+        unit = "pct" if "%" in h else "ratio" if re.search(r"ratio|span|backfill", h, re.I) else "count"
+        if said and (close := [f for f in t.verdict.figures if FAMILY.get(f) == said and unit_of(f) == unit]):
+            figures[i] = [f for f in close if (f == "hc_start") == h.startswith("Starting")] or close if said == "size" else close
+    for r in body:
+        keys = None
+        for i in names:
+            if i >= len(r):
+                continue
+            here = {k for k in t.verdict.truth if (k[0] == r[i] or f"{k[0][:4]}-{k[0][4:]}" == r[i] or k[1] == r[i]) if isinstance(k, tuple)} or {k for k in t.verdict.truth if k == r[i]} | set(_groups_called(r[i], t, book))
+            if here:
+                keys = here if keys is None else (keys & here or keys)
+        if not keys:
+            wrong.append(f"{r[names[0]] if names else 'a row'} is in the file and not in the request")
+            continue
+        for i, fs in figures.items():
+            if i >= len(r) or r[i] in ("", "Suppressed"):
+                continue
+            cells += 1
+            shown = float(r[i])
+            if not any(same(shown, t.verdict.figures[f][0](t.verdict.truth[k]), t.verdict.figures[f][1]) for f in fs for k in keys):
+                wrong.append(f"{head[i]} for {r[names[0]]} is {hidden_label(shown)} in the file, counted again {hidden_label(t.verdict.figures[fs[0]][0](t.verdict.truth[next(iter(keys))]))}")
+    return wrong, cells
+
+
+def families_shown(prose: str, visuals: list[dict[str, Any]], book: Book) -> set[str]:
+    """Every measure an answer actually gives a number for, in its words, its charts or its tables."""
+    out: set[str] = set()
+    for raw in _SPLIT.split(prose):
+        text = re.sub(r"\*\*|__|`", "", raw)
+        for m in NUMBER.finditer(text):
+            if not _worth_checking(m, text) and int(float(m["n"].replace(",", ""))) < HIDE:
+                continue
+            places = len(m["n"].split(".")[1]) if "." in m["n"] else 0
+            unit = "pct" if (m["unit"] or "").strip() in ("%", "percent") else "ratio" if (m["unit"] or "").strip() == "x" else "count"
+            found = {_fam(f.figure) for f in book.near(float(m["n"].replace(",", "")), places, unit)}
+            near = {k for k, p in LABELS if p.search(text)}
+            out |= found & near or found if len(found) == 1 else found & near
+    for v in visuals:
+        for c in v.get("columns") or []:
+            out.add(FAMILY.get(str(c.get("key")), ""))
+        for s in v.get("series") or []:
+            out.add(family(str(s.get("name") or "")) or family(str(v.get("title") or "")))
+            out.add(family(str(v.get("title") or "")))
+    return out - {""}
+
+
+# ---------- putting it right ----------
+
+def plainly(book: Book, asked: Asked, short: Any) -> str:
+    """The answer written straight from the second count, for when the words around it couldn't be trusted."""
+    pick = {"hired": "hires", "quit": "core_vol_quits", "deferred": "drp_exits", "retired": "core_retirements", "laid_off": "reductions_in_force", "let_go": "involuntary_rif", "left": "separations"}
+    wanted = [pick[m] for m in pick if m in asked.measures] or (["net_change"] if asked.moving else ["headcount"])
+    say = {"net_change": "people, net", "headcount": "people", "hires": "hired", "core_vol_quits": "quit", "drp_exits": "took deferred resignation", "core_retirements": "retired", "reductions_in_force": "laid off", "involuntary_rif": "fired, laid off or at the end of a term", "separations": "left"}
+    for t in book.tables:
+        s = t.spec
+        if s.by == "month" or not t.kind:
+            continue
+        rows = [r for r in t.result.get("rows") or [] if r.get("code") in t.verdict.truth and not r.get("suppressed")]
+        if not rows:
+            continue
+        span = f"{_month(s.first)} through {_month(s.last)}"
+        parts = []
+        for r in rows[:5]:
+            bits = [f"{r[f]:{'+,' if f == 'net_change' else ','}} {say[f]}" for f in wanted if isinstance(r.get(f), int)]
+            if bits:
+                parts.append(f"{short(r['name'])}: {', '.join(bits)}")
+        if parts:
+            return (f"In {_month(s.last)}" if wanted == ["headcount"] else f"From {span}") + ", counted twice:\n\n" + "\n".join(f"- {p}" for p in parts) + (f"\n\nThe other {len(rows) - 5} are in the table." if len(rows) > 5 else "")
+    return ""
+
+
+def _month(p: str) -> str:
+    return ("January February March April May June July August September October November December".split()[int(p[4:]) - 1]) + f" {p[:4]}"
+
+
+def drop(prose: str, slips: list[Slip]) -> str:
+    """The text without the sentences that were wrong."""
+    for s in slips:
+        prose = prose.replace(s.sentence, "")
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]{2,}", " ", prose)).strip()
+
+
+__all__ = ["EXITS", "MONTHLY", "People", "Table", "Book", "Slip", "read_prose", "read_visual", "read_csv", "plainly", "drop", "FIGURES"]

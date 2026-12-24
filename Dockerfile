@@ -21,6 +21,9 @@ COPY data/analytics.duckdb ./data/analytics.duckdb
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir ".[analytics]"
 
+# The image checks itself as it is made. One miss, one false alarm or a stale database and there is no image to deploy.
+RUN python -m people_mcp.proof selftest
+
 EXPOSE 8080
 
 CMD ["sh", "-c", "uvicorn --factory people_mcp.analytics.web_server:create_app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips='*' --log-level warning"]

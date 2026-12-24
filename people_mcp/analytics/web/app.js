@@ -591,7 +591,7 @@ function createVisualCard(visual, { question = "", provenance = {}, mode = "chat
       });
     }
     const detBtn = actionButton({ iconName: "i-ledger", long: "Details", label: "How this was calculated" });
-    detBtn.addEventListener("click", () => openProvenanceDrawer(provenance, detBtn, visual.query_spec?.args));
+    detBtn.addEventListener("click", () => openProvenanceDrawer({ ...provenance, double_check: visual.provenance?.double_check || provenance?.double_check }, detBtn, visual.query_spec?.args));
     actions.appendChild(detBtn);
 
     const unpinBtn = actionButton({ iconName: "i-x", long: "Unpin" });
@@ -776,6 +776,8 @@ function openProvenanceDrawer(prov, trigger, args = {}) {
     parts.push(section(hasScope ? "Data scope" : "Time period", `<p>${scopeLines.map(escapeHtml).join("<br>")}</p>`));
   }
   if (!hasScope && p.role_scope) parts.push(section("Role access", `<p>${escapeHtml(p.role_scope)}</p>`));
+
+  if (p.double_check?.line) parts.push(section("Accuracy check", `<p>${escapeHtml(p.double_check.line)}</p>`));
 
   // 3. Public sources
   if ((p.datasets || []).length) parts.push(section("Public data sources", list(p.datasets)));
