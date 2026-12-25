@@ -178,7 +178,10 @@ def _get(url: str, body: dict[str, Any] | None = None, tries: int = 4) -> dict[s
         except urllib.error.HTTPError as exc:
             if exc.code != 429 and exc.code < 500 or turn == tries - 1:
                 raise
-            time.sleep(min(70, int(exc.headers.get("Retry-After") or 5) + 1))
+            wait = int(exc.headers.get("Retry-After") or 5) + 1
+            if wait > 90:  # the hourly limit: 30 of these questions from one address
+                raise RuntimeError(f"the site takes 30 of these an hour from one address, and won't take another for {wait // 60} minutes") from None
+            time.sleep(wait)
         except (urllib.error.URLError, TimeoutError):
             if turn == tries - 1:
                 raise
@@ -220,6 +223,8 @@ def live(url: str, raw: Path = RAW, *, n: int = 20, seed: int | None = None, mat
             got = _get(f"{url}/api/chat?ai=off", {"message": item.question, "role_id": item.role})
         except Exception as exc:
             bad.append(f"no answer: {item.question} ({type(exc).__name__}: {exc})")
+            if "an hour" in str(exc):
+                break  # nothing after this one would get an answer either
             continue
         text, check = str(got.get("answer_markdown") or ""), (got.get("provenance") or {}).get("double_check") or {}
         if (got.get("provenance") or {}).get("api_rounds"):
