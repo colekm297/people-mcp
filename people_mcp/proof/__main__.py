@@ -204,7 +204,16 @@ def live(url: str, raw: Path = RAW, *, n: int = 20, seed: int | None = None, mat
     """Fresh questions to a running site, on the path that never calls the AI. Returns what went wrong."""
     url, seed = url.rstrip("/"), seed if seed is not None else random.randrange(10**6)
     bad = []
-    health = _get(f"{url}/api/health")
+    try:
+        health = _get(f"{url}/api/health")
+    except (OSError, ValueError) as exc:
+        try:
+            urllib.request.urlopen("https://www.google.com/generate_204", timeout=10).close()
+            what = "down"
+        except OSError:
+            what = "offline, so nothing was checked"  # this computer's connection, not the site
+        say(f"{what}: {url} ({type(exc).__name__}: {exc})")
+        return [f"{what}: {url} didn't answer ({type(exc).__name__}: {exc})"]
     proof = health.get("proof") or {}
     if not proof.get("checked_at"):
         bad.append("the site doesn't say its database was checked")
@@ -232,7 +241,8 @@ def live(url: str, raw: Path = RAW, *, n: int = 20, seed: int | None = None, mat
         if clean.holds(item, text, got.get("visuals")) and check.get("status") in ("matched", "partly"):
             right += 1
         else:
-            bad.append(f"{item.question} (OPM's files say {item.want}, check {check.get('status')}) -> {text[:160]}")
+            kind = "refused" if check.get("status") == "failed" else "wrong number"
+            bad.append(f"{kind}: {item.question} (OPM's files say {item.want}, check {check.get('status')}) -> {text[:160]}")
     say(f"{url}: {right} of {len(items)} fresh questions right (seed {seed})")
     for b in bad:
         say(f"  {b}")
@@ -285,7 +295,13 @@ def _refused() -> list[str]:
     return list(dict.fromkeys(f"{x['proof']}: {x.get('question') or x.get('title') or x.get('tool') or ''} ({'; '.join(map(str, (x.get('why') or [])[:2]))})" for x in kept))
 
 
-def nightly(url: str, raw: Path, tell: str) -> None:
+def _send(to: str, words: str) -> None:
+    if to:
+        subprocess.run([*shlex.split(to), f"[Federal Brief nightly check] {words}"], check=False)
+
+
+def nightly(url: str, raw: Path, tell: str, alarm: str = "") -> None:
+    """`tell` hears about anything off. `alarm` hears only that the site is down or showed a wrong number."""
     try:
         bad = live(url, raw)
         stopped = _refused()
@@ -294,10 +310,13 @@ def nightly(url: str, raw: Path, tell: str) -> None:
     say(f"The site stopped {len(stopped)} answers of its own in the last day")
     for x in stopped:
         say(f"  {x}")
-    if (bad or stopped) and tell:
+    urgent = [b for b in bad if b.startswith(("down:", "wrong number:"))]
+    if urgent:
+        _send(alarm, f"The live app {'is down' if urgent[0].startswith('down:') else 'showed a wrong number'}. {urgent[0][:400]}")
+    if bad or stopped:
         parts = [f"{len(bad)} of tonight's questions went wrong, such as: {bad[0][:300]}"] if bad else []
         parts += [f"the site refused {len(stopped)} answers in the last day, such as: {stopped[0][:300]}"] if stopped else []
-        subprocess.run([*shlex.split(tell), "[Federal Brief nightly check] " + ". Also, ".join(parts)])
+        _send(tell, ". Also, ".join(parts))
     if bad:
         raise SystemExit(1)
 
@@ -313,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-tests", action="store_true", help="leave the test suite out, when it has just run")
     ap.add_argument("--match", type=Path, help="live: the site has to be running exactly this database")
     ap.add_argument("--tell", default="", help="nightly: a command that takes a message for a person")
+    ap.add_argument("--alarm", default="", help="nightly: the same, but only for a site that is down or a wrong number")
     a = ap.parse_args(argv)
     if a.what in ("live", "nightly") and not a.url:
         ap.error("which site?")
@@ -325,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.what == "ship":
         ship(a.db, a.raw, tested=a.no_tests)
     else:
-        nightly(a.url, a.raw, a.tell)
+        nightly(a.url, a.raw, a.tell, a.alarm)
     return 0
 
 
