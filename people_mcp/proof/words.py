@@ -763,7 +763,9 @@ def plainly(book: Book, asked: Asked, short: Any) -> str:
             continue
         key = lambda r, t=t: r.get("code") if r.get("code") in t.verdict.truth else r.get("name")  # noqa: E731
         rows = [r for r in t.result.get("rows") or [] if key(r) in t.verdict.truth and not r.get("suppressed")]
-        if not t.kind and s.by != "s" and not asked.measures & {"hired", *EXITS} and "headcount" in t.verdict.figures:
+        if asked.rank:
+            rows = [r for r in rows if str(key(r)).lower() not in (*NOBODY, "ndr")]
+        if not t.kind and s.by != "s" and not asked.moving and not asked.measures & {"hired", *EXITS} and "headcount" in t.verdict.figures:
             wanted = ["headcount"]
         if not rows:
             continue
