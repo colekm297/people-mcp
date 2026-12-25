@@ -210,7 +210,7 @@ class Checked:
         column = COLUMN.get(a.get("dimension", ""), "band")
         spec = Spec(by=column, **_scope(role, a))
         size = int(a.get("limit") or limit)
-        counted = count.count(self._counter.con(), spec)
+        counted = self._counter.count(spec)
         whole = sum(sorted((c["now"] for c in counted[0].values()), reverse=True)[:size]) or 1
         return self._counter.rows(spec, result, counted=counted, limit=size, keep=lambda c: c["now"] > 0, figures={**FIGURES, "share_pct": _share(whole)}, by_name=True)
 
@@ -219,7 +219,7 @@ class Checked:
         k, scope = self._counter, _scope(role, a)
         design = tuple(sorted({key[2:] for key, names in k.labels()["any"].items() if key.startswith("s:") and any("ARCHITECTURE" in n for n in names)}))
         work, one = ("Engineering & Architecture",), Spec(**{**scope, "work": ()})
-        total = lambda s: sum(c["now"] for c in count.count(k.con(), s)[0].values())  # noqa: E731
+        total = lambda s: sum(c["now"] for c in k.count(s)[0].values())  # noqa: E731
         truth = {"engineers": total(Spec(**{**scope, "work": work}, more=(("stem", ("ENGINEERING OCCUPATIONS",)),), never=(("s", design),))), "engineering_jobs": total(Spec(**{**scope, "work": work})), "now": total(one)}
         v = Verdict(spec=Spec(**{**scope, "work": work}), truth={None: truth}, figures={"headcount": (lambda c: c["now"], 0, ("now",)), "engineers": (lambda c: c["engineers"], 0, ("engineers",)), "engineering_jobs": (lambda c: c["engineering_jobs"], 0, ("engineering_jobs",)),
                                                             "share_pct": (lambda c: count._of(c["engineers"], c["now"]), 1, ("engineers",))})
@@ -237,7 +237,7 @@ class Checked:
 
     def _ends(self, role: Any, a: dict[str, Any], result: dict[str, Any], column: str, limit: int, *, events: bool) -> Verdict:
         spec = Spec(by=column, **_scope(role, a))
-        counted = count.count(self._counter.con(), spec)
+        counted = self._counter.count(spec)
         whole = sum(c["now"] for c in counted[0].values())
         sort, down = _order(a, "headcount")
         keep = _fits(a, "", sort)

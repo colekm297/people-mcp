@@ -88,9 +88,21 @@ HIRE_BITS = {"hired": "true", "pathways": "pathways", "moved_in": "how = 'transf
 People = dict[str, int]
 
 
-def _tally(con: duckdb.DuckDBPyConnection, table: str, bits: dict[str, str], group: str, where: str, params: list[Any]) -> dict[Any, People]:
-    rows = con.execute(f"SELECT {group or 'NULL'} AS k, {', '.join(f'coalesce(sum(n) FILTER ({w}), 0)' for w in bits.values())} FROM proof.{table} WHERE {where} GROUP BY 1", params).fetchall()
-    return {r[0]: dict(zip(bits, map(int, r[1:]))) for r in rows}
+_WIDE = frozenset(("d", "a", "o", "work", "s"))  # what the short form of the ledger still knows about each person
+_LISTS = (("staff", {"now": "true", **STAFF_BITS}), ("gone", EXIT_BITS), ("joined", HIRE_BITS))
+
+
+def shorten(con: duckdb.DuckDBPyConnection) -> None:
+    """The ledger again with one row per job, bureau and month, for the questions that need nothing else. Made from the ledger, never from the app's tables."""
+    for table, bits in _LISTS:
+        con.execute(f"CREATE OR REPLACE TABLE proof.{table}_short AS SELECT p, d, a, o, work, s, {', '.join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "{b}"' for b, w in bits.items())} FROM proof.{table} GROUP BY ALL ORDER BY p, d, o")
+
+
+def _source(table: str, bits: dict[str, str], spec: Spec) -> tuple[str, list[str]]:
+    """Which form of the ledger answers this, and how each count reads there."""
+    if {spec.by, spec.split, *(c for c, _ in (*spec.more, *spec.never))} - {"", "month"} <= _WIDE:
+        return f"proof.{table}_short", [f'coalesce(sum("{b}"), 0)' for b in bits]
+    return f"proof.{table}", [f"coalesce(sum(n) FILTER ({w}), 0)" for w in bits.values()]
 
 
 def count(con: duckdb.DuckDBPyConnection, spec: Spec) -> tuple[dict[Any, People], dict[str, People]]:
@@ -108,7 +120,8 @@ def count(con: duckdb.DuckDBPyConnection, spec: Spec) -> tuple[dict[Any, People]
                 people[name] += n
 
     held = {"now": "true", **STAFF_BITS}
-    for k, d, p, *n in con.execute(f"SELECT {group}, d, p, {', '.join(f'coalesce(sum(n) FILTER ({w}), 0)' for w in held.values())} FROM proof.staff WHERE {where} AND p IN (?, ?) GROUP BY 1, 2, 3", [*params, spec.base, spec.last]).fetchall():
+    source, sums = _source("staff", held, spec)
+    for k, d, p, *n in con.execute(f"SELECT {group}, d, p, {', '.join(sums)} FROM {source} WHERE {where} AND p IN (?, ?) GROUP BY 1, 2, 3", [*params, spec.base, spec.last]).fetchall():
         counts = list(zip(held, map(int, n)))
         if p == spec.last:
             add(k, d, counts)
@@ -117,7 +130,8 @@ def count(con: duckdb.DuckDBPyConnection, spec: Spec) -> tuple[dict[Any, People]
     if spec.by == "member" or any(c == "member" for c, _ in (*spec.more, *spec.never)):
         return out, whole  # the hire and exit files don't say who is in a union
     for table, bits in (("gone", EXIT_BITS), ("joined", HIRE_BITS)):
-        for k, d, *n in con.execute(f"SELECT {group}, d, {', '.join(f'coalesce(sum(n) FILTER ({w}), 0)' for w in bits.values())} FROM proof.{table} WHERE {where} AND p BETWEEN ? AND ? GROUP BY 1, 2", [*params, spec.first, spec.last]).fetchall():
+        source, sums = _source(table, bits, spec)
+        for k, d, *n in con.execute(f"SELECT {group}, d, {', '.join(sums)} FROM {source} WHERE {where} AND p BETWEEN ? AND ? GROUP BY 1, 2", [*params, spec.first, spec.last]).fetchall():
             add(k, d, list(zip(bits, map(int, n))))
     return out, whole
 
@@ -125,13 +139,12 @@ def count(con: duckdb.DuckDBPyConnection, spec: Spec) -> tuple[dict[Any, People]
 def by_month(con: duckdb.DuckDBPyConnection, spec: Spec) -> dict[tuple[str, Any], People]:
     """The same for each month, and for each agency or bureau when the request splits them."""
     where, params = spec.where()
-    pair = f"(p, {spec.split})" if spec.split else "(p, NULL)"
     out: dict[tuple[str, Any], People] = {}
     blank = {"now": 0, "bosses": 0, "doers": 0, **dict.fromkeys(EXIT_BITS, 0), **dict.fromkeys(HIRE_BITS, 0)}
     for table, bits in (("staff", {"now": "true", "bosses": STAFF_BITS["bosses"], "doers": STAFF_BITS["doers"]}), ("gone", EXIT_BITS), ("joined", HIRE_BITS)):
-        for k, v in _tally(con, table, bits, pair, f"{where} AND p BETWEEN ? AND ?", [*params, spec.base, spec.last]).items():
-            key = tuple(k.values()) if isinstance(k, dict) else tuple(k)
-            out.setdefault((key[0], key[1]), dict(blank)).update(v)
+        source, sums = _source(table, bits, spec)
+        for p, org, *n in con.execute(f"SELECT p, {spec.split or 'NULL'}, {', '.join(sums)} FROM {source} WHERE {where} AND p BETWEEN ? AND ? GROUP BY 1, 2", [*params, spec.base, spec.last]).fetchall():
+            out.setdefault((p, org), dict(blank)).update(zip(bits, map(int, n)))
     return out
 
 
@@ -239,12 +252,25 @@ class Counter:
     def __init__(self, db: Path) -> None:
         self.db, self._con, self._lock = Path(db), None, threading.Lock()
         self._labels: dict[str, dict[str, str]] = {}
+        self._held: dict[Spec, Any] = {}
 
     def con(self) -> duckdb.DuckDBPyConnection:
         with self._lock:
             if self._con is None:
                 self._con = duckdb.connect(str(self.db), read_only=True)
             return self._con.cursor()
+
+    def count(self, spec: Spec) -> tuple[dict[Any, People], dict[str, People]]:
+        """`count`, remembered. The file never changes while it is open, so neither does the answer."""
+        with self._lock:
+            held = self._held.get(spec)
+        if held is None:
+            held = count(self.con(), spec)
+            with self._lock:
+                if len(self._held) >= 200:
+                    self._held.pop(next(iter(self._held)))
+                self._held[spec] = held
+        return tuple({k: dict(c) for k, c in part.items()} for part in held)  # type: ignore[return-value]
 
     def labels(self) -> dict[str, dict[str, str]]:
         if not self._labels:
@@ -268,7 +294,7 @@ class Counter:
     def rows(self, spec: Spec, result: dict[str, Any], *, counted: tuple[dict[Any, People], dict[str, People]] | None = None, limit: int | None = None, sort: str = "headcount", desc: bool = True, keep: Callable[[People], bool] = lambda c: c["now"] > 0 or c["was"] > 0,
              figures: dict[str, Any] = FIGURES, by_name: bool = False, blank: str | None = None, totals: bool = False, left_out: Iterable[Any] = ()) -> Verdict:
         v = Verdict(spec=spec)
-        truth, whole = counted or count(self.con(), spec)
+        truth, whole = counted or self.count(spec)
         if blank is not None and None in truth:
             truth[blank] = truth.pop(None)
         for k in left_out:

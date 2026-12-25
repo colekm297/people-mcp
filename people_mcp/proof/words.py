@@ -7,6 +7,7 @@ import io
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .ask import EXITS, STATES, Asked, Name, Reader, _loose, fits, plain
@@ -56,6 +57,11 @@ class Fact:
     value: float
     places: int
     table: int
+
+
+@lru_cache(64)
+def _any_of(forms: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(f"({_loose(f)})" for f in forms) + r")(?![a-z0-9])")
 
 
 @dataclass
@@ -141,8 +147,8 @@ class Book:
                     for key in t.verdict.truth:
                         for label in self.group_labels(t.spec.by, str(key)):
                             called.setdefault(label, str(key))
-            forms = sorted((f for f in called if len(f) > 2), key=len, reverse=True)
-            self._groups = (re.compile(r"(?<![a-z0-9])(?:" + "|".join(f"({_loose(f)})" for f in forms) + r")(?![a-z0-9])") if forms else None, [called[f] for f in forms])
+            forms = tuple(sorted((f for f in called if len(f) > 2), key=lambda f: (-len(f), f)))
+            self._groups = (_any_of(forms) if forms else None, [called[f] for f in forms])
         out, (pattern, keys) = self.reader.names(text, shared=True), self._groups
         if pattern:
             mine = [Name(m.start(), m.end(), "g", keys[m.lastindex - 1], m[0]) for m in pattern.finditer(text.lower())]

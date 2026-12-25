@@ -142,6 +142,8 @@ def build(con: duckdb.DuckDBPyConnection, raw: Path, agencies: Iterable[str] = c
         SELECT unnest(['d', 'a', 'o']) AS kind, unnest([department_code, agency_code, agency_subelement_code]) AS code, unnest([department, agency, agency_subelement]) AS name
         FROM (SELECT DISTINCT department_code, agency_code, agency_subelement_code, department, agency, agency_subelement FROM read_parquet({parts['employment'] + parts['separations'] + parts['accessions']}, union_by_name=true) WHERE {where}))""")
     con.execute(f"CREATE TABLE proof.jobs AS SELECT DISTINCT lpad(trim(occupational_series_code), 4, '0') AS s, occupational_series AS name FROM read_parquet({parts['employment'] + parts['separations'] + parts['accessions']}, union_by_name=true)")
+    from .count import shorten
+    shorten(con)
     _asis(con, where, parts)
     _whole(con, where, parts)
     for column, known in codes.KNOWN.items():
