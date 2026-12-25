@@ -276,10 +276,13 @@ def ship(db: Path = DB, raw: Path = RAW, *, tested: bool = False) -> None:
 
 
 def _refused() -> list[str]:
-    """What the site's own checks stopped in the last day, from its log."""
-    lines = json.loads(_cloud("logging", "read", f'resource.type="cloud_run_revision" AND resource.labels.service_name="{SITE["service"]}" AND jsonPayload.proof:*', "--freshness", "1d", "--limit", "200", "--format", "json") or "[]")
-    kept = [x["jsonPayload"] for x in lines if x["jsonPayload"].get("proof") in ("count", "leak", "question", "chart", "file", "broke")]
-    return [f"{x['proof']}: {x.get('question') or x.get('title') or ''} ({'; '.join(map(str, (x.get('why') or [])[:2]))})" for x in kept]
+    """The answers a reader didn't get in the last day because they failed the site's own checks, from the log of the version people see."""
+    now = json.loads(_cloud("run", "services", "describe", SITE["service"], "--region", SITE["region"], "--format", "json"))["status"]
+    seen = next(t["revisionName"] for t in now["traffic"] if t.get("percent") == 100)
+    lines = json.loads(_cloud("logging", "read", f'resource.type="cloud_run_revision" AND resource.labels.revision_name="{seen}" AND jsonPayload.proof:*', "--freshness", "1d", "--limit", "200", "--format", "json") or "[]")
+    # "spec" is only on the last word: an answer that was put right on the way isn't news.
+    kept = [x["jsonPayload"] for x in lines if x["jsonPayload"].get("proof") == "broke" or "spec" in x["jsonPayload"]]
+    return list(dict.fromkeys(f"{x['proof']}: {x.get('question') or x.get('title') or x.get('tool') or ''} ({'; '.join(map(str, (x.get('why') or [])[:2]))})" for x in kept))
 
 
 def nightly(url: str, raw: Path, tell: str) -> None:
