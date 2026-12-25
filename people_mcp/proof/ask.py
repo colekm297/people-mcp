@@ -221,12 +221,14 @@ GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((k, re.compile(p)) for k
 _MONTHS = {m: i for i, names in enumerate(("january jan", "february feb", "march mar", "april apr", "may", "june jun", "july jul", "august aug", "september sept sep", "october oct", "november nov", "december dec"), 1) for m in names.split()}
 _MON = "(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
 _FULL = re.compile(rf"\b{_MON}(?: of)?,? (20\d\d)\b")
+_HALF = re.compile(rf"\b{_MON} (to|through|and|until|-|–) {_MON},? (20\d\d)\b")
 _COUNTS = {w: i for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen".split(), 1)}
 
 
 def _when(low: str, q: Asked) -> None:
     """The dates in a question. Fiscal years start in October, calendar years in January, and the two are never mixed up here."""
     month = lambda m: f"{m[2]}{_MONTHS[m[1]]:02d}"  # noqa: E731
+    low = _HALF.sub(lambda m: f"{m[1]} {m[4]} {m[2]} {m[3]} {m[4]}", low)  # "between January and June 2026" means both in 2026
     found = [(m.start(), m.end(), month(m)) for m in _FULL.finditer(low)]
     if m := re.search(r"\b(?:fiscal(?: year)?|fy) ?'?(20)?(\d\d)\b(?: ?q([1-4]))?", low) or re.search(r"\bq([1-4]) (?:of )?(?:fiscal(?: year)?|fy) ?'?(20)?(\d\d)\b", low):
         g = m.groups()
@@ -281,7 +283,7 @@ TRAITS: dict[str, tuple[re.Pattern[str], re.Pattern[str] | None, str]] = {k: (*_
     "service": (r"tenure|service|experience|\bnew\w*|\blong\w*|years", r"\byears of service\b", "years of service"),
     "near": (r"retir|eligib|\bold", None, ""), "role": (r"manag|supervis|leader|executive|\bboss|individual contributor|\bses\b", r"\bhow many (?:managers|supervisors|executives)\b", "managers"),
     "band": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|executive|\bses\b|career|entry|level|wage", r"\bgs[- ]?\d+\b", "a grade"), "grade": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|level", None, ""),
-    "pay_plan_code": (r"\bgs\b|general schedule|\bses\b|pay plan|wage|executive|grade", None, ""), "stem": (r"stem\b|engineer|scien|tech|math|health", r"\bstem\b", "STEM staff"),
+    "pay_plan_code": (r"collar|trade|\bgs\b|\bgs[- ]?\d|general schedule|\bses\b|pay plan|wage|executive|grade", None, ""), "stem": (r"stem\b|engineer|scien|tech|math|health", r"\bstem\b", "STEM staff"),
     "category": (r"collar|clerical|professional|administrative|technical|trade", r"\b(?:blue|white)[- ]collar\b", "blue-collar or white-collar staff"), "veteran_indicator": (r"veteran", r"\bveterans?\b(?! (?:affairs|health))", "veterans"),
     "state": (r"\bstates?\b|\blive|\blocat|\bwhere\b|\bwashington\b|\bdc\b|\bd\.c\.|" + "|".join(rf"\b{s.lower()}\b" for s in STATES.values()), None, ""),
     "place": (r"area|metro|\bcity\b|cities|where|locat|region|based|washington|\bin [a-z]+", None, ""),

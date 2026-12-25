@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import count, sql
-from .ask import ELSEWHERE, Asked, Reader, left_unasked, objections, wrong_people
+from .ask import ELSEWHERE, Asked, Reader, left_unasked, objections, plain, wrong_people
 from .codes import AGENCIES
 from .count import FIGURES, Counter, People, Spec, Verdict, window
 from .words import CLAIM, LABELS, NOBODY, SENTENCES, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
@@ -338,7 +338,7 @@ class Gate:
                 continue
             for r in c.result.get("rows") or []:
                 texts = [str(v) for v in r.values() if isinstance(v, str)]
-                who = next((homes[t][1] for t in texts if t in homes), next((t for t in texts if t in self.counter.labels()["home"] or t in AGENCIES), ""))
+                who = next((homes[t][1] for t in texts if t in homes), next((t for t in texts if t in self.counter.labels()["home"] or t in AGENCIES or f"a:{t}" in self.counter.labels()["any"]), ""))
                 only = c.verdict.spec if c.verdict and c.verdict.spec else Spec()
                 who = who or ("" if texts else Book._single(only))
                 for k, v in r.items():
@@ -346,7 +346,18 @@ class Gate:
                         out.append(Fact(who, " / ".join(texts) or None, f"sql:{k} {c.verdict.about.get(k, '') if c.verdict else ''}".rstrip(), float(v), len(str(v).split(".")[1]) if isinstance(v, float) else 0, -1))
         return out
 
-    def finish(self, question: str, response: dict[str, Any], w: Watch, *, role: Any, filters: dict[str, Any] | None = None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def finish(self, question: str, response: dict[str, Any], w: Watch, **about: Any) -> dict[str, Any]:
+        """The check on a finished answer. If the check itself breaks, the answer goes out marked as not checked, and someone hears about it."""
+        try:
+            return self._finish(question, response, w, **about)
+        except CheckFailed:
+            raise
+        except Exception as exc:
+            log("broke", question=question, why=[f"{type(exc).__name__}: {str(exc)[:300]}"])
+            response.setdefault("provenance", {})["double_check"] = {"status": "not", "line": "Not double-checked: the check couldn't read this answer.", "cells": 0}
+            return response
+
+    def _finish(self, question: str, response: dict[str, Any], w: Watch, *, role: Any, filters: dict[str, Any] | None = None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Hold the finished answer against the second count. Returns it, put right where the words were wrong, or raises."""
         started = time.perf_counter()
         prov = response.setdefault("provenance", {})
@@ -369,7 +380,8 @@ class Gate:
             kept = drop(prose, slips)
             first = next((x for x in re.split(r"(?<=[.!?])\s|\n", prose) if re.search(r"\d", x)), "")
             if not re.search(r"\d", kept) or first and first[:60] not in kept or [s for s in read(kept) if s.why not in {x.why for x in slips}]:
-                kept = plainly(book, asked, self.short)
+                listed = plainly(book, asked, self.short) if re.search(r"\bhow (?:many|much|did|has|have)\b|\bnumber of\b|\bheadcount\b|\bbreak ?down\b|\bcompare\b|\bshow\b|\blist\b|\bshare\b|\bpercent", question, re.I) or asked.rank or asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"} else ""
+                kept = listed or (kept if re.search(r"\d", kept) and not [s for s in read(kept) if s.why not in {x.why for x in slips}] else "")
             if not kept:
                 raise CheckFailed("count", [slips[0].why])
             response["answer_markdown"] = prose = kept
@@ -382,7 +394,15 @@ class Gate:
             cells += n
             visuals.append(v)
         response["visuals"] = visuals
-        self._answers_it(asked, question, prose, visuals, book, w)
+        try:
+            self._answers_it(asked, question, prose, visuals, book, w)
+        except CheckFailed:  # the right table may be here even when the words missed the point
+            listed = plainly(book, asked, self.short)
+            if not listed or listed == prose:
+                raise
+            self._answers_it(asked, question, listed, visuals, book, w)
+            log("words", question=question, why=["the words didn't answer the question, and the table does"], said=[prose[:200]])
+            response["answer_markdown"] = prose = listed
         response["answer_markdown"] = self._fairly(prose, w, asked)
         self._mark(prov, response, w, cells)
         w.seconds += time.perf_counter() - started
@@ -391,6 +411,10 @@ class Gate:
 
     def _right_question(self, asked: Asked, question: str, prose: str, w: Watch, role: Any, filters: dict[str, Any], history: list[dict[str, Any]], labels: dict[str, Any], book: Book) -> None:
         specs = self._specs(w.calls)
+        parts = self._part_of_an_agency(asked, w)
+        if parts:
+            log("question", question=question, why=parts)
+            raise CheckFailed("question", parts)
         if not specs or any("sql" in c.tool and not (c.verdict and c.verdict.spec) for c in w.calls):
             return  # a query nobody could take apart says nothing about whether it was the right one
         side = Spec(agencies=(filters["department"],) if filters.get("department") else (), work=(filters["major_function"],) if filters.get("major_function") else ())
@@ -433,6 +457,19 @@ class Gate:
             log("question", question=question, why=why, specs=[s.said() for s in specs][:4])
             raise CheckFailed("question", why, "; ".join(s.said() for s in specs[:3]))
 
+    def _part_of_an_agency(self, asked: Asked, w: Watch) -> list[str]:
+        """A custom query that means the Navy has to take in the whole Navy, not the bureaus with "Navy" in their names."""
+        homes, parents, out = self.counter.labels()["home"], {r[0]: r[1] for r in self.counter.parents()}, []
+        last = [c for c in w.calls if c.verdict and "sql" in c.tool and c.verdict.bureaus]
+        for n in {(n.kind, n.code): n for n in asked.named if n.kind in ("d", "a")}.values():
+            whole = {o for o in homes if (homes[o] if n.kind == "d" else parents.get(o)) == n.code}
+            for some in (x for c in last for x in c.verdict.bureaus):  # type: ignore[union-attr]
+                missing = whole - some
+                if missing and 2 * len(some & whole) > len(some) and any(p["now"] >= 5 for p in self.counter.count(Spec(by="o", bureaus=tuple(sorted(missing))))[0].values()):
+                    out.append(f"the question is about all of {n.text}, and the query left out {len(missing)} of its {len(whole)} bureaus")
+                    break
+        return out
+
     def _answers_it(self, asked: Asked, question: str, prose: str, visuals: list[dict[str, Any]], book: Book, w: Watch) -> None:
         """A question about hires has to get a number about hires, and "which had the most" has to get the name of the one that did."""
         if asked.with_deferred and all(c.verdict for c in w.calls) and not self._with_the_deferred(asked, prose, book):
@@ -440,6 +477,12 @@ class Gate:
         if asked.rank and all(c.verdict for c in w.calls) and re.search(r"\d", prose) and not self._names_the_most(asked, prose, book):
             raise CheckFailed("question", ["the question asks which one had the most or the least, and it didn't name the right one"])
         self._in_those_months(asked, prose, w)
+        if asked.trait and re.search(r"\d", prose):  # "how many full-time staff" gets the full-time row's number, whatever else is said
+            for t in book.tables:
+                words = {w.rstrip("s") for w in plain(question).split()}  # "supervisors" is the row called "Manager / Supervisor"
+                named = [c["now"] for k, c in t.verdict.truth.items() if plain(str(k)) in plain(question) or asked.trait == "role" and {w.rstrip("s") for w in plain(str(k)).split()} & words & {"manager", "supervisor", "executive"}] if t.spec.by == asked.trait else []
+                if named and not asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"} and not any(f"{n:,}" in prose for n in named):
+                    raise CheckFailed("question", ["the question asks for one group of staff, and the number given isn't theirs"])
         wanted = asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"}
         if not wanted or not book.facts or not re.search(r"\d", prose) or any(c.verdict is None for c in w.calls) or re.search(r"\bhidden\b|under five", prose):
             return
@@ -519,9 +562,15 @@ class Gate:
 
     def _fairly(self, prose: str, w: Watch, asked: Asked) -> str:
         """Ten months next to twelve, or a group whose code OPM changed partway through, always said out loud."""
-        spans = {(c.verdict.spec.first, c.verdict.spec.last) for c in w.calls if c.verdict and c.verdict.spec and c.verdict.spec.by != "month"}
+        spans = {(c.verdict.spec.first, c.verdict.spec.last) for c in w.calls if c.verdict and c.verdict.spec and c.verdict.spec.by != "month" and ("sql" not in c.tool or c.verdict.kinds)}
         if any(c.verdict and c.verdict.spec and not c.verdict.spec.agencies and not c.verdict.spec.bureaus for c in w.calls):
             prose = _SEVEN.sub(f"{len(AGENCIES)} agencies", prose)  # the AI counts departments and forgets NASA is in the numbers
+        for m in _OUT_OF.finditer(prose.replace("*", "")):  # "24.1% left, 4,189 out of 17,613" doesn't divide, because the rate is over average staff
+            n, of = (int(m[k].replace(",", "")) for k in ("n", "of"))
+            rates = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)%", prose.replace("*", "")[max(0, m.start() - 160):m.end() + 60])]
+            if rates and of > n and "average" not in prose and not any(abs(100 * n / of - x) <= .6 for x in rates) and any(abs(100 * n / of - x) <= .15 * x for x in rates):
+                prose += "\n\nThat rate is over average staff for the period, not the starting number."
+                break
         length = {_months(a, b) for a, b in spans}
         if len(length) > 1 and not re.search(r"\b(?:per|a|each) month\b|\bmonthly\b|\baverage\b|aren't alike|like for like", prose, re.I) and asked.measures & {"hired", "left", "quit", "deferred", "retired", "laid_off", "let_go"}:
             prose += "\n\nThese cover different lengths of time (" + " and ".join(f"{n} month{'s' if n > 1 else ''}" for n in sorted(length)) + "), so the totals can't be set side by side."
@@ -589,6 +638,7 @@ class Gate:
         return text
 
 
+_OUT_OF = re.compile(r"(?P<n>\d{1,3}(?:,\d{3})+|\d{2,})\b[^.\d]{0,60}\bout of\b[^.\d]{0,40}(?P<of>\d{1,3}(?:,\d{3})+|\d{2,})")
 _SEVEN = re.compile(r"\b(?:7|seven) (?:(?:tracked|federal|cabinet|major|U\.S\.) ){0,3}departments\b(?!,? (?:and|plus) (?:the )?NASA)", re.I)
 
 

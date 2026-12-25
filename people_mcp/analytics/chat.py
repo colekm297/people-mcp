@@ -24,14 +24,15 @@ from .drivers import EXTRA_CURVE_SPECS, OUTCOME_SPECS, PREDICTOR_SPECS
 from .engine import CUT_FIELDS, PeopleAnalyticsEngine, resolve_window
 from .registry import (
     ALL_PERIODS,
-    MONTH_NAMES,
     MONTHLY_CUT_DIMENSIONS,
+    MONTH_NAMES,
     PAY_CUT_COLUMNS,
     SNAPSHOT_CUT_DIMENSIONS,
     TIME_PERIODS,
     WINDOW_TOOL_IDS,
     WORKFORCE_CUT_HINTS,
     WORKFORCE_CUT_LABELS,
+    headcount_data_notes,
     period_month_name,
     window_period_hints,
 )
@@ -258,6 +259,7 @@ def _typed_months(low: str) -> str | None:
         return "2026ytd"
     if m := re.search(r"\b(?:fiscal year|fiscal|fy) ?'?(?:20)?(2[67])\b(?! ?q)", low):
         return f"20{int(m[1]) - 1}10-{last}" if m[1] == "26" else None
+    low = re.sub(r"\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*) (to|through|and|until|-) ((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*) (20\d\d)\b", r"\1 \4 \2 \3 \4", low)
     said = [f"{year}{_MONTH_NO[month]}" for month, year in _MONTH_YEAR.findall(low)]
     if not said or any(not ALL_PERIODS[0] <= p <= last for p in said):
         return None
@@ -602,7 +604,7 @@ Never reproduce the visual as a Markdown table or JSON snippet in prose.
 Use x_key and y_keys from actual rows (for horizontal_bar, bar, grouped_bar, stacked_bar, and diverging charts ALWAYS set x_key to the human label column such as 'name', NEVER a numeric column like 'headcount' or a raw code), series_by to split a line or grouped bar by group (e.g. department_code or name when comparing multiple departments over time), or columns for tables. For run_driver_attribution, run_threshold_analysis,
 run_bureau_diagnostic, scatter or FEVS history charts the defaults are tailored and the server writes the first three titles. No numeric findings in visual titles or subtitles.
 Optionally finish on a new line with FOLLOWUPS: ["question?", "question?"] using 2-3 short, specific next questions.
-Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor, NN NASA (an independent agency, not a cabinet department).
+Department codes: DOD Defense, HS Homeland, TR Treasury, HE HHS, AG Agriculture, CM Commerce, DL Labor, NN NASA (an independent agency, not a cabinet department). Inside DOD, agency_code is the service: AR Army, NV Navy and Marine Corps, AF Air Force, DD the defense-wide agencies. The prebuilt tools can't filter on it, so for the Army, the Navy or the Air Force as a whole use run_governed_sql with agency_code = 'AR', 'NV' or 'AF'. Never find a service with LIKE on bureau names: most Navy bureaus don't have Navy in their name.
 When asked how many engineers an agency has, count engineers (stem_occupation_type = 'ENGINEERING OCCUPATIONS'), not everyone in the Engineering & Architecture function, which also holds technicians and trainees.
 Bureaus: {", ".join(k+"="+v[0] for k,v in BUREAU_ALIASES.items())}.
 Functions: {" | ".join(MAJOR_FUNCTIONS)}.
@@ -2600,6 +2602,36 @@ class ConversationalAnalyst:
             {"chart_type": "horizontal_bar", "title": title[0].upper() + title[1:], "subtitle": res["window_label"], "x_key": "name", "y_keys": [key], "unit": "pct" if key.endswith("_pct") else "count", "sort_order": "none"}, res)}, res)
         return self._from_summary(res, role, draft, chart, args, depts, f"Ranked by {_human_label(key)}, {by}")
 
+    def _services(self, low, role, funcs, window):
+        """The Army, the Navy or the Air Force as a whole: people now, people at the start, and who came and went. None for anything narrower."""
+        named = [(code, name) for words, code, name in ((r"\barmy\b", "AR", "Army"), (r"\bnavy\b", "NV", "Navy and Marine Corps"), (r"\bair force\b", "AF", "Air Force")) if re.search(words, low)]
+        if not named or funcs or role.scope_level != "enterprise" or not re.search(r"\bhow many\b|headcount|\bchang\w+|\blos[et]\b|\bleft\b|\bhir\w+|\bshr[aiu]nk\w*|\bgr[eo]w\w*|\bcompare\b|\bsize\b|\battrition\b", low) \
+                or re.search(r"corps of engineers|command|medical|reserve|academy|collar|engineers|under|over \d|part-time|full-time|supervisor|manager|degree|\bpay\b|paid|salar|survey|\bai\b|veteran|by |each|which|exclud|except|quit|retire|resign|laid|layoff|buyout", low):
+            return None
+        base, start, end, label = resolve_window(window)
+        codes = ", ".join(f"'{c}'" for c, _ in named)
+        ask = lambda view, more="": self.engine.run_governed_sql(role, f"SELECT agency_code, SUM(cnt)::BIGINT AS people FROM {view} WHERE agency_code IN ({codes}){more} GROUP BY 1 ORDER BY 1")  # noqa: E731
+        span = f" AND period BETWEEN '{start}' AND '{end}'"
+        now, left, came = ask("v_emp_latest"), ask("v_separations", span), ask("v_accessions", span)
+        was = ask("v_emp_start") if base == ALL_PERIODS[0] else {"rows": []}
+        held = [{r["agency_code"]: r["people"] for r in t["rows"]} for t in (now, was, left, came)]
+        if any(code not in held[i] or held[i][code] is None for code, _ in named for i in (0, 2, 3)):
+            return None
+        months = f"from {_period_month_name(start)} through {_period_month_name(end)}"
+        lines = []
+        for code, name in sorted(named, key=lambda n: held[0][n[0]] - held[1].get(n[0], 0)):
+            people, before = held[0][code], held[1].get(code)
+            change = f", {'down' if people < before else 'up'} **{abs(people - before):,}** ({100 * abs(people - before) / before:.1f}%) from {before:,} in {_period_month_name(base)}" if before else ""
+            lines.append(f"**{name}** has **{people:,}** civilian employees as of {_period_month_name(ALL_PERIODS[-1])}{change}. {held[2][code]:,} left and {held[3][code]:,} were hired {months}.")
+        return {
+            "answer_markdown": "\n\n".join(lines), "access_denied": False, "visuals": [], "visual_context": None,
+            "provenance": {
+                "engine_layer": "Controlled SQL Fallback", "tools_called": ["run_governed_sql"], "datasets": now.get("datasets") or ["OPM Federal Workforce Data (Aug 2025 – Sep 2026)"], "role_scope": role.scope_summary, "window_label": label,
+                "formulas_and_terms": [], "pay_redacted": False, "cells_suppressed": 0, "fallback_note": None, "caveats": headcount_data_notes(base, end, True), "sql_preview": "Military departments by agency_code", "llm_mode": "local",
+            },
+            "followups": [],
+        }
+
     def _everyone_but(self, low, role, subs, funcs, window):
         """"How many people left, excluding Defense?" used to get Defense's own number. None when nothing is left out."""
         out = _LEAVING_OUT.search(low)
@@ -2662,6 +2694,12 @@ class ConversationalAnalyst:
         rows = [r for r in res["rows"] if not r.get("suppressed")][:5]
         span = f"From {_period_month_name(res['period_months'][1])} through {_period_month_name(res['period_months'][2])}"
         asked = next(((key, said) for words, key, said in _COUNT_ASKED if re.search(words, low)), None)
+        if not named and re.search(r"\bhow many (?:people|employees|workers|staff)\b", low) and "function" not in low:
+            whole = {"separations": ("total_seps", "left, transfers included"), "hires": ("total_hires", "were hired"), "core_vol_quits": ("total_core_vol_quits", "quit, deferred resignations not counted"),
+                     "drp_exits": ("total_drp_exits", "took deferred resignation"), "core_retirements": ("total_core_retirements", "retired, deferred resignations not counted")}
+            bits = [f"**{res['totals'][total]:,}** {said}" for words, key, _ in _COUNT_ASKED if key in whole and re.search(words, low) for total, said in [whole[key]] if isinstance(res["totals"].get(total), int)]
+            if bits:
+                return f"{span}, across these agencies: " + "; ".join(bits) + ".\n\n"
         if 2 <= named <= 5 and len(rows) >= 2 and asked:
             what = {"separations": "exits, transfers included", "hires": "hires", "core_vol_quits": "quits, deferred resignations not counted", "drp_exits": "deferred resignations",
                     "core_retirements": "retirements, deferred resignations not counted", "reductions_in_force": "layoffs"}[asked[0]]
@@ -2831,6 +2869,8 @@ class ConversationalAnalyst:
         if ranked := self._ranked(low, role, depts, subs, funcs, window):
             return ranked
 
+        if service := self._services(low, role, funcs, window):
+            return service
         if rest := self._everyone_but(low, role, subs, funcs, window):
             return rest
 
@@ -4217,7 +4257,7 @@ class ConversationalAnalyst:
                 )
                 draft = (
                     f"Over **{res['window_label']}**, {comp} across this {_fmt_int(tot_hc)}-employee workforce. "
-                    f"**{_short_name(lead['name'])}** led at **{_fmt_num(lead['drp_takeup_pct'])} DRP take-up** vs. **{_fmt_num(lead['core_vol_attrition_pct'])} core voluntary quits** "
+                    f"**{_short_name(lead['name'])}** led " + (f"at **{_fmt_num(lead['core_vol_attrition_pct'])} core voluntary quits** vs. **{_fmt_num(lead['drp_takeup_pct'])} DRP take-up** " if sort_by == "core_vol_attrition_pct" else f"at **{_fmt_num(lead['drp_takeup_pct'])} DRP take-up** vs. **{_fmt_num(lead['core_vol_attrition_pct'])} core voluntary quits** ") +
                     f"(net headcount change **{_fmt_num(lead['net_change_pct'], '+.1f')}**)."
                 )
             draft = self._asked_first(res, low, len(depts or []) + len(subs or [])) + draft

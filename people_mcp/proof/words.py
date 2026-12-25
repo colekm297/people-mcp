@@ -178,6 +178,10 @@ class Book:
         if key == "DC":
             return {"district of columbia", "washington d c", "washington dc", "washington district of columbia"}
         said = {STATES.get(key, "")} if by == "state" else set(self.labels["any"].get(f"s:{key}", ())) if by == "s" else {key, key.split(" (")[0]}
+        if " / " in (bare := key.split(" (")[0]) and by not in ("s", "state"):  # "term or non-permanent", "managers and supervisors"
+            a, b = bare.split(" / ", 1)
+            said |= {f"{a}{s} {w} {b}{s}" for w in ("or", "and") for s in ("", "s")} | ({"Non-Permanent"} if b == "Non-Permanent" else set())
+        said |= {"65 OR MORE": {"65 or older", "65 and older", "65 and over", "65 or over"}, "LESS THAN 20": {"under 20", "under the age of 20", "younger than 20"}}.get(key, set())
         return {f for n in said if (f := plain(n))}
 
     def official(self, code: str) -> tuple[str, set[str]]:
@@ -193,10 +197,10 @@ class Book:
         return any(fits(label, n, kind, code) for n in names)
 
 
-SENTENCES = re.compile(r"(?<!\.[A-Z]\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")
+SENTENCES = re.compile(r"(?<!\.[A-Z]\.)(?<!vs\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")
 CLAIM = re.compile(r"\b(?:most|highest|largest|biggest|greatest|led|leads|leading|top|widest|steepest|sharpest|fastest|fewest|lowest|smallest|least|slowest)\b", re.I)
 NUMBER = re.compile(r"(?<![\w.,$/#-])(?P<sign>[-−+–]?)(?P<usd>\$?)(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<unit>\s?(?:%|percent\b|percentage points?\b|pp\b|x\b|K\b|M\b|B\b|(?:million|billion|thousand)\b))?(?![\w])")
-_SPLIT = re.compile(r"(?<!\.[A-Z]\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")  # not after the "U.S." in "U.S. Army"
+_SPLIT = re.compile(r"(?<!\.[A-Z]\.)(?<!vs\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")  # not after the "U.S." in "U.S. Army"
 _CLAUSE = re.compile(r"[;]|,\s+(?:while|and|but|with|against|whereas|followed by|compared)\b|\bwhile\b|\bwhereas\b|\bbut\b|\bcompared (?:with|to)\b|\bagainst\b")
 _YEAR = re.compile(r"^(?:19|20)\d\d$")
 _UP = re.compile(r"\b(?:rose|grew|gr[eo]w(?:th|ing)?|gain(?:ed|s)?|added|adding|increas\w+|climb\w*|expand\w*|up(?! to)|swelled|net gain)\b", re.I)
@@ -219,10 +223,14 @@ class Slip:
 def _worth_checking(m: re.Match[str], text: str) -> bool:
     n, unit = m["n"], (m["unit"] or "").strip()
     after, before = text[m.end():m.end() + 24].lower(), text[max(0, m.start() - 24):m.start()].lower()
+    if re.search(r"\b(?:bureaus?|agencies|agency|departments?|groups?|units?|those|ones|components?) (?:with|of|over|having|employing)(?: at least| more than| over| under| fewer than| a minimum of)?[ *]+$", text[max(0, m.start() - 60):m.start()], re.I) and int(float(n.replace(",", ""))) % 50 == 0:
+        return False  # "among bureaus with at least 1,000 people" is where the line was drawn
     if unit or m["usd"] or "," in n or "." in n or m["sign"] == "+":
         return True
     if n == "0" and re.match(r"\*{0,2} (?:exits?|hires?|people|quits?|deferred|separations?|retirements?|layoffs?)\b", after):
         return True  # "0 exits" is a claim, and a hidden number is not a zero
+    if int(n) >= 13 and re.match(r"\*{0,2} (?:in|at) (?:the )?[A-Z]", text[m.end():m.end() + 24]) and not re.search(r"(?:^|[ (])(?:gs|step|level|top|page)[- ]?$", before):
+        return True  # "107 in Virginia"
     if int(n) >= 13 and re.search(r"\b(?:down|up|by)[ *]+$", before) and not re.match(r"[*]* ?(?:%|percent|month|year|day)", after):
         return True
     if _YEAR.match(n) or re.search(r"(?:january|february|march|april|may|june|july|august|september|october|november|december|sept?|oct|nov|dec|jan|feb|aug)\.? $", before):
@@ -286,7 +294,7 @@ def read_prose(prose: str, book: Book, asked: Asked, question: str, extra: Itera
                 slips.append(Slip(raw, f"{m[0].strip()} {said} is written, and it isn't zero"))
                 continue
             mates = [(float(x["n"].replace(",", "")), "count") for x in NUMBER.finditer(text) if x.start() != m.start() and not (x["unit"] or "").strip() and not x["usd"] and "." not in x["n"] and not _YEAR.match(x["n"])]
-            if why := (not _worked_out(value, places, unit, mates, book) and _wrong_owner(m, text, names, matches, book)) or _wrong_time(m, text, numbers, matches, book) or _wrong_measure(m, text, matches, names, book) or _wrong_way(m, text, matches):
+            if why := (not _worked_out(value, places, unit, mates, book) and _wrong_owner(m, text, names, matches, book)) or _only_part(m, text, matches) or _wrong_time(m, text, numbers, matches, book) or _wrong_measure(m, text, matches, names, book) or _wrong_way(m, text, matches):
                 slips.append(Slip(raw, why))
         cuts = [0, *(c.start() for c in re.finditer(r",? \b(?:while|whereas|but|and)\b", text)), len(text)] if _MOST.search(text) and _LEAST.search(text) else [0, len(text)]
         for a, b in zip(cuts, cuts[1:]):  # "X fell the most, while Y fell the least" is two claims
@@ -317,6 +325,19 @@ def _wrong_time(m: re.Match[str], text: str, numbers: list[re.Match[str]], match
         if any(g.table >= 0 and spans[g.table] == asked.dates and (g.figure, g.who) == (f.figure, f.who) for g in book.facts):
             return f"{m[0].strip()} is given for {said[0]}, and it is the number for other months"
     return ""
+
+
+def _only_part(m: re.Match[str], text: str, matches: list[Fact]) -> str:
+    """A query split two ways, and one cell of it given as the whole: "107 in Virginia", when 107 is Virginia's rows for one pay area."""
+    said, cells = plain(text), [str(f.key).split(" / ") for f in matches if f.table < 0 and f.key]
+    if len(cells) < len(matches) or not cells:
+        return ""
+    for parts in cells:
+        rest = [p for p in parts if not re.fullmatch(r"[A-Z0-9]{2,4}", p) and p.isupper() is False or "," in p]
+        told = lambda p: plain(p) in said or plain(STATES.get(p, p)) in said  # noqa: E731
+        if len(parts) < 2 or all(told(p) for p in parts) or not any(told(p) for p in parts) or not rest:
+            return ""
+    return f"{m[0].strip()} is only one part of that group"
 
 
 def _share_of_all(m: re.Match[str], text: str, names: list[Any], value: float, places: int, book: Book) -> bool:
@@ -378,7 +399,7 @@ def _owner(m: re.Match[str], text: str, names: list[Any]) -> Any:
     after = [n for n in names if n.start >= m.end()]
     if after and (gap := text[m.end():after[0].start]) and len(gap) < 60 and not re.search(r"[,;:()]", gap) and re.search(r"\b(?:at|in|for|from|across|left|leave|quit|joined)\b(?: the)?\s*$", gap) and not NUMBER.search(gap) and not _CLAUSE.search(gap):
         return after[0]
-    if after and after[0].kind == "g" and re.fullmatch(r"[* ]*(?:(?:active|federal|total) )?(?:employees|people|staff|workers|jobs|positions|roles)?[* ]*(?:who (?:are|have|work)|aged|with|on|at|in|of|working (?:in|at))?(?: the)?[* ]*", text[m.end():after[0].start]):
+    if after and after[0].kind == "g" and re.fullmatch(r"[* ]*(?:(?:active|federal|total) )?(?:employees|people|staff|workers|jobs|positions|roles)?[* ]*(?:(?:who )?(?:are|were|is|have|work)|aged|with|on|at|in|of|working (?:in|at))?(?: the)?[* ]*", text[m.end():after[0].start]):
         return after[0]
     before = [n for n in names if n.end <= m.start()]
     if (pair := _AGAINST.search(text)) and len({n.code for n in names if n.end <= pair.start()}) == 2:  # "Treasury lost a bigger share than Commerce (32% versus 17%)"
@@ -394,11 +415,12 @@ def _owner(m: re.Match[str], text: str, names: list[Any]) -> Any:
         if len(run) > 1 and m.start() in [x.start() for x in run] and len(before) >= len(run):
             return before[-len(run):][[x.start() for x in run].index(m.start())]
     inside = [n for n in before if n.start >= left]
+    # A trait is only a number's owner when the two stand side by side. Agencies carry through a sentence, traits don't.
+    touching = lambda n: n.kind != "g" or n.start >= m.end() or len(gap := text[n.end:m.start()]) <= 28 and not re.search(r"[.;\d]", gap)  # noqa: E731
     if inside:
-        return inside[-1]
-    if before:
-        return before[-1]
-    return None
+        near = [n for n in inside if touching(n)]
+        return near[-1] if near else None
+    return before[-1] if before and touching(before[-1]) else None
 
 
 def _wrong_owner(m: re.Match[str], text: str, names: list[Any], matches: list[Fact], book: Book) -> str:
@@ -754,7 +776,7 @@ def plainly(book: Book, asked: Asked, short: Any) -> str:
         for r in rows[:many]:
             bits = [f"{r[f]:{'+,' if f == 'net_change' else ','}} {say[f]}" for f in wanted if isinstance(r.get(f), int)]
             if bits:
-                parts.append(f"{(STATES.get(str(r['name']), str(r['name'])) if s.by == 'state' else short(r['name']) if t.kind or s.by == 's' else r['name'])}: {', '.join(bits)}")
+                parts.append(f"{({**STATES, 'REDACTED': 'State withheld by OPM', 'NDR': 'No state reported'}.get(str(r['name']), str(r['name'])) if s.by == 'state' else short(r['name']) if t.kind or s.by == 's' else r['name'])}: {', '.join(bits)}")
         if parts:
             return (f"In {_month(s.last)}" if wanted == ["headcount"] else f"From {span}") + (f" at {short(where)}" if (where := next(iter(sorted(book.official(book._single(s))[1])), "") if book._single(s) else "") else "") + ", counted twice:\n\n" + "\n".join(f"- {p}" for p in parts) + (f"\n\nThe other {len(rows) - many} are in the table." if len(rows) > many else "")
     return ""

@@ -160,12 +160,12 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 make test             # full local suite (539 tests; needs both local databases)
 make test-fixture     # CI mode: synthetic data, no download (257 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
-make proof            # recount every table, plant 102 errors, ask 300 fresh questions, run the tests
+make proof            # recount every table, plant 104 errors, ask 300 fresh questions, run the tests
 ```
 
 `python -m people_mcp.proof ship` is how it deploys: everything above, then a version with no readers, 20 fresh questions to it, then readers, then more questions, and straight back to the old version if one is wrong. The image also runs the checks on itself as it is built, so a deploy that skips the command still can't ship a build that fails. `python -m people_mcp.proof nightly URL` asks the live site 20 new questions, without calling the AI, and compares the answers with OPM's files.
 
-`tests/ai_answers.json` holds 48 real turns by the live model. Replaying them costs nothing and shows both sides: the four the checks have to stop (three with the wrong dates, one that added two kinds of exit together) and the 44 they have to leave alone.
+`tests/ai_answers.json` holds 62 real turns by the live model, read one by one, with the main numbers checked against OPM's raw files. Ten were wrong or missed the question: three on dates, one that added two kinds of exit together, three that looked for the Army or Navy by bureau name, one that gave everyone's number for full-time staff, one wrong state, and one that never answered. The checks have to stop those ten and leave the other 52 alone. Replaying them costs nothing.
 
 CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, the factor model's statistics, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository. CI also builds the whole app database from made-up people (`tests/made_up.py`) and runs the double count, the planted errors and 300 fresh questions on it.
 

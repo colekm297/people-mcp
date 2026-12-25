@@ -386,6 +386,9 @@ APP = [
     # Two that got past the checks on the live site, minutes after they first went up.
     AppPlant("'since May' answered with six months, beside a monthly table that has the right ones", "How many people left the Coast Guard since May 2026?", "[HSAC separations 6m]", model=[_call(TREND, window="13m", sub_agencies=["HSAC"]), _call(SUMMARY, group_by="sub_agency", window="6m", sub_agencies=["HSAC"]), {"text": "**[HSAC separations 6m]** employees left the Coast Guard over the past 6 months (April through September 2026)."}]),
     AppPlant("everyone's headcount given for full-time staff", "How many full-time employees does the Secret Service have?", "[HSAD headcount]", model=[_call("query_workforce_cut", dimension="work_schedule", sub_agencies=["HSAD"]), _call(SUMMARY, group_by="sub_agency", window="13m", sub_agencies=["HSAD"]), {"text": "The Secret Service has **[HSAD headcount]** full-time employees."}]),
+    AppPlant("the same again in other words", "How many full-time employees does the Secret Service have?", "[HSAD headcount]** are full-time", model=[_call("query_workforce_cut", dimension="work_schedule", sub_agencies=["HSAD"]), _call(SUMMARY, group_by="sub_agency", window="13m", sub_agencies=["HSAD"]),
+             {"text": "The U.S. Secret Service has a total headcount of **[HSAD headcount]** employees, of which **[HSAD headcount]** are full-time employees."}]),
+    AppPlant("custom SQL: the Navy read as bureaus with Navy in their name", "How many blue-collar workers does the Navy have?", "[NAVYNAMED blue]", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS headcount FROM v_emp_latest WHERE department_code = 'DOD' AND sub_agency LIKE '%NAVY%' AND occupational_category = 'BLUE COLLAR'"), {"text": "The Navy has **[NAVYNAMED blue]** blue-collar workers."}]),
     AppPlant("an agency the data doesn't hold, passed over in silence", "Which occupations lost the most people at the VA or NIH?", "", model=[_call(SUMMARY, group_by="series", window="13m", sub_agencies=["HE38"], sort_by="net_change"), {"text": "**General Health Science** lost the most people."}]),
     AppPlant("a number nobody looked up", "How many people left NASA?", "6,250", model=[NASA, {"text": "**6,250** people left NASA from September 2025 to September 2026."}]),
     AppPlant("ten months set beside twelve", "Compare exits at NASA in 2026 with the past year", "", model=[_call(SUMMARY, group_by="department", window="2026ytd", departments=["NN"]), _call(SUMMARY, group_by="department", window="12m", departments=["NN"]),
@@ -434,6 +437,9 @@ def fill(text: str, counter: Any) -> str:
 
     def number(m: re.Match[str]) -> str:
         who, figure, *rest = m[1].split()
+        if who == "NAVYNAMED":
+            held = counter.con().execute("SELECT coalesce(sum(n), 0) FROM proof.staff WHERE p = ? AND category = 'BLUE COLLAR' AND o IN (SELECT code FROM proof.labels WHERE kind = 'o' AND name LIKE '%NAVY%')", [LAST])
+            return f"{held.fetchone()[0]:,}"
         if who == "STATE":
             return f"{count(counter.con(), Spec(by='state'))[0][next(k for k, v in STATES.items() if v == figure)]['now']:,}"
         if figure in ("lasting", "age", "role", "state"):  # "[CM54 age 20-24 25-29]": the people there in those groups

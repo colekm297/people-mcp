@@ -103,7 +103,7 @@ def test_every_planted_error_is_caught_and_every_right_answer_let_through() -> N
 
 @BUILT
 def test_real_ai_answers_go_through_unless_they_were_wrong(tmp_path: Path) -> None:
-    """48 real turns by the live model, recorded on December 24, 2026. Four used the wrong dates and one added two kinds of exit together. Those five have to be stopped, and nobody else."""
+    """Real turns by the live model, recorded on December 24, 2026. The ones listed at the end were wrong, checked against OPM's raw files, and have to be stopped. The rest have to go through."""
     from people_mcp.proof.count import LAST
     with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as con:
         if stamp.read(con)["made_up"] or LAST != "202609":
@@ -123,7 +123,11 @@ def test_real_ai_answers_go_through_unless_they_were_wrong(tmp_path: Path) -> No
     finally:
         gate.log = held
     assert set(touched) == {"Compare exits at NOAA and NIST in fiscal year 2026", "What happened at the Census Bureau this year?", "How many people were hired and how many left in fiscal year 2026?",
-                            "How many people retired from Treasury, including deferred resignations?"}, touched
+                            "How many people retired from Treasury, including deferred resignations?",  # added everyone who took deferred resignation
+                            "How many full-time employees does the Secret Service have?",  # everyone's number
+                            "Show headcount by state for Homeland Security",  # 107 for Virginia, which has 7,769
+                            "How many supervisors does the Census Bureau have?",  # the app fell back to an answer that never said
+                            "How many blue-collar workers does the Navy have?", "Did the Army or the Navy lose more people?", "How has the Army's civilian headcount changed?"}, touched  # found them by bureau name
 
 
 def test_fresh_questions_are_fresh() -> None:

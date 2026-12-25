@@ -180,6 +180,29 @@ class Query:
         jobs = tuple(("s", tuple(str(v) for v in said)) for said in self._jobs(top))
         return Spec(by=by, more=jobs, agencies=tuple(agencies), bureaus=tuple(bureaus), work=tuple(work), never=tuple(never), first=max(first, shift(FIRST, 1)), last=last, base=shift(first, -1) if first > FIRST else FIRST)
 
+    def bureaus(self) -> list[frozenset[str]]:
+        """The bureaus each of this query's agency tests lets in, in every step of it. "sub_agency LIKE '%NAVY%'" is three of the Navy's twenty."""
+        places = {"department_code", "department", "agency_code", "agency", "sub_agency_code", "sub_agency"}
+        tests: list[list[dict[str, Any]]] = []
+        for n in _walk(self.node):
+            if n.get("type") == "SELECT_NODE" and (top := n.get("where_clause")):
+                tests.append(_children(top) if top.get("type") == "CONJUNCTION_AND" else [top])
+            if n.get("class") == "CASE":
+                tests += [[c["when_expr"]] for c in n["case_checks"]]
+        out, held = [], getattr(self, "table", "staff")
+        self.table = "staff"
+        for parts in tests:
+            mine = [p for p in parts if (seen := {n["column_names"][-1].lower() for n in _walk(p) if n.get("class") == "COLUMN_REF"}) and seen <= places]
+            if mine:
+                self.params = []
+                try:
+                    where = " AND ".join(self._sql(p) for p in mine)
+                    out.append(frozenset(r[0] for r in self.con.execute(f"SELECT DISTINCT o FROM proof.staff WHERE {where}", self.params).fetchall()))
+                except (Unreadable, KeyError, TypeError):
+                    continue
+        self.table = held
+        return out
+
     def _jobs(self, top: dict[str, Any]) -> list[list[Any]]:
         """Occupations the query is limited to, by code or by name."""
         out = []
@@ -347,6 +370,7 @@ def recount(counter: Counter, sql: str, result: dict[str, Any], bureau: str | No
     except Unreadable as exc:
         return None, str(exc)
     v.wrong += q.faults() if result.get("rows") else []  # with nothing found, the app already tells the model which values exist
+    v.bureaus = q.bureaus() if not v.wrong else []
     if q.node.get("type") == "SELECT_NODE" and not q.steps:
         v.spec, v.only, v.uses = q.spec(), q.traits("where_clause"), q.traits("where_clause", "select_list")
     if v.wrong:
@@ -355,7 +379,7 @@ def recount(counter: Counter, sql: str, result: dict[str, Any], bureau: str | No
         keys, truth, values = q.again(bureau)
     except (Unreadable, KeyError, IndexError, TypeError) as exc:
         v.skipped.add("the rest")
-        return (v if v.spec else None), str(exc)
+        return (v if v.spec or v.bureaus else None), str(exc)
     except Exception as exc:  # the ledger refused what the parser let through: a limit of the check, not of the answer
         return None, type(exc).__name__
     try:

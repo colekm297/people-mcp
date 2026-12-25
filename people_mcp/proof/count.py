@@ -217,6 +217,7 @@ class Verdict:
     kinds: list[set[tuple[str, bool]]] = field(default_factory=list)  # for a custom query: the kinds of exit or hire behind each number it returned
     fits: set[Any] = field(default_factory=set)  # the groups that belong in the table, listed or not
     about: dict[str, str] = field(default_factory=dict)  # and what each of its columns counts, in a word
+    bureaus: list[frozenset[str]] = field(default_factory=list)  # the bureaus each of its tests on an agency lets in
     only: set[str] = field(default_factory=set)  # the traits it limits people to
     uses: set[str] = field(default_factory=set)  # every trait it looks at
 

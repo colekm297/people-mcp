@@ -2965,5 +2965,698 @@
 "role": "model"
 }
 ]
+},
+{
+"question": "How many full-time employees does the Secret Service have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"sub_agencies": [
+"HSAD"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"HSAD"
+],
+"window": "13m",
+"dimension": "work_schedule"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The U.S. Secret Service has **8,800** full-time employees (out of 8,909 total staff) as of September 2026."
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The U.S. Secret Service has a total headcount of **8,909** employees, of whom **8,800** are full-time employees as of September 2026."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many part-time staff work at the Forest Service?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"departments": [
+"AG"
+],
+"dimension": "work_schedule",
+"sub_agencies": [
+"AG11"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The number of part-time staff at the Forest Service is hidden to protect small groups (fewer than 5 people or suppressed)."
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The number of part-time staff at the Forest Service is hidden to protect small groups."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many temporary workers does the IRS have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"departments": [
+"TR"
+],
+"sub_agencies": [
+"TR93"
+],
+"dimension": "appointment_type"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT appointment_stability, work_schedule_group, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE sub_agency_code = 'TR93' GROUP BY appointment_stability, work_schedule_group ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"TR93"
+],
+"departments": [
+"TR"
+],
+"dimension": "work_schedule"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT appointment_stability, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE sub_agency_code = 'TR93' GROUP BY appointment_stability ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Internal Revenue Service (IRS) has **127** workers in term or non-permanent appointments, with an additional **2,128** staff in other or unspecified appointment categories. \n\n* **Term / Non-Permanent:** 127 workers (representing about 0.2% of the workforce).\n* **Other / Unspecified:** 2,128 workers (about 3.0%).\n* **Seasonal / Intermittent Work Schedule:** Beyond appointment stability, the IRS employs **8,308** seasonal or intermittent workers (11.6% of staff), the majority of whom hold permanent seasonal positions."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people with a master's degree work at NOAA?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"dimension": "education_tier",
+"sub_agencies": [
+"CM54"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "**2,915 employees** with a master's or professional degree work at NOAA (representing 29.5% of the agency's total workforce)."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many supervisors does CBP have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"dimension": "supervisor_tier",
+"sub_agencies": [
+"HSBD"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Customs and Border Protection (CBP) has **11,789** supervisory and leadership personnel across active tiers, comprising:\n\n* **Manager / Supervisor:** 11,572\n* **Senior Executive:** 125\n* **Team Leader:** 92"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Customs and Border Protection has **11,572** employees in the Manager / Supervisor tier, along with **125** Senior Executives and **92** Team Leaders."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many blue-collar workers does the Navy have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT sub_agency_code, sub_agency, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE department_code = 'DOD' AND (sub_agency ILIKE '%NAVY%' OR sub_agency ILIKE '%DEPARTMENT OF THE NAVY%') GROUP BY sub_agency_code, sub_agency"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT pay_plan_code, major_function, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE department_code = 'DOD' AND (sub_agency ILIKE '%NAVY%' OR sub_agency ILIKE '%DEPARTMENT OF THE NAVY%') GROUP BY pay_plan_code, major_function ORDER BY headcount DESC LIMIT 20"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT occupational_category, pay_plan_code, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE department_code = 'DOD' AND (sub_agency ILIKE '%NAVY%' OR sub_agency ILIKE '%DEPARTMENT OF THE NAVY%') AND (pay_plan_code IN ('WG', 'WL', 'WS', 'WM', 'WT', 'WD') OR occupational_category ILIKE '%TRADES%') GROUP BY occupational_category, pay_plan_code ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT SUM(cnt)::BIGINT AS total_blue_collar FROM v_emp_active WHERE department_code = 'DOD' AND (sub_agency ILIKE '%NAVY%' OR sub_agency ILIKE '%DEPARTMENT OF THE NAVY%') AND occupational_category = 'BLUE COLLAR'"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Navy components in this dataset have **4,889** blue-collar workers (spanning wage-grade plans such as WG, WL, and WS)."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people over 60 work at the FDA?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"HE36"
+],
+"dimension": "age_band"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "There are **2,891** employees over 60 working at the Food and Drug Administration (1,477 aged 60–64 and 1,414 aged 65 or older).\n\nFOLLOWUPS: [\"What is the retirement risk share at the FDA?\", \"How does FDA's age distribution compare to NIH?\", \"What are the largest job functions at the FDA?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many GS-15s work at Commerce?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT department, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE department_code = 'CM' AND grade = '15' AND pay_plan_code = 'GS' GROUP BY department"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "There are **2,463** GS-15 employees working at the Department of Commerce."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many union members does the TSA have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"HSBC"
+],
+"dimension": "bargaining_unit"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Transportation Security Administration (TSA) has **53,576 employees** (about 90.5% of its workforce) listed under a redacted bargaining unit category in OPM data, meaning an exact count of union members is not publicly disclosed."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people work at the CDC and how many are over 55?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"HE39"
+],
+"dimension": "age_band",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"sub_agencies": [
+"HE39"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+"name",
+"headcount"
+],
+"unit": "count",
+"source_args": {
+"dimension": "age_band",
+"sub_agencies": [
+"HE39"
+],
+"window": "13m"
+},
+"y_label": "Headcount",
+"subtitle": "Headcount by Age Bracket at the Centers for Disease Control and Prevention",
+"x_label": "Age Bracket",
+"source_tool": "query_workforce_cut<span>age_bracket</span>",
+"kind": "chart",
+"x_key": "name",
+"chart_type": "horizontal_bar",
+"title": "CDC Workforce by Age Bracket",
+"y_keys": [
+"headcount"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": ""
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_args": {
+"sub_agencies": [
+"HE39"
+],
+"window": "13m",
+"dimension": "age_band"
+},
+"x_key": "name",
+"columns": [
+"name",
+"headcount"
+],
+"subtitle": "Headcount by Age Bracket at the Centers for Disease Control and Prevention",
+"x_label": "Age Bracket",
+"chart_type": "horizontal_bar",
+"unit": "count",
+"y_keys": [
+"headcount"
+],
+"title": "CDC Workforce by Age Bracket",
+"y_label": "Headcount",
+"kind": "chart",
+"source_tool": "query_workforce_cut"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Centers for Disease Control and Prevention employs **9,067** staff,"
+},
+{
+"text": " with **2,735** employees over age 55 (representing about 30.2% of the workforce).\n\n- Workers aged 55 to 59 make up the largest senior bracket at 1,247 employees, followed by 981 in the 60–64 bracket and 507 aged 65 or older.\n- The 45–49 age bracket forms the single largest overall cohort with 1,443 employees.\n\nFOLLOWUPS: [\"What is the average tenure of CDC staff over 55?\", \"How do CDC retirement risk rates compare across other health agencies?\", \"What are the primary job functions of CDC's senior workforce?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Centers for Disease Control and Prevention employs **9,067** staff, with an estimated retirement-risk share of **38.5%**.\n\n- Detailed age brackets from OPM records include 1,247 employees aged 55–59, 981 employees aged 60–64, and 507 employees aged 65 or older.\n- The 45–49 age bracket forms the single largest overall cohort with 1,443 employees.\n\nFOLLOWUPS: [\"What is the average tenure of CDC staff over 55?\", \"How do CDC retirement risk rates compare across other health agencies?\", \"What are the primary job functions of CDC's senior workforce?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which bureau has the oldest workforce?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"limit": 1,
+"group_by": "sub_agency",
+"sort_order": "desc",
+"sort_by": "retirement_risk_pct"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"limit": 5,
+"sort_by": "retirement_risk_pct",
+"sort_order": "desc",
+"min_headcount": 1000
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"unit": "pct",
+"title": "Oldest Workforces by Bureau",
+"chart_type": "horizontal_bar",
+"columns": [
+{
+"label": "Bureau",
+"key": "name"
+},
+{
+"label": "Retirement Risk Share",
+"key": "retirement_risk_pct",
+"format": "pct"
+}
+],
+"x_key": "name",
+"y_keys": [
+"retirement_risk_pct"
+],
+"y_label": "Retirement Risk Share (%)",
+"subtitle": "Bureaus with highest estimated retirement-risk share (headcount ≥ 1,000)",
+"x_label": "Bureau",
+"kind": "chart"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Among bureaus with at least 1,000 employees, the **US Army Human Resources Command** has the oldest workforce, with an **59.7%** estimated retirement-risk share (age 55+ or 20+ years of service).\n\n* **U.S. Army Human Resources Command** leads large bureaus at **59.7%** estimated retirement risk, followed closely by the **Federal Law Enforcement Training Centers** at **58.9%**.\n* The **U.S. Census Bureau** ranks third among larger agencies at **58.6%** retirement risk.\n\nFOLLOWUPS: [\"Which bureau has the youngest workforce?\", \"What is the average retirement risk share across these 8 agencies?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Among bureaus with at least 1,000 employees, the **US Army Human Resources Command** has the oldest workforce, with an **59.7%** estimated retirement-risk share.\n\n* **US Army Human Resources Command** leads large bureaus at **59.7%** estimated retirement risk, followed closely by the **Federal Law Enforcement Training Centers** at **58.9%**.\n* The **U.S. Census Bureau** ranks third among larger agencies at **58.6%** retirement risk.\n\nFOLLOWUPS: [\"Which bureau has the youngest workforce?\", \"What is the average retirement risk share across these 8 agencies?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people left NIH between January and June 2026?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT sub_agency, SUM(cnt)::BIGINT AS separations FROM v_separations WHERE sub_agency_code = 'HE38' AND period BETWEEN '202601' AND '202606' GROUP BY sub_agency"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Between January and June 2026, **641** people left the National Institutes of Health."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What share of the Census Bureau is temporary?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"CM63"
+],
+"dimension": "appointment_type"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At the Census Bureau, **16.3%** of the workforce is in term or non-permanent appointments (1,783 employees), while permanent staff make up **70.5%** (7,688 employees) and other or unspecified appointments account for **13.2%** (1,436 employees)."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people were hired by NASA in September 2026?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"window": "1m",
+"departments": [
+"NN"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "NASA hired **1,465** people in September 2026."
+}
+],
+"role": "model"
+}
+]
 }
 ]
