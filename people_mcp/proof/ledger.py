@@ -121,7 +121,7 @@ def build(con: duckdb.DuckDBPyConnection, raw: Path, agencies: Iterable[str] = c
     parts = {k: [str(p) for p in chosen[k].values()] for k in KINDS}
     con.execute(f"CREATE OR REPLACE TEMP VIEW r_staff AS SELECT snapshot_yyyymm AS p, {_SHARED}, bargaining_unit_status AS member FROM read_parquet({parts['employment']}, union_by_name=true) WHERE {where}")
     con.execute(f"CREATE OR REPLACE TEMP VIEW r_gone AS SELECT personnel_action_effective_date_yyyymm AS p, {_SHARED}, separation_category_code AS how, drp_indicator = 'Y' AS deferred FROM read_parquet({parts['separations']}, union_by_name=true) WHERE {where}")
-    con.execute(f"CREATE OR REPLACE TEMP VIEW r_joined AS SELECT personnel_action_effective_date_yyyymm AS p, {_SHARED}, accession_category_code AS how, pathways_group IS NOT NULL AS pathways FROM read_parquet({parts['accessions']}, union_by_name=true) WHERE {where}")
+    con.execute(f"CREATE OR REPLACE TEMP VIEW r_joined AS SELECT personnel_action_effective_date_yyyymm AS p, {_SHARED}, accession_category_code AS how, pathways_group IS NOT NULL AS pathways, pathways_group AS program FROM read_parquet({parts['accessions']}, union_by_name=true) WHERE {where}")
     con.execute("CREATE OR REPLACE TEMP TABLE r_codes AS SELECT DISTINCT g, s, plan, grade, status, hrs, appt FROM (SELECT g, s, plan, grade, status, hrs, appt FROM r_staff UNION ALL SELECT g, s, plan, grade, status, hrs, appt FROM r_gone UNION ALL SELECT g, s, plan, grade, status, hrs, appt FROM r_joined)")
     _lookup(con, "w_work", "r_codes", ("g", "s"), codes.work_of)
     _lookup(con, "w_band", "r_codes", ("plan", "grade"), codes.band_of)
@@ -133,8 +133,8 @@ def build(con: duckdb.DuckDBPyConnection, raw: Path, agencies: Iterable[str] = c
     kept = f"d, a, o, w_work.v AS work, s, w_band.v AS band, w_role.v AS role, {codes.service_sql(_days('p'))} AS service, stem, degree, age, w_hours.v AS hours, w_lasting.v AS lasting, category, state, place"
     con.execute(f"CREATE TABLE proof.staff AS SELECT p, {kept}, member, sum(n)::INT AS n FROM r_staff {_JOINS} GROUP BY ALL ORDER BY p, d, o")
     window = f"p BETWEEN '{MONTHS[1]}' AND '{MONTHS[-1]}'"
-    con.execute(f"CREATE TABLE proof.gone AS SELECT p, {kept}, w_how.v AS how, deferred, sum(n)::INT AS n FROM r_gone {_JOINS} LEFT JOIN w_how ON w_how.k0 = r_gone.how WHERE {window} GROUP BY ALL ORDER BY p, d, o")
-    con.execute(f"CREATE TABLE proof.joined AS SELECT p, {kept}, w_in.v AS how, pathways, sum(n)::INT AS n FROM r_joined {_JOINS} LEFT JOIN w_in ON w_in.k0 = r_joined.how WHERE {window} GROUP BY ALL ORDER BY p, d, o")
+    con.execute(f"CREATE TABLE proof.gone AS SELECT p, {kept}, w_how.v AS how, r_gone.how AS code, deferred, sum(n)::INT AS n FROM r_gone {_JOINS} LEFT JOIN w_how ON w_how.k0 = r_gone.how WHERE {window} GROUP BY ALL ORDER BY p, d, o")
+    con.execute(f"CREATE TABLE proof.joined AS SELECT p, {kept}, w_in.v AS how, r_joined.how AS code, pathways, program, sum(n)::INT AS n FROM r_joined {_JOINS} LEFT JOIN w_in ON w_in.k0 = r_joined.how WHERE {window} GROUP BY ALL ORDER BY p, d, o")
     con.execute(f"""CREATE TABLE proof.names AS SELECT o, any_value(d) AS d, any_value(a) AS a, arg_max(on_, p) AS o_name, arg_max(dn, p) AS d_name, arg_max(an, p) AS a_name FROM (
         SELECT DISTINCT snapshot_yyyymm AS p, agency_subelement_code AS o, department_code AS d, agency_code AS a, agency_subelement AS on_, department AS dn, agency AS an FROM read_parquet({parts['employment']}, union_by_name=true) WHERE {where}
         UNION ALL SELECT DISTINCT personnel_action_effective_date_yyyymm, agency_subelement_code, department_code, agency_code, agency_subelement, department, agency FROM read_parquet({parts['separations'] + parts['accessions']}, union_by_name=true) WHERE {where}) GROUP BY o""")
@@ -142,6 +142,7 @@ def build(con: duckdb.DuckDBPyConnection, raw: Path, agencies: Iterable[str] = c
         SELECT unnest(['d', 'a', 'o']) AS kind, unnest([department_code, agency_code, agency_subelement_code]) AS code, unnest([department, agency, agency_subelement]) AS name
         FROM (SELECT DISTINCT department_code, agency_code, agency_subelement_code, department, agency, agency_subelement FROM read_parquet({parts['employment'] + parts['separations'] + parts['accessions']}, union_by_name=true) WHERE {where}))""")
     con.execute(f"CREATE TABLE proof.jobs AS SELECT DISTINCT lpad(trim(occupational_series_code), 4, '0') AS s, occupational_series AS name FROM read_parquet({parts['employment'] + parts['separations'] + parts['accessions']}, union_by_name=true)")
+    _asis(con, where, parts)
     _whole(con, where, parts)
     for column, known in codes.KNOWN.items():
         for table in ("staff",) if column == "member" else ("staff", "gone", "joined"):
@@ -149,6 +150,30 @@ def build(con: duckdb.DuckDBPyConnection, raw: Path, agencies: Iterable[str] = c
             if odd:
                 raise Bad(f"codes nobody has explained yet, in {column}: {odd[:6]}")
     return listing
+
+
+# Columns the app copies straight across, by its name for them. Only custom SQL reads some of these, so no table total would show a change.
+_COPIED = {
+    "occupational_series": "occupational_series", "occupational_category": "occupational_category", "stem_occupation_type": "stem_occupation_type", "education_level_bracket": "education_level_bracket", "pay_plan_code": "pay_plan_code",
+    "grade": "grade", "age_bracket": "age_bracket", "duty_state": "duty_station_state_abbreviation", "locality_pay_area": "locality_pay_area", "annual_pay": "try_cast(annualized_adjusted_basic_pay AS INTEGER)",
+}
+COPIED = {
+    "employment": {**_COPIED, "metro_area": "core_based_statistical_area", "veteran_indicator": "veteran_indicator", "bargaining_unit_status": "bargaining_unit_status"},
+    "separations": {**_COPIED, "separation_category_code": "separation_category_code", "separation_category": "separation_category", "drp_indicator": "drp_indicator"},
+    "accessions": {**_COPIED, "accession_category_code": "accession_category_code", "accession_category": "accession_category", "pathways_group": "pathways_group"},
+}
+
+
+def tallies(columns: dict[str, str], count: str) -> str:
+    """One number per column that changes if any person's value does, and one for each person's values taken together."""
+    return ", ".join(f"sum(hash({expr})::HUGEINT * {count}) AS {name}" for name, expr in columns.items()) + f", sum(hash({', '.join(columns.values())})::HUGEINT * {count}) AS together"
+
+
+def _asis(con: duckdb.DuckDBPyConnection, where: str, parts: dict[str, list[str]]) -> None:
+    for kind, columns in COPIED.items():
+        when = "snapshot_yyyymm" if kind == "employment" else "personnel_action_effective_date_yyyymm"
+        months = f"IN ('{MONTHS[0]}', '{MONTHS[-1]}')" if kind == "employment" else f"BETWEEN '{MONTHS[1]}' AND '{MONTHS[-1]}'"
+        con.execute(f"CREATE TABLE proof.copied_{kind} AS SELECT {when} AS p, agency_subelement_code AS o, {tallies(columns, chr(34) + 'count' + chr(34) + '::INT')} FROM read_parquet({parts[kind]}, union_by_name=true) WHERE {where} AND {when} {months} GROUP BY 1, 2")
 
 
 def _whole(con: duckdb.DuckDBPyConnection, where: str, parts: dict[str, list[str]]) -> None:

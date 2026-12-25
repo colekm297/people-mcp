@@ -1513,7 +1513,6 @@ class PeopleAnalyticsEngine:
                 headcount - hc_start AS net_change, headcount - hc_start - hires + separations AS change_not_in_records
             FROM b
             ORDER BY {r_col} {r_dir} NULLS LAST, headcount DESC, code ASC
-            LIMIT {int(limit)}
         """
         with self._connect() as con:
             cur = con.execute(sql, params)
@@ -1521,15 +1520,19 @@ class PeopleAnalyticsEngine:
             rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
         suppressed, _ = apply_disclosure_controls(rows, role, count_key="headcount")
-        moves = _bureau_moves(rows, "202508")
-        suppressed += suppress_measures(rows, {
+        suppress_measures(rows, {
             "_drp": ("drp_takeup_pct",), "_rif": ("involuntary_rif_pct",),
             "_hires": ("backfill_ratio", "change_not_in_records"), "_seps": ("backfill_ratio", "change_not_in_records"),
         })
+        # "Highest" is over every bureau of 250 people or more. It was read off the short list, so it named the wrong one.
+        ranked = {**_extremes(rows), "ranked_over": f"all {len(rows)} bureaus that had 250 people or more"}
+        rows = ([r for r in rows if r.get(r_col) is not None] + [r for r in rows if r.get(r_col) is None])[:int(limit)]
+        moves = _bureau_moves(rows, "202508")
+        suppressed = sum(1 for r in rows if r.get("suppressed") or any(r.get(k) is None for k in ("drp_takeup_pct", "involuntary_rif_pct", "backfill_ratio")))
         self._audit(role, "query_restructuring_impact", {"departments": department_codes}, "allow", {"rows": len(rows)})
         return {
             "layer": "Layer 1 Pre-Aggregated Cube",
-            **_extremes(rows),
+            **ranked,
             **moves,
             **period_fields("202508", "202509", "202609"),
             "rows": rows,

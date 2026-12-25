@@ -58,6 +58,11 @@ TABLES = [
     TablePlant("staff per manager upside down", "UPDATE cube_monthly_org SET span_of_control = round(managers_hc::DOUBLE / nullif(ics_hc, 0), 2) WHERE managers_hc > 0"),
     TablePlant("the build's own totals out of date", "UPDATE analytics_build_info SET employees_latest = 1180033"),
     TablePlant("an agency the app doesn't cover slipped in", "INSERT INTO cube_monthly_org SELECT * REPLACE ('VA' AS department_code) FROM cube_monthly_org WHERE sub_agency_code = 'CM57' AND period = '202609'"),
+    # Columns nothing pre-counted uses. Only the AI's own SQL reads them, so only a check on the column itself can see these.
+    TablePlant("other pay systems filed as General Schedule", "UPDATE employment_latest SET pay_plan_code = 'GS' WHERE pay_plan_code IN ('GL', 'GG', 'GP')", "copied"),
+    TablePlant("early retirements filed as ordinary ones", "UPDATE separations SET separation_category_code = 'SD' WHERE separation_category_code IN ('SE', 'SG')", "copied"),
+    TablePlant("student trainees filed as interns", "UPDATE accessions SET pathways_group = 'INTERN' WHERE pathways_group IS NOT NULL", "copied"),
+    TablePlant("two people's pay swapped between bureaus", "UPDATE employment_latest SET annual_pay = annual_pay + 1000 WHERE rowid = (SELECT rowid FROM employment_latest WHERE annual_pay > 0 LIMIT 1)", "copied"),
     # Both counts wrong the same way. Only the definitions and the jumps can see these.
     TablePlant("transfers left out by both counts", "DELETE FROM proof.gone WHERE how = 'transferred'; UPDATE cube_monthly_org SET seps_total = seps_total - seps_transfer_out, seps_transfer_out = 0", "published"),
     TablePlant("deferred resignations counted as quits by both counts", "UPDATE cube_monthly_org SET seps_core_vol_quit = seps_core_vol_quit + seps_drp_quit, seps_drp = seps_drp - seps_drp_quit", "published"),
@@ -80,7 +85,7 @@ def run_tables(db: Path) -> list[tuple[str, bool, str]]:
             r = tables.Report()
             try:
                 con.execute(p.sql)
-                for step in ("sums", "published", "jumps", "cells") if p.look == "all" else (p.look,):
+                for step in ("sums", "published", "jumps", "copied", "cells") if p.look == "all" else (p.look,):
                     getattr(tables, step)(con, r)
                     if r.faults:
                         break
@@ -347,6 +352,16 @@ APP = [
     AppPlant("the runner-up named as the most, with its own right number", "Which department lost the most people?", "Treasury lost the most", model=[_call(SUMMARY, group_by="department", window="13m", sort_by="net_change"), {"text": "Treasury lost the most people, a net **[TR net_change]**, from September 2025 to September 2026."}]),
     AppPlant("'which had the most' answered without naming one", "Which department had the most hires?", "came to", model=[_call(SUMMARY, group_by="department", window="13m", sort_by="hires"), {"text": "Hires across all eight agencies came to **[ALL hires]** from September 2025 to September 2026."}]),
     AppPlant("one state's number given to another", "How many people work in each state?", "Texas has **[STATE California]**", model=[_call(SUMMARY, group_by="state", window="13m"), {"text": "Texas has **[STATE California]** people in September 2026."}]),
+    # The next seven came from a second AI told to read these checks and get something past them. All of them once did.
+    AppPlant("the most, read off the short list instead of everyone", "How many people were laid off across bureaus?", "had the most, **0**", _edit(SUMMARY, lambda r: r.get("highest", {}).get("reductions_in_force", {}).update(name=r["rows"][0]["name"], value=r["rows"][0]["reductions_in_force"]) if r.get("highest") else None)),
+    AppPlant("a drop taken as a share of where it ended", "How did Agriculture's headcount change?", "[AG over_the_end]%", model=[_call(SUMMARY, group_by="department", window="13m", departments=["AG"]), {"text": "Agriculture went from **[AG hc_start]** people in August 2025 to **[AG headcount]** in September 2026, down **[AG net_change]** ([AG over_the_end]%)."}]),
+    AppPlant("'since September' started in October", "How many people left Treasury since September 2025?", "", _args(SUMMARY, lambda k: k.update(window="202510-202609"))),
+    AppPlant("two rates swapped in the words", "Compare quits and deferred resignations at Treasury", "[TR core_vol_attrition_pct]% deferred resignation", model=[_call(SUMMARY, group_by="department", window="13m", departments=["TR"]), {"text": "Treasury had a **[TR core_vol_attrition_pct]% deferred resignation** rate and a **[TR drp_takeup_pct]% voluntary quit** rate."}]),
+    AppPlant("custom SQL: 'since January' that starts in February", "How many people did Defense hire since January 2026?", "Defense hired **[DOD hires 202602-202609]**", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS hires FROM v_accessions WHERE department_code = 'DOD' AND period > '202601'"), {"text": "Defense hired **[DOD hires 202602-202609]** people since January 2026."}]),
+    AppPlant("custom SQL: deferred quits counted as retirements", "How many people retired from Treasury, including deferred resignations?", "retired from Treasury, all told", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS retired FROM v_separations WHERE department_code = 'TR' AND (drp_indicator = 'Y' OR separation_bucket = 'Core Retirement')"), {"text": "**[TR drp_or_retired]** people retired from Treasury, all told."}]),
+    AppPlant("a department's total given to one of its bureaus", "How many people left the IRS?", "[TR separations]", model=[_call(SUMMARY, group_by="sub_agency", window="13m", departments=["TR"]), {"text": "**[TR separations]** people left the IRS from September 2025 to September 2026."}]),
+    AppPlant("a question about part-time staff answered for everyone", "How many part-time people work at NASA?", "", model=[NASA, {"text": "NASA has **[NN headcount]** people."}]),
+    AppPlant("custom SQL: a filter nobody asked for", "How many people left NASA?", "[NN separations] and", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS exits FROM v_separations WHERE department_code = 'NN' AND appointment_stability = 'Permanent'"), {"text": "NASA lost people: [NN separations] and counting."}]),
     AppPlant("a number nobody looked up", "How many people left NASA?", "6,250", model=[NASA, {"text": "**6,250** people left NASA from September 2025 to September 2026."}]),
     AppPlant("ten months set beside twelve", "Compare exits at NASA in 2026 with the past year", "", model=[_call(SUMMARY, group_by="department", window="2026ytd", departments=["NN"]), _call(SUMMARY, group_by="department", window="12m", departments=["NN"]),
              {"text": "NASA had [NN separations 2026ytd] exits in 2026 against [NN separations 12m] in the past year."}], fixed="different lengths of time"),
@@ -373,7 +388,7 @@ def fill(text: str, counter: Any) -> str:
         kind = "d" if who in AGENCIES or who == "ALL" else "o"
         people = count(counter.con(), Spec(by=kind, base=base, first=first, last=last, **({} if who == "ALL" else {"agencies" if kind == "d" else "bureaus": (who,)})))[0]
         whole = {k: sum(c[k] for c in people.values()) for k in next(iter(people.values()))}
-        return FIGURES[figure][0](whole) or 0
+        return {"over_the_end": lambda c: 100 * abs(c["now"] - c["was"]) / c["now"], "drp_or_retired": lambda c: c["deferred"] + c["retired"]}.get(figure, FIGURES.get(figure, (None,))[0])(whole) or 0
 
     def number(m: re.Match[str]) -> str:
         who, figure, *rest = m[1].split()
@@ -388,7 +403,7 @@ def fill(text: str, counter: Any) -> str:
         value = value_of(who, figure, rest[0] if rest and rest[0] != "tripled" else "13m")
         if rest and rest[0] == "tripled":
             value *= 3
-        return f"{abs(value):.1f}" if figure.endswith("_pct") else f"{abs(int(value)):,}"
+        return f"{abs(value):.1f}" if figure.endswith("_pct") or figure == "over_the_end" else f"{abs(int(value)):,}"
     return re.sub(r"\[([A-Z0-9|]+ [^\]]+)\]", number, text)
 
 

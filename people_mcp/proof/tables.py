@@ -150,6 +150,21 @@ def cells(con: duckdb.DuckDBPyConnection, report: Report) -> None:
              theirs=f"(SELECT period, {', '.join(person)}, accession_bucket, pathways_group IS NOT NULL AS pathways, sum(cnt) AS n FROM accessions GROUP BY ALL)")
 
 
+def copied(con: duckdb.DuckDBPyConnection, report: Report) -> None:
+    """The columns the app copies as they are, in the person-level tables custom SQL reads. Every value of every person, by bureau and month."""
+    for table, kind in (("employment_latest", "employment"), ("employment_start", "employment"), ("separations", "separations"), ("accessions", "accessions")):
+        names = [*ledger.COPIED[kind], "together"]
+        only = f"WHERE p = '{ledger.MONTHS[-1 if table == 'employment_latest' else 0]}'" if kind == "employment" else ""
+        rows = con.execute(f"""SELECT coalesce(t.p, m.p), coalesce(t.o, m.o), {', '.join(f't.{n} IS DISTINCT FROM m.{n}' for n in names)}
+            FROM (SELECT period AS p, sub_agency_code AS o, {ledger.tallies({n: n for n in ledger.COPIED[kind]}, 'cnt')} FROM {table} GROUP BY 1, 2) t FULL JOIN (SELECT * FROM proof.copied_{kind} {only}) m ON t.p = m.p AND t.o = m.o""").fetchall()
+        for i, name in enumerate(names):
+            off = [r for r in rows if r[2 + i]]
+            if off and (name != "together" or not any(r[2 + j] for r in rows for j in range(len(names) - 1))):
+                report.faults.append(f"{table}.{name}: not what OPM's file says, for {len(off)} bureaus and months, such as {off[0][1]} in {off[0][0]}")
+        report.cells += len(rows) * len(names)
+        report.tables[f"{table}, copied columns"] = len(rows) * len(names)
+
+
 def sums(con: duckdb.DuckDBPyConnection, report: Report) -> None:
     """The app's tables against themselves: parts that have to add up, months that have to be there, names that have to fit."""
     say = report.faults.append
@@ -235,7 +250,7 @@ def check(con: duckdb.DuckDBPyConnection, raw: Path) -> Report:
     started, report = time.monotonic(), Report(made_up=ledger.made_up(raw))
     try:
         report.files = ledger.build(con, raw)
-        for step in (cells, sums, jumps, *(() if report.made_up else (published,))):
+        for step in (cells, copied, sums, jumps, *(() if report.made_up else (published,))):
             step(con, report)
     except (ledger.Bad, duckdb.Error) as exc:
         report.faults.append(f"{type(exc).__name__}: {str(exc)[:600]}")

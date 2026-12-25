@@ -126,6 +126,8 @@ class Reader:
             q.measures.discard("headcount")  # "how many people quit" counts quits
         if "deferred" in q.measures and not re.search(r"\bquit|\bother resign|\bregular", low):
             q.measures.discard("quit")
+        if q.measures & {"retired", "quit"} and re.search(r"\b(?:including|counting|with|plus|along with)\b[^.?]{0,20}\b(?:deferred|drp|buyouts?)", low):
+            q.measures.discard("deferred")  # "retired, including deferred resignations" is a question about retiring
         for by, words in GROUPS:
             if words.search(low):
                 q.groups.add(by)
@@ -247,6 +249,57 @@ WORKISH = {w: re.compile(p) for w, p in {
     "Finance, Accounting & Economics": r"\b(?:financ\w+|account\w+|budget\w*|econom\w+|auditors?)\b", "General Operations & Administration": r"\b(?:operations|admin\w*)\b", "Human Resources & Talent": r"\b(?:human resources|hr|talent)\b",
     "Supply Chain, Logistics & Transportation": r"\b(?:supply chain|logistics|transportation)\b", "Communications, Education & Public Affairs": r"\b(?:communications|teachers?|public affairs|education (?:staff|jobs|workers|roles))\b",
     "Facilities, Maintenance & Skilled Trades": r"\b(?:facilities|maintenance|trades?)\b"}.items()}
+# A trait a query can pick people by. First: words that would make sense of picking by it. Second: words that ask for it outright.
+_ON = lambda *words: tuple(re.compile(w) if w else None for w in words)  # noqa: E731
+TRAITS: dict[str, tuple[re.Pattern[str], re.Pattern[str] | None, str]] = {k: (*_ON(a, b), said) for k, (a, b, said) in {
+    "hours": (r"full[- ]time|part[- ]time|season|intermittent|schedule|hours", r"\b(?:full|part)[- ]time\b", "full-time or part-time staff"),
+    "lasting": (r"permanent|tempor|\btemps?\b|\bterm\b|appointment|career", r"\b(?:permanent|temporary) (?:staff|employees|workers|people|jobs|appointments|positions)\b", "permanent or temporary staff"),
+    "member": (r"union|bargain", r"\bunion(?:ized| members?)?\b|\bbargaining unit", "union staff"),
+    "degree": (r"degree|ph\.?d|doctora|master|bachelor|college|educat|diploma|graduate", r"\b(?:ph\.?ds?|doctorates?|master'?s|bachelor'?s)\b|\bcollege degrees?\b", "a degree"),
+    "age": (r"\bage[ds]?\b|\bold(?:er|est)?\b|\byoung\w*|\b(?:under|over) \d\d\b|twenties|thirties|retire", r"\b(?:under|over) (?:the age of )?[2-7]\d\b(?![\d,]| (?:people|employees|staff|percent|years of service|workers))|\byears old\b", "an age"),
+    "service": (r"tenure|service|experience|\bnew\w*|\blong\w*|years", r"\byears of service\b", "years of service"),
+    "near": (r"retir|eligib|\bold", None, ""), "role": (r"manag|supervis|leader|executive|\bboss|individual contributor|\bses\b", r"\bhow many (?:managers|supervisors|executives)\b", "managers"),
+    "band": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|executive|\bses\b|career|entry|level|wage", r"\bgs[- ]?\d+\b", "a grade"), "grade": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|level", None, ""),
+    "pay_plan_code": (r"\bgs\b|general schedule|\bses\b|pay plan|wage|executive|grade", None, ""), "stem": (r"stem\b|engineer|scien|tech|math|health", r"\bstem\b", "STEM staff"),
+    "category": (r"collar|clerical|professional|administrative|technical|trade", r"\b(?:blue|white)[- ]collar\b", "blue-collar or white-collar staff"), "veteran_indicator": (r"veteran", r"\bveterans?\b(?! (?:affairs|health))", "veterans"),
+    "state": (r"\bstates?\b|\blive|\blocat|\bwhere\b|\bwashington\b|\bdc\b|\bd\.c\.|" + "|".join(rf"\b{s.lower()}\b" for s in STATES.values()), None, ""),
+    "place": (r"area|metro|\bcity\b|cities|where|locat|region|based|washington|\bin [a-z]+", None, ""),
+}.items()}
+_KIND = {"retired": lambda how, flag: how == "retired", "quit": lambda how, flag: how == "quit", "deferred": lambda how, flag: flag, "laid_off": lambda how, flag: how == "laid off", "let_go": lambda how, flag: how in ("laid off", "let go")}
+
+
+def wrong_people(question: str, q: Asked, kinds: list[set[tuple[str, bool]]], only: set[str], uses: set[str]) -> list[str]:
+    """Whether a custom query counted the kind of exit, hire or person the question is about."""
+    low, out = question.lower(), []
+    for trait in sorted(only):
+        if trait in TRAITS and not TRAITS[trait][0].search(low):
+            out.append(f"the query only counts some people by {trait.replace('_', ' ')}, which the question never asked for")
+    asked = q.measures & set(_KIND)
+    if kinds and asked and all(how in ("quit", "retired", "laid off", "let go", "transferred", "other") for k in kinds for how, _ in k):
+        together = len(asked) > 1 and re.search(r"\b(?:and|or|plus|both|combined)\b", low)
+        fits_one = any(k and (any(all(_KIND[m](*x) for x in k) for m in asked) or together and all(any(_KIND[m](*x) for m in asked) for x in k)) for k in kinds)
+        if not fits_one:
+            out.append(f"the question is about people who {WHO_LEFT[sorted(asked)[0]]}, and the query counts other kinds of exit with them")
+    elif "kind" in only and kinds and not asked:
+        if "left" in q.measures and not _OUT.search(low) and not any({("quit", False), ("retired", False)} <= k for k in kinds):
+            out.append("the question is about everyone who left, and the query only counts some kinds of exit")
+        if "hired" in q.measures and "left" not in q.measures and not re.search(r"competitive|excepted|executive|\bses\b|pathways|intern|student|transfer|graduate|early", low):
+            out.append("the question is about everyone hired, and the query only counts some kinds of hire")
+    return out
+
+
+WHO_LEFT = {"retired": "retired", "quit": "quit", "deferred": "took deferred resignation", "laid_off": "were laid off", "let_go": "were let go"}
+
+
+def left_unasked(question: str, q: Asked, have: set[str]) -> str:
+    """A trait the question asks for outright that nothing looked at, so the number is for everyone."""
+    low = question.lower()
+    if q.measures & {"pay", "survey", "ai", "model"} or not q.measures & (EXITS | {"hired", "headcount"}):
+        return ""
+    return next((f"the question asks about {said}, and the numbers are for everyone" for trait, (_, outright, said) in TRAITS.items() if outright and outright.search(low) and trait not in have
+                 and not (trait in ("role", "band") and have & {"role", "band", "pay_plan_code", "grade"})), "")
+
+
 EXITS = {"left", "quit", "deferred", "retired", "laid_off", "let_go"}
 
 
@@ -290,12 +343,13 @@ def objections(q: Asked, specs: list[Spec], homes: dict[str, str], agencies_of: 
         out.append(f"the question is about {q.beyond[:4]}-{q.beyond[4:]}, and this data runs from {FIRST[:4]}-{FIRST[4:]} to {LAST[:4]}-{LAST[4:]}")
     elif q.dates:
         a, b = q.dates
-        fine = any((s.by == "month" and s.base <= a and s.last >= b) or (s.last == b and (s.first == a or s.base == a or s.first == shift(a, 1))) or (s.first <= FIRST and a <= FIRST and s.last == b) for s in specs)
+        events = q.measures & (EXITS | {"hired"})  # hires and exits belong to the months they happened in; a headcount has a month either side
+        fine = any((s.by == "month" and s.base <= a and s.last >= b) or (s.last == b and (s.first == a or (not events or a <= FIRST) and (s.base == a or s.first == shift(a, 1)))) or (s.first <= FIRST and a <= FIRST and s.last == b) for s in specs)
         if not fine:
             out.append(f"the question asks about {a[:4]}-{a[4:]} to {b[:4]}-{b[4:]}, and the numbers cover {specs[0].first[:4]}-{specs[0].first[4:]} to {specs[0].last[:4]}-{specs[0].last[4:]}")
     elif q.month:
         events = q.measures & (EXITS | {"hired"})
-        if not any((s.by == "month" and s.base <= q.month <= s.last) or (s.first == s.last == q.month) or (not events and q.month in (s.base, s.last)) or (events and s.base == q.month) or (events and s.last == q.month and s.first != s.last and "month" in q.groups) for s in specs):
+        if not any((s.by == "month" and s.base <= q.month <= s.last) or (s.first == s.last == q.month) or (not events and q.month in (s.base, s.last)) or (events and s.last == q.month and s.first != s.last and "month" in q.groups) for s in specs):
             out.append(f"the question asks about {q.month[:4]}-{q.month[4:]}, and the numbers cover {specs[0].first[:4]}-{specs[0].first[4:]} to {specs[0].last[:4]}-{specs[0].last[4:]}")
     for by in q.groups:
         if not any(s.by == by or s.split == by or (by == "d" and s.by == "a") or (by == "month" and s.by == "month") for s in specs):

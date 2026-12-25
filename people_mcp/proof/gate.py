@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import count, sql
-from .ask import Asked, Reader, objections
+from .ask import Asked, Reader, left_unasked, objections, wrong_people
 from .codes import AGENCIES
 from .count import FIGURES, Counter, People, Spec, Verdict, window
 from .words import LABELS, NOBODY, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
@@ -255,6 +255,10 @@ class Checked:
 
 # ---------- the whole answer ----------
 
+# Columns every summary carries, that answer for a trait when the words use them.
+ANSWERED_BY = {"permanent_pct": "lasting", "permanent_pct?": "permanent", "union_coverage_pct": "member", "union_coverage_pct?": "union", "adv_degree_pct": "degree", "adv_degree_pct?": "degree", "stem_pct": "stem", "stem_pct?": "stem",
+               "stem_drain_ratio": "stem", "stem_drain_ratio?": "stem", "senior_drain_ratio": "band", "senior_drain_ratio?": "senior", "senior_band_pct": "band", "senior_band_pct?": "senior|gs",
+               "manager_share_pct": "role", "manager_share_pct?": "manager|supervisor", "avg_tenure_yrs": "service", "avg_tenure_yrs?": "years of service|tenure"}
 SORRY = {
     "count": "I counted this twice and got two different numbers, so I'm not showing either one. It's been logged for someone to look at.",
     "leak": "I can't show that one. It would give away a group of under five people.",
@@ -332,7 +336,7 @@ class Gate:
                 who = who or Book._single(only)
                 for k, v in r.items():
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
-                        out.append(Fact(who, " / ".join(texts) or None, f"sql:{k}", float(v), len(str(v).split(".")[1]) if isinstance(v, float) else 0, -1))
+                        out.append(Fact(who, " / ".join(texts) or None, f"sql:{k} {c.verdict.about.get(k, '') if c.verdict else ''}".rstrip(), float(v), len(str(v).split(".")[1]) if isinstance(v, float) else 0, -1))
         return out
 
     def finish(self, question: str, response: dict[str, Any], w: Watch, *, role: Any, filters: dict[str, Any] | None = None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -396,6 +400,14 @@ class Gate:
                     if any(x and f"{abs(int(x)):,}" in prose for x in rest):
                         taken.append(n.code)
         why = objections(asked, specs, homes, parents, sidebar=side, before=before, earlier_work=earlier, taken_out=taken)
+        said = " ".join([question, *(str(m.get("content") or "") for m in history if isinstance(m, dict) and m.get("role") == "user")])
+        for c in w.calls:
+            if c.verdict and "sql" in c.tool:
+                why += wrong_people(said, asked, c.verdict.kinds, c.verdict.only, c.verdict.uses)
+        if all(c.verdict for c in w.calls) and not re.search(r"\d", json.dumps(filters)):
+            have = {s.by for s in specs} | {k for s in specs for k, _ in s.more} | {u for c in w.calls for u in c.verdict.uses} | {ANSWERED_BY[k] for c in w.calls for r in (c.result.get("rows") or [])[:8] for k in r if k in ANSWERED_BY and r[k] is not None and re.search(ANSWERED_BY[k + "?"], prose, re.I)}
+            if missing := left_unasked(question, asked, have):
+                why.append(missing)
         if role.scope_level != "enterprise":  # this role only ever sees one bureau, and says so
             why = [x for x in why if "leaves out" in x or "this data runs" in x or "asks about 20" in x]
         if asked.floor:
@@ -433,7 +445,7 @@ class Gate:
         said = {n.code for n in book.names(prose)}
         ranked = False
         for t in book.tables:
-            groups = {k: c for k, c in t.verdict.truth.items() if not isinstance(k, tuple) and str(k) not in NOBODY}
+            groups = {k: c for k, c in t.verdict.truth.items() if not isinstance(k, tuple) and str(k).lower() not in NOBODY and (not t.verdict.fits or k in t.verdict.fits)}
             shown = {str(r.get("code") or r.get("name")) for r in t.result.get("rows") or []}
             for figure in figures:
                 if figure not in t.verdict.figures or len(groups) < 2:

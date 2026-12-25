@@ -179,7 +179,7 @@ _LEAST = re.compile(r"\b(?:fewest|lowest|smallest|least|slowest|narrowest)\b", r
 _HEDGE = re.compile(r"\b(?:next|second|third|followed|among|one of|after|shown|these|of the)\b", re.I)
 
 
-NOBODY = ("REDACTED", "UNSPECIFIED", "Unspecified", "INVALID", "NO DATA REPORTED", "UNKNOWN", "None", "")  # OPM's words for a record with no group
+NOBODY = frozenset(("redacted", "unspecified", "invalid", "no data reported", "unknown", "none", ""))  # OPM's words for a record with no group
 
 
 @dataclass
@@ -276,7 +276,13 @@ def _worked_out(value: float, places: int, unit: str, seen: list[tuple[float, st
         return any(abs(abs(a - b) - value) <= slack or abs(a + b - value) <= slack for i, a in enumerate(counts) for b in counts[i + 1:]) or (len(counts) > 2 and abs(sum(counts) - value) <= slack)
     if unit == "pct":
         bases = [f.value for f in book.facts if f.key is None and unit_of(f.figure) == "count" and f.value] + counts
-        return any(b and abs(100 * a / b - value) <= slack for a in counts for b in bases) or any(b and abs(100 * abs(a - b) / b - value) <= slack for a in counts for b in counts)
+        said = {v: book.near(v, 0, "count") for v in {*counts, *bases}}
+        starts = lambda v: any(f.figure == "hc_start" or isinstance(f.key, tuple) and f.figure == "headcount" and f.key[0] == book.tables[f.table].spec.base for f in said[v])  # noqa: E731
+        ends = lambda v: bool(said[v]) and not starts(v) and any(_fam(f.figure) == "size" for f in said[v])  # noqa: E731
+        change = lambda v: bool(said[v]) and all(_fam(f.figure) in ("change", "flow", "gap") for f in said[v])  # noqa: E731
+        # A share can be of anything. A change is only ever a percentage of where it started.
+        return (any(b and abs(100 * a / b - value) <= slack for a in counts for b in bases if not (change(a) and ends(b)))
+                or any(b and abs(100 * abs(a - b) / b - value) <= slack for a in counts for b in counts if not (starts(a) and ends(b))))
     return any(b and abs(a / b - value) <= slack for a in counts for b in counts)
 
 
@@ -285,7 +291,7 @@ def _owner(m: re.Match[str], text: str, names: list[Any]) -> Any:
     cuts = [0, *(c.start() for c in _CLAUSE.finditer(text)), len(text)]
     left = max(c for c in cuts if c <= m.start())
     after = [n for n in names if n.start >= m.end()]
-    if after and (gap := text[m.end():after[0].start]) and len(gap) < 60 and re.search(r"\b(?:at|in|for|from|across)\b(?: the)?\s*$", gap) and not NUMBER.search(gap) and not _CLAUSE.search(gap):
+    if after and (gap := text[m.end():after[0].start]) and len(gap) < 60 and re.search(r"\b(?:at|in|for|from|across|by|left|leave|quit|joined)\b(?: the)?\s*$", gap) and not NUMBER.search(gap) and not _CLAUSE.search(gap):
         return after[0]
     before = [n for n in names if n.end <= m.start()]
     figures = [x for x in NUMBER.finditer(text) if _worth_checking(x, text)]
@@ -297,17 +303,19 @@ def _owner(m: re.Match[str], text: str, names: list[Any]) -> Any:
     inside = [n for n in before if n.start >= left]
     if inside:
         return inside[-1]
-    return before[-1] if before else None
+    if before:
+        return before[-1]
+    return None
 
 
 def _wrong_owner(m: re.Match[str], text: str, names: list[Any], matches: list[Fact], book: Book) -> str:
     owner = _owner(m, text, names)
     if owner is None or owner.kind == "?" or any(f.who == "" or f.who == owner.code for f in matches):
         return ""
-    if owner.kind == "d" and any(book.labels["home"].get(f.who) == owner.code for f in matches):
-        return ""
-    if owner.kind == "o" and any(f.who == book.labels["home"].get(owner.code) for f in matches):
-        return ""
+    if owner.kind == "d" and any(book.labels["home"].get(f.who) == owner.code for f in matches) and re.search(r"\b(?:bureaus?|offices?|centers?|component|agency|agencies|part|unit|command|administration|service|its)\b", text, re.I):
+        return ""  # "Commerce's biggest bureau has 71,533"
+    if owner.kind == "o" and all(f.who == book.labels["home"].get(owner.code) for f in matches):
+        return f"{m[0].strip()} is given to {owner.text}, and it belongs to the whole department"
     held = {f.figure: f for f in book.facts if f.who == owner.code}
     for f in matches:
         if (own := held.get(f.figure)) and not same(abs(f.value), abs(own.value), f.places):
@@ -323,8 +331,12 @@ def _tail(m: re.Match[str], text: str) -> str:
 
 def _wrong_measure(m: re.Match[str], text: str, matches: list[Fact], names: list[Any], book: Book) -> str:
     """The word right after a number says what it counts."""
-    if (m["unit"] or "").strip() == "x" or "." in m["n"]:
+    if (m["unit"] or "").strip() == "x":
         return ""  # a ratio is of two measures, so the words after it name the other one
+    if (m["unit"] or "").strip() in ("%", "percent"):
+        return _wrong_rate(m, text, matches, book)
+    if "." in m["n"]:
+        return ""
     tail = _tail(m, text)
     said = family(re.sub(r"(?:minus|total|recorded|regular|core|new|active|average) ", "", tail)) if tail.strip() else ""
     if not said or said in ("share", "senior", "degree", "bosses", "union", "engineers", "change"):
@@ -337,6 +349,25 @@ def _wrong_measure(m: re.Match[str], text: str, matches: list[Fact], names: list
     who = {f.who for f in matches}
     if any(_fam(f.figure) == said and f.who in who for f in book.facts):
         return f"{m[0].strip()} is called {tail.strip() or said}, and it counts something else ({next(iter(matches)).figure})"
+    return ""
+
+
+_LEAD_IN = re.compile(r"[\d;(]|,|\b(?:and|versus|vs|while|but|against|from|at)\b")
+
+
+def _wrong_rate(m: re.Match[str], text: str, matches: list[Fact], book: Book) -> str:
+    """A rate's own name is right after it ("23.7% DRP take-up") or right before it ("a quit rate of 4.1%")."""
+    for near in (_tail(m, text), _LEAD_IN.split(re.sub(r"(?:\b(?:of|at|was|is|to|about|only|just|reached|hit)|[\s:*]|\bvs\.?)+$", "", text[max(0, m.start() - 60):m.start()]))[-1]):
+        said = family(re.sub(r"\b(?:average|overall|regular|core|total) ", "", near)) if near.strip() else ""
+        if said not in ("deferred", "quit", "retired", "let_go", "left", "hired", "change"):
+            continue
+        kin = {"let_go": {"let_go", "laid_off"}, "left": {"left", "quit"} if re.search(r"voluntary|attrition|turnover", near, re.I) else {"left"}, "hired": {"hired", "early"}, "deferred": {"deferred"} | ({"quit"} if re.search(r"\b(?:not|excluding|without|besides)\b", near, re.I) else set())}.get(said, {said})
+        if kin & {_fam(f.figure) for f in matches}:
+            return ""
+        who = {f.who for f in matches}
+        if any(_fam(f.figure) == said and unit_of(f.figure) == "pct" and f.who in who for f in book.facts):
+            return f"{m[0].strip()} is called {near.strip()}, and it is a different rate ({matches[0].figure})"
+        return ""
     return ""
 
 
@@ -396,8 +427,10 @@ def _beaten(m: re.Match[str], text: str, names: list[Any], book: Book, most: re.
             continue
         work, places, behind = t.verdict.figures[f.figure]
         floor = 50 if unit != "count" else 0
-        rows = {r.get("code"): r for r in t.result.get("rows") or []}
-        rivals = [x for k, c in t.verdict.truth.items() if k in rows and str(k) not in NOBODY and rows[k].get(f.figure) is not None and c.get("now", 0) >= floor and (x := work(c)) is not None]
+        rows = {r.get("code", r.get("name")): r for r in t.result.get("rows") or []}
+        # Everyone in the request is a rival, listed or not. Only a number too small to show can't be.
+        rivals = [x for k, c in t.verdict.truth.items() if str(k).lower() not in NOBODY and (not t.verdict.fits or k in t.verdict.fits) and (k not in rows or rows[k].get(f.figure) is not None) and max(c.get("now", 0), c.get("was", 0)) >= floor and (c.get("now", 0) >= HIDE or unit == "count")
+                  and not any(0 < c.get(b, 0) < HIDE for b in behind) and (x := work(c)) is not None]
         if len(rivals) < 2:
             continue
         falling = _fam(f.figure) == "change" and (_DOWN.search(text) or f.value < 0)

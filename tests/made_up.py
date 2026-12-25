@@ -87,7 +87,7 @@ def people(folder: Path) -> None:
             con.execute(f"""COPY (SELECT * {hidden} FROM (SELECT {shared}, '{month}' AS personnel_action_effective_date_yyyymm, separation_category_code, {said('separation_category_code')} AS separation_category,
                 CASE WHEN separation_category_code IN ('SC', 'SD', 'SE') AND u_deferred < .5 THEN 'Y' ELSE 'N' END AS drp_indicator FROM everyone WHERE went = {i})) TO '{folder / f'separations_{month}_1.parquet'}'""")
             con.execute(f"""COPY (SELECT * {hidden} FROM (SELECT {shared}, '{month}' AS personnel_action_effective_date_yyyymm, accession_category_code, {said('accession_category_code')} AS accession_category,
-                CASE WHEN u_pathways < .06 THEN 'INTERN' END AS pathways_group FROM everyone WHERE came_in = {i})) TO '{folder / f'accessions_{month}_1.parquet'}'""")
+                CASE WHEN u_pathways < .03 THEN 'INTERN' WHEN u_pathways < .06 THEN 'STUDENT TRAINEE' END AS pathways_group FROM everyone WHERE came_in = {i})) TO '{folder / f'accessions_{month}_1.parquet'}'""")
 
 
 def others(folder: Path) -> None:

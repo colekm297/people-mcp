@@ -190,6 +190,11 @@ class Verdict:
     truth: dict[Any, People] = field(default_factory=dict)
     names: dict[Any, str] = field(default_factory=dict)
     figures: dict[str, Any] = field(default_factory=dict)
+    kinds: list[set[tuple[str, bool]]] = field(default_factory=list)  # for a custom query: the kinds of exit or hire behind each number it returned
+    fits: set[Any] = field(default_factory=set)  # the groups that belong in the table, listed or not
+    about: dict[str, str] = field(default_factory=dict)  # and what each of its columns counts, in a word
+    only: set[str] = field(default_factory=set)  # the traits it limits people to
+    uses: set[str] = field(default_factory=set)  # every trait it looks at
 
     @property
     def ok(self) -> bool:
@@ -289,13 +294,13 @@ class Counter:
                 continue
             _cells(v, r, truth[k], str(r.get("name")), figures)
         _blank_for_a_reason(v, rows, truth, key, figures)
-        want = {k for k, c in truth.items() if keep(c)}
+        want = v.fits = {k for k, c in truth.items() if keep(c)}
         if limit is None or len(rows) < limit:
             if missing := want - seen:
                 v.wrong.append(f"{len(missing)} groups that fit the request are missing, such as {labels['o'].get(next(iter(sorted(map(str, missing)))), sorted(map(str, missing))[0])}")
         elif sort in figures:
             work, places, behind = figures[sort]
-            value = lambda k: None if truth[k]["now"] < HIDE or any(0 < truth[k][b] < HIDE for b in behind) else work(truth[k])  # noqa: E731
+            value = lambda k: None if truth[k]["now"] < HIDE or (places and 0 < truth[k]["was"] < HIDE) or any(0 < truth[k][b] < HIDE for b in behind) else work(truth[k])  # noqa: E731
             shown = {key(r) for r in rows if r.get(sort) is not None}
             inside = [x for k in shown if k in truth and (x := value(k)) is not None]
             outside = [x for k in want - seen if (x := value(k)) is not None]
@@ -325,7 +330,7 @@ class Counter:
                 if not same(best["value"], work(truth[k]), places):
                     v.wrong.append(f"{side} {name}: says {best['name']} at {hidden_label(best['value'])}, counted again {hidden_label(work(truth[k]))}")
                     continue
-                if len(want) != len(truth):
+                if not want:
                     continue
                 rests = (*behind, "now", "was")
                 small = {c for c in want if truth[c]["now"] < HIDE or any(0 < truth[c].get(b, 0) < HIDE for b in rests)}

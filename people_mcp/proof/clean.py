@@ -45,7 +45,7 @@ def _first(r: random.Random, counter: Counter) -> Item | None:
     spec = Spec(by=kind, base=dates.base, first=dates.first, last=dates.last)
     work, places, behind = FIGURES[figure]
     floor = 50 if places and kind == "o" else 5
-    held = {k: work(c) for k, c in count(counter.con(), spec)[0].items() if max(c["now"], c["was"]) >= floor and c["now"] >= 5 and k not in NOBODY and not any(0 < c[b] < 5 for b in behind) and work(c) is not None}
+    held = {k: work(c) for k, c in count(counter.con(), spec)[0].items() if max(c["now"], c["was"]) >= floor and c["now"] >= 5 and str(k).lower() not in NOBODY and not any(0 < c[b] < 5 for b in behind) and work(c) is not None}
     if len(held) < 2 or kind in ("s", "state") and places:
         return None
     ordered = sorted(held, key=lambda k: -way * held[k])

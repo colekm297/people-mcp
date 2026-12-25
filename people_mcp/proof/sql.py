@@ -20,7 +20,8 @@ COLUMNS: dict[str, str] = {
     "stem_occupation_type": "stem", "education_level_bracket": "degree", "age_bracket": "age", "work_schedule_group": "hours", "appointment_stability": "lasting", "occupational_category": "category", "duty_state": "state",
     "locality_pay_area": "place", "bargaining_unit_status": "member", "retirement_risk": "(age IN ('55-59', '60-64', '65 OR MORE') OR service = '20+ yrs')",
 }
-ONLY = {"gone": {"separation_bucket": _BUCKET, "drp_indicator": "CASE WHEN deferred THEN 'Y' ELSE 'N' END", "separation_category_code": None}, "joined": {"accession_bucket": _CAME}, "staff": {}}
+ONLY = {"gone": {"separation_bucket": _BUCKET, "drp_indicator": "CASE WHEN deferred THEN 'Y' ELSE 'N' END", "separation_category_code": "code"}, "joined": {"accession_bucket": _CAME, "accession_category_code": "code", "pathways_group": "program"}, "staff": {}}
+KINDS = {"separation_bucket", "drp_indicator", "separation_category_code", "separation_category", "accession_bucket", "accession_category_code", "accession_category", "pathways_group"}
 SAFE = {"round": "round", "nullif": "nullif", "coalesce": "coalesce", "abs": "abs", "upper": "upper", "lower": "lower", "~~": "LIKE", "!~~": "NOT LIKE", "~~*": "ILIKE", "!~~*": "NOT ILIKE", "+": "+", "-": "-", "*": "*", "/": "/", "concat": "concat", "||": "||"}
 COMPARE = {"COMPARE_EQUAL": "=", "COMPARE_NOTEQUAL": "<>", "COMPARE_GREATERTHAN": ">", "COMPARE_LESSTHAN": "<", "COMPARE_GREATERTHANOREQUALTO": ">=", "COMPARE_LESSTHANOREQUALTO": "<="}
 
@@ -159,8 +160,13 @@ class Query:
                 continue
             name, said = column["column_names"][-1].lower(), [v for ok, v in map(_constant, values) if ok]
             if name == "period" and said:
-                first = str(said[0]) if part.get("type") != "COMPARE_LESSTHANOREQUALTO" else first
-                last = str(said[-1]) if part.get("type") not in ("COMPARE_GREATERTHANOREQUALTO", "COMPARE_GREATERTHAN") else last
+                how, said = part.get("type"), sorted(str(x) for x in said)
+                if how in ("COMPARE_GREATERTHAN", "COMPARE_GREATERTHANOREQUALTO"):  # "> '202601'" starts in February
+                    first = max(first, shift(said[0], 1) if how == "COMPARE_GREATERTHAN" else said[0])
+                elif how in ("COMPARE_LESSTHAN", "COMPARE_LESSTHANOREQUALTO"):
+                    last = min(last, shift(said[0], -1) if how == "COMPARE_LESSTHAN" else said[0])
+                elif keep:
+                    first, last = max(first, said[0]), min(last, said[-1])
             elif name in kinds and said:
                 kind = kinds[name]
                 codes = [by_name.get((kind, str(v)), str(v)) for v in said]
@@ -171,6 +177,36 @@ class Query:
         groups = [kinds.get(n["column_names"][-1].lower(), COLUMNS.get(n["column_names"][-1].lower(), "")) for n in self.node.get("select_list") or [] if n.get("class") == "COLUMN_REF"]
         by = next((g for g in groups if g in ("d", "o", "a", "work", "s", "state")), "month" if "p" in groups else next((g for g in groups if g), ""))
         return Spec(by=by, agencies=tuple(agencies), bureaus=tuple(bureaus), work=tuple(work), never=tuple(never), first=max(first, shift(FIRST, 1)), last=last, base=shift(first, -1) if first > FIRST else FIRST)
+
+    def kinds(self) -> list[set[tuple[str, bool]]]:
+        """The kinds of exit or hire each returned number is made of. Empty when they are on rows of their own, or can't be told."""
+        if self.table not in ("gone", "joined") or any(n.get("class") == "COLUMN_REF" and n["column_names"][-1].lower() in KINDS for n in self.node["select_list"]):
+            return []
+        flag, out = "deferred" if self.table == "gone" else "pathways", []
+        for item in self.node["select_list"]:
+            for call in (n for n in _walk(item) if n.get("class") == "FUNCTION" and n.get("function_name") in ("sum", "count", "count_star")):
+                self.params = []
+                limits = [self._sql(call["filter"])] if call.get("filter") else []
+                for case in (c for c in _children(call) if c.get("class") == "CASE"):
+                    limits.append("(" + " OR ".join(self._sql(w["when_expr"]) for w in case["case_checks"]) + ")")
+                if self.node.get("where_clause"):
+                    limits.append(self._sql(self.node["where_clause"]))
+                out.append({(str(a), bool(b)) for a, b in self.con.execute(f"SELECT DISTINCT how, {flag} FROM proof.{self.table} WHERE {' AND '.join(limits or ['true'])}", self.params).fetchall()})
+        return out
+
+    def word(self, kinds: set[tuple[str, bool]]) -> str:
+        """What a mix of exits or hires is called."""
+        hows = {how for how, _ in kinds}
+        if self.table == "joined":
+            return "hires"
+        if kinds and all(flag for _, flag in kinds):
+            return "deferred resignations"
+        return {("quit",): "quits", ("retired",): "retirements", ("laid off",): "layoffs"}.get(tuple(hows), "involuntary exits" if hows <= {"laid off", "let go"} else "exits") if hows else ""
+
+    def traits(self, *parts: str) -> set[str]:
+        """The traits this query looks at in those parts of it, as ledger columns."""
+        used = {n["column_names"][-1].lower() for n in _walk([self.node.get(p) for p in parts]) if n.get("class") == "COLUMN_REF"}
+        return ({COLUMNS[c] for c in used if c in COLUMNS and c != "retirement_risk"} | ({"near"} if "retirement_risk" in used else set()) | (used & {"pay_plan_code", "grade", "veteran_indicator"}) | ({"kind"} if used & KINDS else set()))
 
     # ---------- the second count ----------
 
@@ -293,7 +329,7 @@ def recount(counter: Counter, sql: str, result: dict[str, Any], bureau: str | No
         return None, str(exc)
     v.wrong += q.faults() if result.get("rows") else []  # with nothing found, the app already tells the model which values exist
     if q.node.get("type") == "SELECT_NODE" and not q.steps:
-        v.spec = q.spec()
+        v.spec, v.only, v.uses = q.spec(), q.traits("where_clause"), q.traits("where_clause", "select_list")
     if v.wrong:
         return v, ""
     try:
@@ -303,6 +339,12 @@ def recount(counter: Counter, sql: str, result: dict[str, Any], bureau: str | No
         return (v if v.spec else None), str(exc)
     except Exception as exc:  # the ledger refused what the parser let through: a limit of the check, not of the answer
         return None, type(exc).__name__
+    try:
+        v.kinds = q.kinds()
+        if len(v.kinds) == len(values):
+            v.about = {name: q.word(k) for name, k in zip(values, v.kinds)}
+    except (Unreadable, KeyError, TypeError):
+        v.kinds = []
     for r in result.get("rows") or []:
         key = tuple(r.get(k) for k in keys)
         mine = truth.get(key)
