@@ -45,13 +45,16 @@ def _first(r: random.Random, counter: Counter) -> Item | None:
     spec = Spec(by=kind, base=dates.base, first=dates.first, last=dates.last)
     work, places, behind = FIGURES[figure]
     floor = 50 if places and kind == "o" else 5
-    held = {k: work(c) for k, c in count(counter.con(), spec)[0].items() if max(c["now"], c["was"]) >= floor and c["now"] >= 5 and str(k).lower() not in NOBODY and not any(0 < c[b] < 5 for b in behind) and work(c) is not None}
+    people = count(counter.con(), spec)[0]
+    held = {k: work(c) for k, c in people.items() if max(c["now"], c["was"]) >= floor and c["now"] >= 5 and str(k).lower() not in NOBODY and not any(0 < c[b] < 5 for b in behind) and work(c) is not None}
     if len(held) < 2 or kind in ("s", "state") and places:
         return None
     ordered = sorted(held, key=lambda k: -way * held[k])
     if held[ordered[0]] * way <= 0 or round(held[ordered[0]], places) == round(held[ordered[1]], places):
         return None
     value = abs(held[ordered[0]])
+    if value < 50 and any(0 < c[b] < 5 for c in people.values() for b in behind):
+        return None  # a small group hides its nearest neighbour with it, and that can be the winner
     called = (STATES.get(ordered[0], ""),) if kind == "state" else tuple(counter.labels()["any"].get(f"{kind}:{ordered[0]}", ()))
     return Item(f"Which {dict(d='department', o='bureau', s='occupation', state='state')[kind]} {words}{when}?", "" if places else f"{int(value):,}", spec, figure, names=(ordered[0], *called))
 

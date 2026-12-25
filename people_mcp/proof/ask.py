@@ -74,6 +74,7 @@ class Asked:
     groups: set[str] = field(default_factory=set)
     work: set[str] = field(default_factory=set)
     floor: tuple[str, int] | None = None
+    no_transfers: bool = False  # "not counting transfers"
     with_deferred: bool = False  # "retired, including deferred resignations"
     trait: str = ""  # a trait it asks for outright, such as full-time, as a ledger column
     elsewhere: str = ""  # an agency this data doesn't hold
@@ -144,6 +145,7 @@ class Reader:
         if "deferred" in q.measures and not re.search(r"\bquit|\bother resign|\bregular", low):
             q.measures.discard("quit")
         q.with_deferred = bool(q.measures & {"retired", "quit"}) and bool(re.search(r"\b(?:including|counting|with|plus|along with)\b[^.?]{0,20}\b(?:deferred|drp|buyouts?)", low))
+        q.no_transfers = "left" in q.measures and bool(re.search(r"\b(?:not counting|excluding|exclude|without|except(?: for)?|other than|besides|not including|leaving out)\b[^.?]{0,20}\btransfers?\b", low))
         if q.with_deferred:
             q.measures.discard("deferred")  # "retired, including deferred resignations" is a question about retiring
         for by, words in GROUPS:
@@ -285,7 +287,7 @@ TRAITS: dict[str, tuple[re.Pattern[str], re.Pattern[str] | None, str]] = {k: (*_
     "band": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|executive|\bses\b|career|entry|level|wage", r"\bgs[- ]?\d+\b", "a grade"), "grade": (r"\bgs\b|\bgs[- ]?\d|grade|senior|junior|level", None, ""),
     "pay_plan_code": (r"collar|trade|\bgs\b|\bgs[- ]?\d|general schedule|\bses\b|pay plan|wage|executive|grade", None, ""), "stem": (r"stem\b|engineer|scien|tech|math|health", r"\bstem\b", "STEM staff"),
     "category": (r"collar|clerical|professional|administrative|technical|trade", r"\b(?:blue|white)[- ]collar\b", "blue-collar or white-collar staff"), "veteran_indicator": (r"veteran", r"\bveterans?\b(?! (?:affairs|health))", "veterans"),
-    "state": (r"\bstates?\b|\blive|\blocat|\bwhere\b|\bwashington\b|\bdc\b|\bd\.c\.|" + "|".join(rf"\b{s.lower()}\b" for s in STATES.values()), None, ""),
+    "state": (r"\bstates?\b|\blive|\blocat|\bwhere\b|\bwashington\b|\bdc\b|\bd\.c\.|" + "|".join(rf"\b{s.lower()}\b" for s in STATES.values()), "|".join(rf"\b{s.lower()}\b" for s in STATES.values() if s != "Washington"), "one state"),
     "place": (r"area|metro|\bcity\b|cities|where|locat|region|based|washington|\bin [a-z]+", None, ""),
 }.items()}
 _KIND = {"retired": lambda how, flag: how == "retired", "quit": lambda how, flag: how == "quit", "deferred": lambda how, flag: flag, "laid_off": lambda how, flag: how == "laid off", "let_go": lambda how, flag: how in ("laid off", "let go")}

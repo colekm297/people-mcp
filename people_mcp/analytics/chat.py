@@ -246,6 +246,7 @@ _RANK_GROUPS = ((r"\b(?:occupations?|jobs?|job series|job titles?)\b", "series",
                 (r"\bbureaus?\b|\bsub-?agenc\w+|\bcomponents?\b|\bcenters?\b|\boffices?\b", "sub_agency", "bureau"), (r"\bdepartments?\b|\bagenc(?:y|ies)\b", "department", "department"))
 _RANK_NOT = re.compile(r"\b(?:pay|paid|salar\w+|payroll|surveys?|engagement|morale|trust|ai|automat\w+|skills?|backfill|span|managers?|supervis\w+|stem|engineers?|veterans?|senior\w*|pathways?|early[- ]career|versus|vs|compared?|month|months are|why|and which|recent|experienced)\b")
 
+_NO_TRANSFERS = re.compile(r"\b(?:not counting|excluding|exclude|without|except(?: for)?|other than|besides|not including|leaving out)\b[^.?]{0,20}\btransfers?\b")
 _WITH_DEFERRED = re.compile(r"\b(?:including|counting|with|plus|along with)\b[^.?]{0,20}\b(?:deferred(?: resignations?)?|drp|buyouts?)\b")
 
 _MONTH_NO = {name[:3].lower(): number for number, name in MONTH_NAMES.items()}
@@ -2569,6 +2570,8 @@ class ConversationalAnalyst:
         rows = [r for r in res["rows"] if r.get(key) is not None and not r.get("suppressed") and str(r["name"]).lower() not in ("unspecified", "redacted", "unknown", "invalid")]
         if len(rows) < 2:
             return None
+        if not bottom and not rows[0][key] and any(r.get(key) is None for r in res["rows"]):  # everyone with any at all is hidden
+            return None
         base, start, end = res["period_months"]
         span = f"in {_period_month_name(end)}" if start == end else f"from {_period_month_name(start)} through {_period_month_name(end)}"
         name, lead = (lambda r: _STATES.get(str(r["name"]), str(r["name"])) if by == "state" else _short_name(r["name"])), rows[0]
@@ -2601,6 +2604,29 @@ class ConversationalAnalyst:
         chart = self._render({"tool": "workforce_summary", "visual_kind": "chart", "args": args, "render_config": _render_config(
             {"chart_type": "horizontal_bar", "title": title[0].upper() + title[1:], "subtitle": res["window_label"], "x_key": "name", "y_keys": [key], "unit": "pct" if key.endswith("_pct") else "count", "sort_order": "none"}, res)}, res)
         return self._from_summary(res, role, draft, chart, args, depts, f"Ranked by {_human_label(key)}, {by}")
+
+    def _one_state(self, low, role, depts, subs, funcs):
+        """"How many people work in Texas?" None for hires and exits, which Defense files with no state."""
+        named = [(code, name) for code, name in _STATES.items() if name != "Washington" and re.search(rf"\b{name.lower()}\b", low)]
+        if len(named) != 1 or funcs or role.scope_level != "enterprise" or not re.search(r"\bhow many (?:people|employees|workers|staff|federal)|headcount", low) or any(re.search(words, low) for words, *_ in _COUNT_ASKED) \
+                or re.search(r"part-time|full-time|supervis|manager|degree|\bpay\b|paid|survey|veteran|under \d|over \d|engineers", low):
+            return None
+        res = self.engine.query_workforce_summary(role, group_by="state", department_codes=depts, sub_agency_codes=subs, include_pay=False, limit=80)
+        code, name = named[0]
+        row = next((r for r in res["rows"] if r["name"] == code and not r.get("suppressed") and isinstance(r.get("headcount"), int)), None)
+        if not row:
+            return None
+        who = " for " + " and ".join([_DEPT_CODE_NAMES[d] for d in depts or []] or [_short_name(self.gate.counter.labels()["o"].get(s, s)) for s in subs or []]) if depts or subs else ""
+        draft = f"**{row['headcount']:,} people** work{who} in {name} as of September 2026"
+        if isinstance(row.get("hc_start"), int) and row["hc_start"] != row["headcount"]:
+            draft += f", {'down' if row['headcount'] < row['hc_start'] else 'up'} from {row['hc_start']:,} in August 2025"
+        draft += "."
+        if unplaced := next((r["headcount"] for r in res["rows"] if str(r["name"]).lower() == "redacted" and isinstance(r.get("headcount"), int)), 0):
+            draft += f" OPM withholds the state for {unplaced:,} more, so the real number is probably higher."
+        args = {k: v for k, v in {"group_by": "state", "window": "13m", "department_codes": depts, "sub_agency_codes": subs, "limit": 12}.items() if v is not None}
+        chart = self._render({"tool": "workforce_summary", "visual_kind": "chart", "args": args, "render_config": _render_config(
+            {"chart_type": "horizontal_bar", "title": "Headcount by state", "subtitle": "September 2026", "x_key": "name", "y_keys": ["headcount"], "unit": "count", "sort_order": "none"}, {**res, "rows": res["rows"][:12]})}, {**res, "rows": res["rows"][:12]})
+        return self._from_summary(res, role, draft, chart, args, depts, f"Headcount in {name}")
 
     def _services(self, low, role, funcs, window):
         """The Army, the Navy or the Air Force as a whole: people now, people at the start, and who came and went. None for anything narrower."""
@@ -2869,6 +2895,8 @@ class ConversationalAnalyst:
         if ranked := self._ranked(low, role, depts, subs, funcs, window):
             return ranked
 
+        if state := self._one_state(low, role, depts, subs, funcs):
+            return state
         if service := self._services(low, role, funcs, window):
             return service
         if rest := self._everyone_but(low, role, subs, funcs, window):
@@ -2904,12 +2932,14 @@ class ConversationalAnalyst:
                 if asked:
                     span = f"in {end_lbl}" if start_lbl == _period_month_name(end_p) or res["period_months"][1] == res["period_months"][2] else f"from {_period_month_name(res['period_months'][1])} through {end_lbl}"
                     n, whole = r.get(asked[0]), {"core_retirements": ("'SD', 'SE', 'SG'", "retired from"), "core_vol_quits": ("'SC'", "quit")}.get(asked[0]) if plain != low and role.scope_level == "enterprise" and not funcs else None
+                    if asked[0] == "separations" and _NO_TRANSFERS.search(low) and role.scope_level == "enterprise" and not funcs:
+                        whole = ("", "left")
                     if whole:  # "including deferred resignations": the same way out, whether or not it was a deferred one
                         got = self.engine.run_governed_sql(role, f"SELECT SUM(cnt)::BIGINT AS people FROM v_separations WHERE {'sub_agency_code' if subs else 'department_code'} = '{r['code']}' "
-                                                                 f"AND period BETWEEN '{res['period_months'][1]}' AND '{res['period_months'][2]}' AND separation_category_code IN ({whole[0]})")
+                                                                 f"AND period BETWEEN '{res['period_months'][1]}' AND '{res['period_months'][2]}' AND " + (f"separation_category_code IN ({whole[0]})" if whole[0] else "separation_bucket <> 'Transfer Out'"))
                         n = (got.get("rows") or [{}])[0].get("people")
                     if whole and n is not None:
-                        lead = f"**{n:,} people** {whole[1]} {_short_name(r['name'])} {span}, deferred resignations included. "
+                        lead = f"**{n:,} people** {whole[1]} {_short_name(r['name'])} {span}, {'not counting transfers to other agencies' if whole[1] == 'left' else 'deferred resignations included'}. "
                     else:
                         lead = ("That number is hidden, because it would give away a group of under five people. " if n is None
                                 else f"**{n:,} {'person' if n == 1 else 'people'}** {asked[1].format(who=_short_name(r['name']))} {span}. ")

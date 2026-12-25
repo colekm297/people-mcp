@@ -197,7 +197,7 @@ class Query:
                 self.params = []
                 try:
                     where = " AND ".join(self._sql(p) for p in mine)
-                    out.append(frozenset(r[0] for r in self.con.execute(f"SELECT DISTINCT o FROM proof.staff WHERE {where}", self.params).fetchall()))
+                    out.append(frozenset(r[0] for r in self.con.execute(f"SELECT DISTINCT o FROM proof.names WHERE {where}", self.params).fetchall()))
                 except (Unreadable, KeyError, TypeError):
                     continue
         self.table = held

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import count, sql
-from .ask import ELSEWHERE, Asked, Reader, left_unasked, objections, plain, wrong_people
+from .ask import ELSEWHERE, STATES, Asked, Reader, left_unasked, objections, plain, wrong_people
 from .codes import AGENCIES
 from .count import FIGURES, Counter, People, Spec, Verdict, window
 from .words import CLAIM, LABELS, NOBODY, SENTENCES, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
@@ -474,13 +474,19 @@ class Gate:
         """A question about hires has to get a number about hires, and "which had the most" has to get the name of the one that did."""
         if asked.with_deferred and all(c.verdict for c in w.calls) and not self._with_the_deferred(asked, prose, book):
             raise CheckFailed("question", ["the question asks for deferred resignations to be counted in, and the number leaves them out"])
+        if asked.no_transfers and all(c.verdict for c in w.calls):
+            for t in book.tables:
+                if len(whole := sum_people(t.verdict.truth.values())) and t.spec.by != "month" and whole.get("moved_out"):
+                    if not any(f"{c['left'] - c['moved_out']:,}" in prose for c in (whole, *t.verdict.truth.values())):
+                        raise CheckFailed("question", ["the question leaves out transfers to other agencies, and the number counts them"])
         if asked.rank and all(c.verdict for c in w.calls) and re.search(r"\d", prose) and not self._names_the_most(asked, prose, book):
             raise CheckFailed("question", ["the question asks which one had the most or the least, and it didn't name the right one"])
         self._in_those_months(asked, prose, w)
         if asked.trait and re.search(r"\d", prose):  # "how many full-time staff" gets the full-time row's number, whatever else is said
             for t in book.tables:
                 words = {w.rstrip("s") for w in plain(question).split()}  # "supervisors" is the row called "Manager / Supervisor"
-                named = [c["now"] for k, c in t.verdict.truth.items() if plain(str(k)) in plain(question) or asked.trait == "role" and {w.rstrip("s") for w in plain(str(k)).split()} & words & {"manager", "supervisor", "executive"}] if t.spec.by == asked.trait else []
+                called = lambda k: plain(STATES.get(str(k), "-")) if asked.trait == "state" else plain(str(k))  # noqa: E731
+                named = [c["now"] for k, c in t.verdict.truth.items() if re.search(rf"\b{re.escape(called(k))}\b", plain(question)) or asked.trait == "role" and {w.rstrip("s") for w in plain(str(k)).split()} & words & {"manager", "supervisor", "executive"}] if t.spec.by == asked.trait else []
                 if named and not asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"} and not any(f"{n:,}" in prose for n in named):
                     raise CheckFailed("question", ["the question asks for one group of staff, and the number given isn't theirs"])
         wanted = asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"}
@@ -549,7 +555,7 @@ class Gate:
                 ranked = True
                 best = min(held.values()) if way == "least" or way == "fell" and figure.startswith("net_change") else max(held.values())
                 for k, x in held.items():
-                    if abs(x - best) <= 0.5000001 * 10 ** -places and (str(k) in said or shown and str(k) not in shown and way == "least"):
+                    if abs(x - best) <= (0.5000001 * 10 ** -places if abs(best) > .05 else 0) and (str(k) in said or shown and str(k) not in shown and way == "least"):
                         return True
         if ranked:
             return False
