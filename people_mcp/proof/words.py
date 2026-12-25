@@ -203,7 +203,7 @@ NUMBER = re.compile(r"(?<![\w.,$/#-])(?P<sign>[-−+–]?)(?P<usd>\$?)(?P<n>\d{1
 _SPLIT = re.compile(r"(?<!\.[A-Z]\.)(?<!vs\.)(?<=[.!?])\s+(?=[A-Z*\-•\d])|\n+")  # not after the "U.S." in "U.S. Army"
 _CLAUSE = re.compile(r"[;]|,\s+(?:while|and|but|with|against|whereas|followed by|compared)\b|\bwhile\b|\bwhereas\b|\bbut\b|\bcompared (?:with|to)\b|\bagainst\b")
 _YEAR = re.compile(r"^(?:19|20)\d\d$")
-_UP = re.compile(r"\b(?:rose|grew|gr[eo]w(?:th|ing)?|gain(?:ed|s)?|added|adding|increas\w+|climb\w*|expand\w*|up(?! to)|swelled|net gain)\b", re.I)
+_UP = re.compile(r"\b(?:rose|grew|gr[eo]w(?:th|ing)?|gain(?:ed|s)?|added|adding|increas\w+|climb\w*|expand\w*|(?<!take-)(?<!take )(?<!made )up(?! to)|swelled|net gain)\b", re.I)
 _DOWN = re.compile(r"\b(?:fell|fall(?:en|ing)?|drop\w*|lost|los(?:e|es|ing)|loss(?:es)?|declin\w+|decreas\w+|shr[aiu]nk\w*|down|cut|fewer|reduc\w+|contract\w+|net loss|smaller)\b", re.I)
 _MOST = re.compile(r"\b(?:most|highest|largest|biggest|greatest|led|leads|leading|top|widest|steepest|sharpest|fastest)\b", re.I)
 _LEAST = re.compile(r"\b(?:fewest|lowest|smallest|least|slowest|narrowest)\b", re.I)
