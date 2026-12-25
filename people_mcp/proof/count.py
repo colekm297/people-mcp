@@ -95,7 +95,8 @@ _LISTS = (("staff", {"now": "true", **STAFF_BITS}), ("gone", EXIT_BITS), ("joine
 def shorten(con: duckdb.DuckDBPyConnection) -> None:
     """The ledger again with one row per job, bureau and month, for the questions that need nothing else. Made from the ledger, never from the app's tables."""
     for table, bits in _LISTS:
-        con.execute(f"CREATE OR REPLACE TABLE proof.{table}_short AS SELECT p, d, a, o, work, s, {', '.join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "{b}"' for b, w in bits.items())} FROM proof.{table} GROUP BY ALL ORDER BY p, d, o")
+        sums = ", ".join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "{b}"' for b, w in bits.items())
+        con.execute(f"CREATE OR REPLACE TABLE proof.{table}_short AS SELECT p, d, a, o, work, s, {sums} FROM proof.{table} GROUP BY ALL ORDER BY p, d, o")
 
 
 def _source(table: str, bits: dict[str, str], spec: Spec) -> tuple[str, list[str]]:
