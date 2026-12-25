@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from .ask import EXITS, Asked, Reader, fits, plain
+from .ask import EXITS, STATES, Asked, Name, Reader, _loose, fits, plain
 from .codes import HIDE_UNDER as HIDE
 from .count import FIGURES, MONTHLY, People, Spec, Verdict, hidden_label, same
 
@@ -75,6 +75,7 @@ class Book:
 
     def __init__(self, tables: list[Table], labels: dict[str, dict[str, Any]], reader: Reader, custom: list[Fact] | tuple[()] = ()) -> None:
         self.tables, self.labels, self.reader = tables, labels, reader
+        self._groups: tuple[re.Pattern[str] | None, list[str]] | None = None
         self.facts: list[Fact] = []
         self.by_value: dict[tuple[str, int], list[Fact]] = {}
         for i, t in enumerate(tables):
@@ -123,10 +124,36 @@ class Book:
         slack = 0.5000001 * 10 ** -places if places or unit != "count" else 0.5
         out = []
         for whole in range(int(abs(value)) - 1, int(abs(value)) + 3):
-            out += [f for f in self.by_value.get((unit, whole), ()) if abs(abs(f.value) - abs(value)) <= max(slack, 0.5000001 * 10 ** -f.places if f.places and places >= f.places else 0)]
+            for f in self.by_value.get((unit, whole), ()):
+                twice = 0.5 * 10 ** -f.places if places and f.places > places else 0  # 5.449 is held as 5.45 and printed as 5.5
+                if abs(abs(f.value) - abs(value)) <= max(slack + twice, 0.5000001 * 10 ** -f.places if f.places and places >= f.places else 0):
+                    out.append(f)
         return out
 
     # ---------- who a word in the text is about ----------
+
+    def names(self, text: str) -> list[Name]:
+        """Every agency in the text, and every state, job, kind of work or other group the tables are split by."""
+        if self._groups is None:
+            called: dict[str, str] = {}
+            for t in self.tables:
+                if not t.kind and t.spec.by != "month":
+                    for key in t.verdict.truth:
+                        for label in self.group_labels(t.spec.by, str(key)):
+                            called.setdefault(label, str(key))
+            forms = sorted((f for f in called if len(f) > 2), key=len, reverse=True)
+            self._groups = (re.compile(r"(?<![a-z0-9])(?:" + "|".join(f"({_loose(f)})" for f in forms) + r")(?![a-z0-9])") if forms else None, [called[f] for f in forms])
+        out, (pattern, keys) = self.reader.names(text, shared=True), self._groups
+        if pattern:
+            mine = [Name(m.start(), m.end(), "g", keys[m.lastindex - 1], m[0]) for m in pattern.finditer(text.lower())]
+            # "Army" inside "Army Nurse Corps Officer" is the job's name, and "Labor" inside a job title isn't the department
+            out = sorted([n for n in out if not any(g.start <= n.start and n.end <= g.end for g in mine)] + [g for g in mine if not any(n.start <= g.start and g.end <= n.end and (n.start, n.end) != (g.start, g.end) for n in out)], key=lambda n: n.start)
+        return out
+
+    def group_labels(self, by: str, key: str) -> set[str]:
+        """What a state, a job or a kind of work is called in a sentence."""
+        said = {STATES.get(key, "")} if by == "state" else set(self.labels["any"].get(f"s:{key}", ())) if by == "s" else {key, key.split(" (")[0]}
+        return {f for n in said if (f := plain(n))}
 
     def official(self, code: str) -> tuple[str, set[str]]:
         for kind in "doa":
@@ -152,6 +179,9 @@ _LEAST = re.compile(r"\b(?:fewest|lowest|smallest|least|slowest|narrowest)\b", r
 _HEDGE = re.compile(r"\b(?:next|second|third|followed|among|one of|after|shown|these|of the)\b", re.I)
 
 
+NOBODY = ("REDACTED", "UNSPECIFIED", "Unspecified", "INVALID", "NO DATA REPORTED", "UNKNOWN", "None", "")  # OPM's words for a record with no group
+
+
 @dataclass
 class Slip:
     """Something written that the second count doesn't bear out."""
@@ -162,7 +192,7 @@ class Slip:
 def _worth_checking(m: re.Match[str], text: str) -> bool:
     n, unit = m["n"], (m["unit"] or "").strip()
     after, before = text[m.end():m.end() + 24].lower(), text[max(0, m.start() - 24):m.start()].lower()
-    if unit or m["usd"] or "," in n or "." in n:
+    if unit or m["usd"] or "," in n or "." in n or m["sign"] == "+":
         return True
     if n == "0" and re.match(r"\*{0,2} (?:exits?|hires?|people|quits?|deferred|separations?|retirements?|layoffs?)\b", after):
         return True  # "0 exits" is a claim, and a hidden number is not a zero
@@ -185,7 +215,7 @@ def read_prose(prose: str, book: Book, asked: Asked, question: str, extra: Itera
         text = re.sub(r"\*\*|__|`", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", raw)).strip()
         if not text:
             continue
-        names = book.reader.names(text, shared=True)
+        names = book.names(text)
         numbers = [m for m in NUMBER.finditer(text) if _worth_checking(m, text)]
         seen: list[tuple[float, str]] = []
         for m in numbers:
@@ -200,6 +230,8 @@ def read_prose(prose: str, book: Book, asked: Asked, question: str, extra: Itera
                     slips.append(Slip(raw, f"${m['n']} is money, and nothing about money was looked up"))
                 continue
             matches = book.near(value, places, "ratio") + book.near(value, places, "score") if unit == "count" and places else book.near(value, places, unit)
+            if unit == "ratio" and value == 1:
+                continue  # one for one is a yardstick, not a finding
             if not matches:
                 if _holds(others, value, places):
                     seen.append((value, unit))
@@ -214,7 +246,7 @@ def read_prose(prose: str, book: Book, asked: Asked, question: str, extra: Itera
                 seen.append((value, unit))
                 continue
             seen.append((value, unit))
-            if small := next((f for f in matches if unit == "count" and not places and 0 < abs(f.value) < HIDE and all(0 < abs(x.value) < HIDE for x in matches)), None):
+            if small := next((f for f in matches if unit == "count" and not places and 0 < abs(f.value) < HIDE and all(0 < abs(x.value) < HIDE and _fam(x.figure) not in ("change", "flow", "gap") for x in matches)), None):
                 slips.append(Slip(raw, f"a count under {HIDE} is written out ({small.figure})"))
                 continue
             said = family(_tail(m, text)) if value == 0 and unit == "count" else ""
@@ -331,7 +363,24 @@ def _wrong_rank(text: str, names: list[Any], numbers: list[re.Match[str]], book:
     if not (bool(most) ^ bool(least)) or not numbers or not names or _HEDGE.search(text[:(most or least).start()]):  # type: ignore[union-attr]
         return ""
     m = numbers[0]
+    verb = text[max(0, (most or least).start() - 16):(most or least).start()]  # type: ignore[union-attr]
+    if _UP.search(verb) or _DOWN.search(verb):
+        # "shrank the most: from 61,620 to 55,106, down 6,514" is about the change, wherever it stands
+        part = text[(most or least).start():]  # type: ignore[union-attr]
+        part = part[:cut.start()] if (cut := _CLAUSE.search(part)) else part
+        kind = "pct" if re.search(r"fastest|steepest|percent", part, re.I) else "count"
+        changes = [x for x in numbers[:4] if ("pct" if (x["unit"] or "").strip() == "%" else "count") == kind
+                   and any(_fam(f.figure) == "change" for f in book.near(float(x["n"].replace(",", "")), len(x["n"].split(".")[1]) if "." in x["n"] else 0, kind))]
+        if not changes:
+            return ""
+        m = changes[0]
+    return _beaten(m, text, names, book, most, least)
+
+
+def _beaten(m: re.Match[str], text: str, names: list[Any], book: Book, most: re.Match[str] | None, least: re.Match[str] | None) -> str:
     owner = _owner(m, text, names)
+    verb = text[max(0, (most or least).start() - 16):(most or least).start()]  # type: ignore[union-attr]
+    moved = bool(_UP.search(verb) or _DOWN.search(verb))
     if owner is None or abs(m.start() - (most or least).start()) > 90:  # type: ignore[union-attr]
         return ""
     value = float(m["n"].replace(",", ""))
@@ -340,15 +389,15 @@ def _wrong_rank(text: str, names: list[Any], numbers: list[re.Match[str]], book:
         if f.table < 0:
             continue
         t = book.tables[f.table]
-        if f.who != owner.code or f.key is None or isinstance(f.key, tuple) or t.kind != owner.kind:
+        if f.who != owner.code or f.key is None or isinstance(f.key, tuple) or t.kind != ("" if owner.kind == "g" else owner.kind) or moved and _fam(f.figure) == "size":
             continue
         between = text[min(m.start(), (most or least).start()):max(m.end(), (most or least).end()) + 30]  # type: ignore[union-attr]
-        if family(between) != _fam(f.figure):
+        if family(between) != _fam(f.figure) and not (moved and _fam(f.figure) == "change"):
             continue
         work, places, behind = t.verdict.figures[f.figure]
         floor = 50 if unit != "count" else 0
         rows = {r.get("code"): r for r in t.result.get("rows") or []}
-        rivals = [x for k, c in t.verdict.truth.items() if k in rows and rows[k].get(f.figure) is not None and c.get("now", 0) >= floor and (x := work(c)) is not None]
+        rivals = [x for k, c in t.verdict.truth.items() if k in rows and str(k) not in NOBODY and rows[k].get(f.figure) is not None and c.get("now", 0) >= floor and (x := work(c)) is not None]
         if len(rivals) < 2:
             continue
         falling = _fam(f.figure) == "change" and (_DOWN.search(text) or f.value < 0)

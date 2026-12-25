@@ -19,6 +19,7 @@ from typing import Any
 import duckdb
 
 from . import ledger, stamp, tables
+from .ask import STATES
 from .clean import SAID
 from .codes import AGENCIES
 from .count import FIGURES, Spec, count, window
@@ -343,6 +344,9 @@ APP = [
     AppPlant("a percentage given as people", "How many people left NASA?", "[NN total_sep_rate_pct] people", model=[NASA, {"text": "[NN total_sep_rate_pct] people left NASA for every month from September 2025 to September 2026."}]),
     AppPlant("a count given as a percentage", "How many people left NASA?", "[NN separations]%", model=[NASA, {"text": "**[NN separations]%** of NASA's staff left from September 2025 to September 2026."}]),
     AppPlant("the wrong agency called the most", "Which hired more, NASA or Commerce?", "[NN|CM fewer hires] had the most hires", model=[NASA_AND_COMMERCE, {"text": "[NN|CM fewer hires] had the most hires, [NN|CM hires], from September 2025 to September 2026."}]),
+    AppPlant("the runner-up named as the most, with its own right number", "Which department lost the most people?", "Treasury lost the most", model=[_call(SUMMARY, group_by="department", window="13m", sort_by="net_change"), {"text": "Treasury lost the most people, a net **[TR net_change]**, from September 2025 to September 2026."}]),
+    AppPlant("'which had the most' answered without naming one", "Which department had the most hires?", "came to", model=[_call(SUMMARY, group_by="department", window="13m", sort_by="hires"), {"text": "Hires across all eight agencies came to **[ALL hires]** from September 2025 to September 2026."}]),
+    AppPlant("one state's number given to another", "How many people work in each state?", "Texas has **[STATE California]**", model=[_call(SUMMARY, group_by="state", window="13m"), {"text": "Texas has **[STATE California]** people in September 2026."}]),
     AppPlant("a number nobody looked up", "How many people left NASA?", "6,250", model=[NASA, {"text": "**6,250** people left NASA from September 2025 to September 2026."}]),
     AppPlant("ten months set beside twelve", "Compare exits at NASA in 2026 with the past year", "", model=[_call(SUMMARY, group_by="department", window="2026ytd", departments=["NN"]), _call(SUMMARY, group_by="department", window="12m", departments=["NN"]),
              {"text": "NASA had [NN separations 2026ytd] exits in 2026 against [NN separations 12m] in the past year."}], fixed="different lengths of time"),
@@ -373,6 +377,8 @@ def fill(text: str, counter: Any) -> str:
 
     def number(m: re.Match[str]) -> str:
         who, figure, *rest = m[1].split()
+        if who == "STATE":
+            return f"{count(counter.con(), Spec(by='state'))[0][next(k for k, v in STATES.items() if v == figure)]['now']:,}"
         if figure == "backwards":
             return "grew" if value_of(who, "net_change") < 0 else "fell"
         if "|" in who:  # the one of the two with less of it

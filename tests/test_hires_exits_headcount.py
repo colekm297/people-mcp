@@ -152,7 +152,7 @@ def test_layoffs_are_separate_from_other_involuntary_exits(engine, client):
     answer = client.post("/api/chat", json={"message": "How many people were laid off?"}).json()["answer_markdown"]
     history = [{"role": "user", "content": "How many people were laid off?"}, {"role": "assistant", "content": answer}]
     follow = client.post("/api/chat", json={"message": "Which department had the most?", "history": history}).json()["answer_markdown"]
-    assert "Health & Human Services had the most, **335**" in follow
+    assert "**Health & Human Services** had the most layoffs of any department" in follow
     assert "**380 employees** were laid off" in answer and "mostly terminations and expired appointments" in answer
 
 

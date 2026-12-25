@@ -22,6 +22,10 @@ NICK: dict[str, tuple[str, str]] = {
     "goddard": ("o", "NN51"), "langley": ("o", "NN23"), "stennis": ("o", "NN64"), "johnson space center": ("o", "NN72"), "kennedy space center": ("o", "NN76"), "marshall space flight center": ("o", "NN62"),
     "glenn research center": ("o", "NN22"), "ames research center": ("o", "NN21"), "armstrong flight research center": ("o", "NN24"), "nasa headquarters": ("o", "NN10"),
 }
+STATES = (lambda t: dict(zip(t[::2], (n.replace("_", " ") for n in t[1::2]))))((
+    "AL Alabama AK Alaska AZ Arizona AR Arkansas CA California CO Colorado CT Connecticut DE Delaware DC District_of_Columbia FL Florida GA Georgia HI Hawaii ID Idaho IL Illinois IN Indiana IA Iowa KS Kansas KY Kentucky LA Louisiana "
+    "ME Maine MD Maryland MA Massachusetts MI Michigan MN Minnesota MS Mississippi MO Missouri MT Montana NE Nebraska NV Nevada NH New_Hampshire NJ New_Jersey NM New_Mexico NY New_York NC North_Carolina ND North_Dakota OH Ohio OK Oklahoma "
+    "OR Oregon PA Pennsylvania PR Puerto_Rico RI Rhode_Island SC South_Carolina SD South_Dakota TN Tennessee TX Texas UT Utah VT Vermont VA Virginia WA Washington WV West_Virginia WI Wisconsin WY Wyoming GU Guam").split())
 _CASED = {"ice": "ICE", "cms": "CMS"}  # words on their own unless they are in capitals
 _NOISE = re.compile(r"^(?:the )?(?:department of the |department of |united states |u\.?s\.? |us )")
 _DASH = re.compile(r"[^a-z0-9&]+")
@@ -68,6 +72,7 @@ class Asked:
     work: set[str] = field(default_factory=set)
     floor: tuple[str, int] | None = None
     moving: bool = False  # asks how much something grew or shrank
+    rank: tuple[str, tuple[str, ...]] | None = None  # "most" or "least", and the figures that would each be a fair way to rank it
 
 
 def _loose(form: str) -> str:
@@ -133,10 +138,39 @@ class Reader:
         if "survey" in q.measures and not q.measures & (EXITS | {"hired"}):  # the survey has years of its own
             q.groups.discard("month")
             q.dates, q.month, q.beyond = None, "", ""
+        q.rank = _rank(low, bare, q)
         if m := _FLOOR.search(low):
             n = int(float(m["n"].replace(",", "")) * (1000 if m["k"] else 1))
             q.floor = ("over" if re.match(r"more|over|above|at least|bigger|larger", m["how"]) else "under", n)
         return q
+
+
+_TOP = re.compile(r"\b(?:the most|most (?:people|staff|employees|workers|hires|exits|quits|layoffs|retirements|departures)|highest|largest|biggest|greatest|fastest|steepest)\b")
+_BOTTOM = re.compile(r"\b(?:the least|fewest|lowest|smallest|slowest)\b")
+_WHICH = re.compile(r"\b(?:which|what|what's|who|name)\b(?: \w+){0,4}? (?:departments?|agenc(?:y|ies)|bureaus?|sub-?agenc\w+|components?|centers?|offices?|states?|occupations?|job series|functions?|kinds? of work)\b")
+_RANKS = {"hired": ("hires", "hiring_rate_pct"), "quit": ("core_vol_quits", "core_vol_attrition_pct"), "deferred": ("drp_exits", "drp_takeup_pct"), "retired": ("core_retirements", "core_retirement_pct"),
+          "laid_off": ("reductions_in_force", "involuntary_rif", "involuntary_rif_pct"), "let_go": ("involuntary_rif", "involuntary_rif_pct", "reductions_in_force"), "left": ("separations", "total_sep_rate_pct"), "headcount": ("headcount",)}
+
+
+def _rank(low: str, bare: str, q: Asked) -> tuple[str, tuple[str, ...]] | None:
+    """"Which department lost the most people?" has one answer, and it is a name."""
+    top, bottom = _TOP.search(bare), _BOTTOM.search(bare)
+    if bool(top) == bool(bottom) or not _WHICH.search(low) or re.search(r"\bof the (?:\w+ )?(?:largest|biggest|smallest)\b|\b(?:largest|biggest|smallest) (?:\d+ )?(?:departments|agencies|bureaus|states|functions|occupations) (?!are\b|by\b|in\b)\w", low):
+        return None
+    if q.measures & {"pay", "survey", "ai", "model"} or re.search(r"\b(?:versus|vs|compared?|and (?:which|what|how)|backfill|span|managers?|supervis\w+|stem|senior\w*|pathways?|early[- ]career|month|engineers?|veterans?|risk|eligible|experienced|recent|ratio)\b", low):
+        return None
+    asked = q.measures - {"headcount"}
+    if len(asked) > 1 and asked != {"left", "quit"}:
+        return None
+    figures = [f for k in asked for f in _RANKS.get(k, ())]
+    if re.search(r"\b(?:attrition|turnover)\b", low):
+        figures += ["core_vol_attrition_pct", "core_vol_quits"]
+    way = "most" if top else "least"
+    if re.search(r"\b(?:los(?:t|e|es|ing|s|ses)|shr[aiu]nk\w*|fell|dropp\w*|cut)\b", low):
+        return None if way == "least" else ("fell", ("net_change", "net_change_pct", *(figures or ("separations", "total_sep_rate_pct"))))
+    if re.search(r"\b(?:gr[eo]w\w*|gain\w*|added)\b", low) and not figures:
+        return None if way == "least" else ("most", ("net_change", "net_change_pct"))
+    return (way, tuple(figures or ("headcount",))) if figures or "headcount" in q.measures or re.search(r"\b(?:largest|biggest|smallest|people)\b", low) else None
 
 
 _OUT = re.compile(r"\b(?:excluding|exclude|except(?: for)?|other than|besides|apart from|without|not counting|not including|leaving out|leave out|outside(?: of)?|minus|but not|aside from|ignoring)\b(?: the)?")

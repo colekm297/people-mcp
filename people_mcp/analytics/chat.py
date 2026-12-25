@@ -223,6 +223,28 @@ _COUNT_ASKED = (
     (r"\bleft\b|\bleave\b|\bexit(?:s|ed)?\b|\bseparat\w+|\bdepart(?:ed|ures?)\b", "separations", "left {who}, transfers to other agencies included,"),
 )
 
+# "Which department lost the most people?" What is being ranked: the count, its rate, and how each reads.
+_RANK_ASKED = (
+    (r"\blaid off\b|\blay-?offs?\b|\brifs?\b|reductions? in force", "reductions_in_force", None, "layoffs", ""),
+    (r"\bdeferred\b|\bdrp\b|\bbuyouts?\b", "drp_exits", "drp_takeup_pct", "deferred resignations", "deferred resignation rate"),
+    (r"\bretired?\b|\bretirements?\b(?![- ](?:risk|eligib|cliff|wave))", "core_retirements", "core_retirement_pct", "retirements, deferred resignations not counted", "retirement rate, deferred resignations not counted"),
+    (r"\bquits?\b|\bquitting\b|\bresign\w*", "core_vol_quits", "core_vol_attrition_pct", "quits, deferred resignations not counted", "quit rate, deferred resignations not counted"),
+    (r"\bhir(?:e|ed|es|ing)\b", "hires", "hiring_rate_pct", "hires", "hiring rate"),
+    (r"\bleft\b|\bleaving\b|\bexits?\b|\bseparations?\b|\bdepartures?\b|\battrition\b|\bturnover\b", "separations", "total_sep_rate_pct", "exits, transfers included", "exit rate, transfers included"),
+    (r"\blos(?:t|e|es|ing|s|ses)\b|\bshr[aiu]nk\w*|\bfell\b|\bdropp\w*|\bcut\b", "net_change", "net_change_pct", "down", "down"),
+    (r"\bgr[eo]w\w*|\bgain\w*|\badded\b", "net_change", "net_change_pct", "up", "up"),
+    (r"\bpeople\b|\bemployees\b|\bstaff\b|\bworkers\b|\bheadcount\b|\b(?:largest|biggest|smallest) (?:federal )?(?:department|agency|bureau|state|occupation)", "headcount", None, "people", ""),
+)
+_STATES = (lambda t: dict(zip(t[::2], (n.replace("_", " ") for n in t[1::2]))))((
+    "AL Alabama AK Alaska AZ Arizona AR Arkansas CA California CO Colorado CT Connecticut DE Delaware DC District_of_Columbia FL Florida GA Georgia HI Hawaii ID Idaho IL Illinois IN Indiana IA Iowa KS Kansas KY Kentucky LA Louisiana "
+    "ME Maine MD Maryland MA Massachusetts MI Michigan MN Minnesota MS Mississippi MO Missouri MT Montana NE Nebraska NV Nevada NH New_Hampshire NJ New_Jersey NM New_Mexico NY New_York NC North_Carolina ND North_Dakota OH Ohio OK Oklahoma "
+    "OR Oregon PA Pennsylvania PR Puerto_Rico RI Rhode_Island SC South_Carolina SD South_Dakota TN Tennessee TX Texas UT Utah VT Vermont VA Virginia WA Washington WV West_Virginia WI Wisconsin WY Wyoming GU Guam").split())
+_RANK_TOP = re.compile(r"\b(?:most|highest|largest|biggest|greatest|fastest|steepest)\b")
+_RANK_LOW = re.compile(r"\b(?:fewest|lowest|least|smallest|slowest)\b")
+_RANK_GROUPS = ((r"\b(?:occupations?|jobs?|job series|job titles?)\b", "series", "occupation"), (r"\bstates?\b", "state", "state"), (r"\bfunctions?\b|\bkinds? of work\b", "major_function", "function"),
+                (r"\bbureaus?\b|\bsub-?agenc\w+|\bcomponents?\b|\bcenters?\b|\boffices?\b", "sub_agency", "bureau"), (r"\bdepartments?\b|\bagenc(?:y|ies)\b", "department", "department"))
+_RANK_NOT = re.compile(r"\b(?:pay|paid|salar\w+|payroll|surveys?|engagement|morale|trust|ai|automat\w+|skills?|backfill|span|managers?|supervis\w+|stem|engineers?|veterans?|senior\w*|pathways?|early[- ]career|versus|vs|compared?|month|months are|why|and which|recent|experienced)\b")
+
 _MONTH_NO = {name[:3].lower(): number for number, name in MONTH_NAMES.items()}
 _MONTH_YEAR = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (20\d\d)\b")
 
@@ -2513,6 +2535,75 @@ class ConversationalAnalyst:
         turn.sources, turn.visuals = [], []
         return self.gate.refuse(turn.finish("", []), failed, raw_q)
 
+    def _ranked(self, low, role, depts, subs, funcs, window):
+        """"Which department lost the most people?" gets a department, first. None when the question isn't one of those."""
+        top, bottom = _RANK_TOP.search(low), _RANK_LOW.search(low)
+        if not re.search(r"\b(?:which|what|who|where|name|list|top)\b", low) or bool(top) == bool(bottom) or subs or _RANK_NOT.search(low) or role.scope_level != "enterprise":
+            return None
+        kind = next(((by, word) for words, by, word in _RANK_GROUPS if re.search(words, low)), None)
+        asked = next((r[1:] for r in _RANK_ASKED if re.search(r[0], low)), None)
+        if not kind or not asked:
+            return None
+        (by, word), (count, rate, said, said_rate) = kind, asked
+        if by == "department" and depts:
+            by, word = "sub_agency", "bureau"
+        if by == "sub_agency" and depts and len(depts) == 1:
+            word = f"{_DEPT_CODE_NAMES.get(depts[0], depts[0])} bureau"
+        key = rate if rate and (re.search(r"\brates?\b|\bpercent\w*|\bshare\b|\bfastest\b|\bslowest\b|\bsteepest\b|\bproportion", low) or re.search(r"\b(?:attrition|turnover)\b", low) and not re.search(r"\bpeople\b|\bstaff\b", low)) else count
+        down, up = said == "down", said == "up"
+        first = "asc" if bool(bottom) != down else "desc"
+        try:
+            res = self.engine.query_workforce_summary(role, group_by=by, window=window, department_codes=depts, major_functions=funcs, include_pay=False, sort_by=key, sort_order=first, limit=12)
+        except ValueError:
+            return None
+        rows = [r for r in res["rows"] if r.get(key) is not None and not r.get("suppressed") and str(r["name"]).lower() not in ("unspecified", "redacted", "unknown", "invalid")]
+        if len(rows) < 2:
+            return None
+        base, start, end = res["period_months"]
+        span = f"in {_period_month_name(end)}" if start == end else f"from {_period_month_name(start)} through {_period_month_name(end)}"
+        name, lead = (lambda r: _STATES.get(str(r["name"]), str(r["name"])) if by == "state" else _short_name(r["name"])), rows[0]
+        shown = lambda r: _fmt_num(abs(r[key]) if down or up else r[key]) if key.endswith("_pct") else _fmt_int(abs(r[key]) if down or up else r[key])  # noqa: E731
+        most = (bottom or top)[0]
+        if down or up:
+            wrong_way = lead[key] >= 0 if down and not bottom else lead[key] <= 0 if up and not bottom else False
+            if wrong_way or bottom:
+                return None
+            verb = ("shrank" if down else "grew") + (" the fastest" if key.endswith("_pct") else " the most")
+            draft = (f"**{name(lead)}** {verb} of any {word}: from {_fmt_int(lead['hc_start'])} people in {_period_month_name(base)} to {_fmt_int(lead['headcount'])} in {_period_month_name(end)}, "
+                     f"{said} **{_fmt_int(abs(lead['net_change']))}** ({_fmt_num(abs(lead['net_change_pct']))}).")
+            rows = [r for r in rows if (r[key] < 0) == down]
+        elif key == "headcount":
+            draft = f"**{name(lead)}** has the {'fewest' if bottom else 'most'} people of any {word}, **{_fmt_int(lead['headcount'])}** in {_period_month_name(end)}."
+        elif key.endswith("_pct"):
+            draft = f"**{name(lead)}** had the {'lowest' if bottom else 'highest'} {said_rate.split(',')[0]} of any {word} {span}, **{shown(lead)}** of its average staff" + (f" ({said_rate.split(', ')[1]})" if "," in said_rate else "") + "."
+        else:
+            draft = f"**{name(lead)}** had the {'fewest' if bottom else 'most'} {said.split(',')[0]} of any {word} {span}, **{shown(lead)}**" + (f" ({said.split(', ')[1]})" if "," in said else "") + "."
+        if by == "sub_agency" and key.endswith("_pct"):
+            draft += " Bureaus under 50 people are left out."
+        after = [f"{name(r)} ({shown(r)})" for r in rows[1:5] if r[key] or bottom]
+        if after:
+            draft += " Next: " + ", ".join(after) + "."
+        if by == "state" and (unplaced := next((r["headcount"] for r in res["rows"] if str(r["name"]).lower() == "redacted" and isinstance(r.get("headcount"), int)), 0)):
+            draft += f"\n\nOPM withholds the state for {unplaced:,} people, so no state counts them."
+        if (down or up) and (moves := res.get("bureau_moves") or (res.get("totals") or {}).get("bureau_moves")):
+            draft += f"\n\n{moves}"
+        args = {k: v for k, v in {"group_by": by, "window": window, "department_codes": depts, "major_functions": funcs, "sort_by": key, "sort_order": first, "limit": 12}.items() if v is not None}
+        title = f"{_human_label(key).removesuffix(' (%)')} by {word}"
+        chart = self._render({"tool": "workforce_summary", "visual_kind": "chart", "args": args, "render_config": _render_config(
+            {"chart_type": "horizontal_bar", "title": title[0].upper() + title[1:], "subtitle": res["window_label"], "x_key": "name", "y_keys": [key], "unit": "pct" if key.endswith("_pct") else "count", "sort_order": "none"}, res)}, res)
+        shared = {k: v for k, v in args.items() if k != "department_codes"}
+        return {
+            "answer_markdown": draft, "access_denied": False, "visuals": [chart],
+            "visual_context": {"tool": "query_workforce_summary", "args": {**shared, **({"departments": depts} if depts else {})}, "row_count": len(res["rows"])},
+            "provenance": {
+                "engine_layer": res["layer"], "tools_called": ["query_workforce_summary"], "datasets": res["datasets"], "role_scope": role.scope_summary, "window_label": res["window_label"],
+                "formulas_and_terms": get_formulas_for_turn(["query_workforce_summary"], draft, res["cells_suppressed"], base_label=_period_month_name(base), end_label=_period_month_name(end), window_label=res["window_label"]),
+                "pay_redacted": res["pay_redacted"], "cells_suppressed": res["cells_suppressed"], "fallback_note": None, "caveats": res["caveats"],
+                "sql_preview": f"Ranked by {_human_label(key)}, {by}", "llm_mode": "local",
+            },
+            "followups": [],
+        }
+
     @staticmethod
     def _asked_first(res, low, named):
         """The numbers a comparison asked for, before anything else the table has to say."""
@@ -2684,6 +2775,9 @@ class ConversationalAnalyst:
                 },
                 "followups": [],
             }
+
+        if ranked := self._ranked(low, role, depts, subs, funcs, window):
+            return ranked
 
         # 0. Quick Factual Single-Entity Question (returns concise plain prose — NO forced chart/table!)
         is_quick_fact = (
@@ -3516,7 +3610,7 @@ class ConversationalAnalyst:
         # 11. 2024 FEVS Climate Scorecard
         if any(k in low for k in ("fevs", "engagement", "survey", "climate", "leadership trust", "leaders lead", "supervisor effectiveness", "supervisor score", "supervisor rating", "workload", "burnout", "satisfaction", "intent to leave", "morale", "innovation", "learning")) or re.search(r"\bculture\b", low):  # not the "culture" in Agriculture
             cut_dim = "supervisory_tier" if ("supervisor" in low and ("vs" in low or "by" in low or "compared" in low)) else (
-                "tenure_band" if "tenure" in low else ("age_group" if "age" in low else None)
+                "tenure_band" if "tenure" in low else ("age_group" if re.search(r"\bages?\b", low) else None)
             )
             level = "cut" if cut_dim else ("sub_agency" if (subs or depts or "bureau" in low or role.scope_level == "sub_agency_code") else "department")
             res = self.engine.query_fevs_climate(role, level=level, cut_dimension=cut_dim, department_codes=depts, sub_agency_codes=subs, limit=15)
@@ -3767,7 +3861,7 @@ class ConversationalAnalyst:
 
         # 15. Non-sensitive snapshot cuts (driven from registry.SNAPSHOT_CUT_DIMENSIONS)
         cut_keywords = {kw: d.column for d in SNAPSHOT_CUT_DIMENSIONS for kw in d.keywords}
-        matched_dim = next((dim for kw, dim in cut_keywords.items() if kw in low), None)
+        matched_dim = next((dim for kw, dim in cut_keywords.items() if re.search(rf"\b{re.escape(kw)}(?:s|\b)", low)), None)  # "agency" has "age" in it
         if matched_dim and not any(k in low for k in ("attrition", "drp", "quit", "hiring", "backfill", "separation")) and not _asks_span_of_control(low):
             res = self.engine.query_snapshot_cut(role, dimension=matched_dim, department_codes=depts, sub_agency_codes=subs)
             qspec_c = {"tool": "snapshot_cut", "visual_kind": "chart", "args": {"dimension": matched_dim, "department_codes": depts, "sub_agency_codes": subs}}

@@ -54,6 +54,7 @@ Key design choices:
 - **Single source of truth (`registry.py`):** Dimensions, workforce cuts, and time windows are defined once and flow through cube generation, query execution, factor models, semantic definitions, and UI pickers.
 - **Statistics:** A ridge model asks whether 2024 survey scores and workforce traits line up with later exits across 86 bureaus. It is judged only on bureaus it has not seen: 5-fold cross-validation over 40 shuffles with the penalty chosen inside each training fold, the same again without the most extreme bureau, and whole departments held out. It lists factors only when all three beat guessing the average. **For the government as a whole, none of the four outcomes passes in any of the eight time windows** (voluntary quits over the full period: cross-validated R² -0.02, against 0.21 in-sample), so the app says so and shows each score's own correlation with a 95% range and a correction for testing all 19. Quartile comparisons are tested against shuffled bureaus and are never called tipping points. Bureau-level results say nothing about which people quit.
 - **Answers are checked against their tables:** Before a model answer is shown, the server compares its figures, rankings and dates with the results of that turn. A figure beside the wrong name, an invented figure or a false "highest" goes back to the model once with the correction, then is repaired or dropped (`answer_checks.py`). If the rewrite is worse than the first draft, the first draft is used. Cause words and factor rankings are removed from answers about the factor model. Other claims without a number are not checked.
+- **Every number is counted twice (`people_mcp/proof/`):** The code that checks shares nothing with the code that answers. When the database is built, all 3.7 million cells of the pre-counted tables are recounted from OPM's raw files, the totals are held against the ones OPM publishes itself, and any group that moves too much in a month needs a written reason. One mismatch and the build fails, and the server won't open a database without a passing seal. Then each answer, chart, table, download and pin is counted again before it is shown, and the question is read a second time to see that the agency, dates and measure are the ones asked for. If the two counts differ, no number is shown. This covers headcount, hires and exits, and custom SQL it can take apart. Pay, survey scores, years-of-service averages, skills, AI exposure and the factor models aren't counted twice yet, and those answers say so.
 - **Small groups:** Headcounts, event counts, the rates built on them, and pay figures are each checked against the number of people behind them. Under 5 is hidden in prose, charts and CSV. When only one cell in an answer is hidden, another is hidden too, so a total in the same answer cannot be subtracted back. The app does not say which of the hidden cells is small.
 
 What small-group suppression does not do: each answer is checked on its own. Someone who compares several differently filtered answers can still narrow down a small group. Attribute shares such as manager share, the restructuring score, and the bureau scatter and factor models (bureaus of 100+ employees) are not checked for a small numerator. Stopping that needs query tracking or added noise, which this demo does not have. The source data is public and de-identified.
@@ -159,9 +160,12 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 make test             # full local suite (497 tests; needs both local databases)
 make test-fixture     # CI mode: synthetic data, no download (257 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
+make proof            # recount every table, plant about 80 errors, ask 300 fresh questions, run the tests
 ```
 
-CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, the factor model's statistics, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository.
+`python -m people_mcp.proof ship` is how it deploys: everything above, then a version with no readers, 20 fresh questions to it, then readers, then more questions, and straight back to the old version if one is wrong. The image also runs the checks on itself as it is built, so a deploy that skips the command still can't ship a build that fails. `python -m people_mcp.proof nightly URL` asks the live site 20 new questions, without calling the AI, and compares the answers with OPM's files.
+
+CI (`.github/workflows/ci.yml`) runs `make test-fixture` across Python 3.11 and 3.12 on every push. It covers the MCP server, SQL suppression, answer checks, the factor model's statistics, storage and roles. `tests/test_analytics_platform.py` and `tests/test_hires_exits_headcount.py`, which exercise the web app and prebuilt tools against the real warehouse, run locally only because the database is not in the repository. CI also builds the whole app database from made-up people (`tests/made_up.py`) and runs the double count, the planted errors and 300 fresh questions on it.
 
 ### Repository Layout
 
@@ -179,6 +183,7 @@ people_mcp/
     storage.py      SQLite persistence (visitor-isolated sessions/pins, $5/mo spend cap)
     web_server.py   Starlette/Uvicorn web app & JSON API
     web/            The Federal Brief frontend (HTML, CSS, vanilla JS, SVG charts)
+  proof/            the second count: shares no code with analytics/, see its __init__.py
   server.py         MCP server (10 HR tools, 16 analytics tools)
   service.py        audited MCP service boundary
   rbac.py           MCP principal registry & authorization predicates

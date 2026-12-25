@@ -16,7 +16,7 @@ from . import count, sql
 from .ask import Asked, Reader, objections
 from .codes import AGENCIES
 from .count import FIGURES, Counter, People, Spec, Verdict, window
-from .words import LABELS, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
+from .words import LABELS, NOBODY, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
 
 COLUMN = {"department": "d", "agency": "a", "sub_agency": "o", "major_function": "work", "state": "state", "series": "s", "sub_function": "s",
           # the app's own names for the groups people are split into, by tool argument and by column
@@ -356,7 +356,8 @@ class Gate:
         if slips:
             log("words", question=question, why=[s.why for s in slips][:6], said=[s.sentence[:200] for s in slips][:3])
             kept = drop(prose, slips)
-            if not re.search(r"\d", kept) or [s for s in read(kept) if s.why not in {x.why for x in slips}]:
+            first = next((x for x in re.split(r"(?<=[.!?])\s|\n", prose) if re.search(r"\d", x)), "")
+            if not re.search(r"\d", kept) or first and first[:60] not in kept or [s for s in read(kept) if s.why not in {x.why for x in slips}]:
                 kept = plainly(book, asked, self.short)
             if not kept:
                 raise CheckFailed("count", [slips[0].why])
@@ -409,7 +410,9 @@ class Gate:
             raise CheckFailed("question", why, "; ".join(s.said() for s in specs[:3]))
 
     def _answers_it(self, asked: Asked, question: str, prose: str, visuals: list[dict[str, Any]], book: Book, w: Watch) -> None:
-        """A question about hires has to get a number about hires."""
+        """A question about hires has to get a number about hires, and "which had the most" has to get the name of the one that did."""
+        if asked.rank and all(c.verdict for c in w.calls) and re.search(r"\d", prose) and not self._names_the_most(asked, prose, book):
+            raise CheckFailed("question", ["the question asks which one had the most or the least, and it didn't name the right one"])
         wanted = asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"}
         if not wanted or not book.facts or not re.search(r"\d", prose) or any(c.verdict is None for c in w.calls) or re.search(r"\bhidden\b|under five", prose):
             return
@@ -424,6 +427,28 @@ class Gate:
         if missing and len(missing) == len(wanted):
             say = {"hired": "hires", "quit": "quits", "deferred": "deferred resignations", "retired": "retirements", "laid_off": "layoffs", "let_go": "firings", "left": "exits"}
             raise CheckFailed("question", [f"the question is about {say[missing[0]]}, and it had no number for that"])
+
+    def _names_the_most(self, asked: Asked, prose: str, book: Book) -> bool:
+        way, figures = asked.rank  # type: ignore[misc]
+        said = {n.code for n in book.names(prose)}
+        ranked = False
+        for t in book.tables:
+            groups = {k: c for k, c in t.verdict.truth.items() if not isinstance(k, tuple) and str(k) not in NOBODY}
+            shown = {str(r.get("code") or r.get("name")) for r in t.result.get("rows") or []}
+            for figure in figures:
+                if figure not in t.verdict.figures or len(groups) < 2:
+                    continue
+                work, places, behind = t.verdict.figures[figure]
+                floor = 50 if figure.endswith("_pct") and t.kind == "o" else 1
+                held = {k: x for k, c in groups.items() if max(c.get("now", 0), c.get("was", 0)) >= floor and (c.get("now", 0) >= 5 or not figure.endswith("_pct")) and not any(0 < c.get(b, 0) < 5 for b in behind) and (x := work(c)) is not None}
+                if len(held) < 2:
+                    continue
+                ranked = True
+                best = max(held.values()) if way == "most" else min(held.values())
+                for k, x in held.items():
+                    if abs(x - best) <= 0.5000001 * 10 ** -places and (str(k) in said or shown and str(k) not in shown and way == "least"):
+                        return True
+        return not ranked and bool(book.tables) and any(t.spec.by == "month" for t in book.tables)
 
     def _fairly(self, prose: str, w: Watch, asked: Asked) -> str:
         """Ten months next to twelve, or a group whose code OPM changed partway through, always said out loud."""

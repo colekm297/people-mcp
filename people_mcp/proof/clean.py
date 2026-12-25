@@ -7,8 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .ask import NICK, STATES, plain
 from .codes import AGENCIES
 from .count import FIGURES, LAST, Counter, Spec, count, shift
+from .words import NOBODY
 
 SAID = {"DOD": "Defense", "HS": "Homeland Security", "TR": "Treasury", "HE": "HHS", "AG": "Agriculture", "CM": "Commerce", "DL": "Labor", "NN": "NASA"}
 BUREAUS = {"CM63": "the Census Bureau", "CM54": "NOAA", "CM56": "USPTO", "CM57": "NIST", "TR93": "the IRS", "HE36": "the FDA", "HE38": "NIH", "HE39": "the CDC", "AG11": "the Forest Service", "HSBD": "CBP", "HSBC": "the TSA",
@@ -24,15 +26,41 @@ class Item:
     spec: Spec
     figure: str
     role: str = "enterprise_analyst"
+    names: tuple[str, ...] = ()  # one of these has to be named
     also: tuple[str, ...] = ()  # more numbers that have to be somewhere in the answer, its charts or its tables
 
 
 PAIR = {"headcount": "headcount", "hires": "hiring", "separations": "total exits"}
 
 
+RANKED = (("lost the most people", "net_change", -1), ("hired the most people", "hires", 1), ("had the most quits", "core_vol_quits", 1), ("had the most deferred resignations", "drp_exits", 1), ("had the most exits", "separations", 1),
+          ("had the highest hiring rate", "hiring_rate_pct", 1), ("shrank the fastest", "net_change_pct", -1))
+
+
+def _first(r: random.Random, counter: Counter) -> Item | None:
+    """Which one had the most?"""
+    words, figure, way = r.choice(RANKED)
+    kind = r.choice(("d", "d", "o", "s", "state"))
+    when, dates = _dates(r) if kind in ("d", "o") else ("", Spec())
+    spec = Spec(by=kind, base=dates.base, first=dates.first, last=dates.last)
+    work, places, behind = FIGURES[figure]
+    floor = 50 if places and kind == "o" else 5
+    held = {k: work(c) for k, c in count(counter.con(), spec)[0].items() if max(c["now"], c["was"]) >= floor and c["now"] >= 5 and k not in NOBODY and not any(0 < c[b] < 5 for b in behind) and work(c) is not None}
+    if len(held) < 2 or kind in ("s", "state") and places:
+        return None
+    ordered = sorted(held, key=lambda k: -way * held[k])
+    if held[ordered[0]] * way <= 0 or round(held[ordered[0]], places) == round(held[ordered[1]], places):
+        return None
+    value = abs(held[ordered[0]])
+    called = (STATES.get(ordered[0], ""),) if kind == "state" else tuple(counter.labels()["any"].get(f"{kind}:{ordered[0]}", ()))
+    return Item(f"Which {dict(d='department', o='bureau', s='occupation', state='state')[kind]} {words}{when}?", "" if places else f"{int(value):,}", spec, figure, names=(ordered[0], *called))
+
+
 def _wider(r: random.Random, counter: Counter) -> Item | None:
-    """Two agencies side by side, one agency by kind of work, or one agency month by month."""
-    con, shape = counter.con(), r.randrange(3)
+    """Two agencies side by side, one agency by kind of work, one agency month by month, or the one with the most."""
+    con, shape = counter.con(), r.randrange(4)
+    if shape == 3:
+        return _first(r, counter)
     when, dates = _dates(r)
     months = {"base": dates.base, "first": dates.first, "last": dates.last}
     if shape == 0:
@@ -130,6 +158,10 @@ def _drawn(node: Any) -> list[float]:
 def holds(item: Item, answer: str, visuals: list[dict[str, Any]] | None = None) -> bool:
     """Whether the number that was wanted is in what was said."""
     text = answer.replace("*", "")
+    if item.names and not any(plain(n) in plain(text) or NICK.get(w) and NICK[w][1] == item.names[0] for n in item.names[1:] for w in (*(x for x in NICK if NICK[x][1] == item.names[0] and re.search(rf"\b{re.escape(x)}\b", text, re.I)), "")):
+        return False
+    if item.names and not item.want:
+        return True
     if item.also:
         held = {f"{int(x):,}" for x in _drawn(visuals or [])}
         return all(w in held or re.search(rf"(?<![\d,.]){re.escape(w)}(?![\d,]*\d)", text) for w in item.also)
