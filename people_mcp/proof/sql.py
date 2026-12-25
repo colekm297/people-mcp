@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import codes
 from .count import FIRST, LAST, Counter, Spec, Verdict, hidden_label, same, shift
 
 PEOPLE = {"v_emp_latest": ("staff", LAST), "v_emp_active": ("staff", LAST), "v_emp_start": ("staff", FIRST), "v_separations": ("gone", ""), "v_accessions": ("joined", "")}
@@ -176,7 +177,18 @@ class Query:
                     {"d": agencies, "o": bureaus, "work": work, "a": agencies}[kind].extend(codes if kind != "a" else [])
         groups = [kinds.get(n["column_names"][-1].lower(), COLUMNS.get(n["column_names"][-1].lower(), "")) for n in self.node.get("select_list") or [] if n.get("class") == "COLUMN_REF"]
         by = next((g for g in groups if g in ("d", "o", "a", "work", "s", "state")), "month" if "p" in groups else next((g for g in groups if g), ""))
-        return Spec(by=by, agencies=tuple(agencies), bureaus=tuple(bureaus), work=tuple(work), never=tuple(never), first=max(first, shift(FIRST, 1)), last=last, base=shift(first, -1) if first > FIRST else FIRST)
+        jobs = tuple(("s", tuple(str(v) for v in said)) for said in self._jobs(top))
+        return Spec(by=by, more=jobs, agencies=tuple(agencies), bureaus=tuple(bureaus), work=tuple(work), never=tuple(never), first=max(first, shift(FIRST, 1)), last=last, base=shift(first, -1) if first > FIRST else FIRST)
+
+    def _jobs(self, top: dict[str, Any]) -> list[list[Any]]:
+        """Occupations the query is limited to, by code or by name."""
+        out = []
+        for part in _walk(top):
+            if part.get("class") in ("COMPARISON", "FUNCTION") or part.get("type") == "COMPARE_IN":
+                parts = [part["left"], part["right"]] if "left" in part else _children(part)
+                if parts and parts[0].get("class") == "COLUMN_REF" and parts[0]["column_names"][-1].lower() in ("occupational_series_code", "occupational_series"):
+                    out.append([v for ok, v in map(_constant, parts[1:]) if ok])
+        return out
 
     def kinds(self) -> list[set[tuple[str, bool]]]:
         """The kinds of exit or hire each returned number is made of. Empty when they are on rows of their own, or can't be told."""
@@ -206,7 +218,7 @@ class Query:
     def traits(self, *parts: str) -> set[str]:
         """The traits this query looks at in those parts of it, as ledger columns."""
         used = {n["column_names"][-1].lower() for n in _walk([self.node.get(p) for p in parts]) if n.get("class") == "COLUMN_REF"}
-        return ({COLUMNS[c] for c in used if c in COLUMNS and c != "retirement_risk"} | ({"near"} if "retirement_risk" in used else set()) | (used & {"pay_plan_code", "grade", "veteran_indicator"}) | ({"kind"} if used & KINDS else set()))
+        return ({COLUMNS[c] for c in used if c in COLUMNS and c != "retirement_risk"} | ({"near"} if "retirement_risk" in used else set()) | ({"service"} if "service_years" in used else set()) | (used & {"pay_plan_code", "grade", "veteran_indicator"}) | ({"kind"} if used & KINDS else set()))
 
     # ---------- the second count ----------
 
@@ -265,6 +277,13 @@ class Query:
             if not expression or name == "bargaining_unit_status" and self.table != "staff":
                 raise Unreadable(f"the column {name}")
             return expression
+        if kind == "COMPARISON" and type_ in COMPARE and n["left"].get("class") == "COLUMN_REF" and n["left"]["column_names"][-1].lower() == "service_years":
+            ok, years = _constant(n["right"])
+            marks = {floor: band for floor, band in codes.SERVICE}
+            if not ok or years not in marks or type_ not in ("COMPARE_GREATERTHANOREQUALTO", "COMPARE_LESSTHAN"):
+                raise Unreadable("years of service that don't fall on a band's edge")
+            bands = [band for floor, band in marks.items() if (floor >= years) == (type_ == "COMPARE_GREATERTHANOREQUALTO")]
+            return "(service IN (" + ", ".join(f"'{b}'" for b in bands) + "))"
         if kind == "COMPARISON" and type_ in COMPARE:
             return f"({self._sql(n['left'])} {COMPARE[type_]} {self._sql(n['right'])})"
         if kind == "CONJUNCTION":
@@ -345,8 +364,12 @@ def recount(counter: Counter, sql: str, result: dict[str, Any], bureau: str | No
             v.about = {name: q.word(k) for name, k in zip(values, v.kinds)}
     except (Unreadable, KeyError, TypeError):
         v.kinds = []
+    renamed = {n for (n,) in q.con.execute("SELECT name FROM proof.labels WHERE (kind, code) IN (SELECT (kind, code) FROM proof.labels GROUP BY kind, code HAVING count(*) > 1)").fetchall()}
     for r in result.get("rows") or []:
         key = tuple(r.get(k) for k in keys)
+        if any(x in renamed for x in key):
+            v.skipped.add("the rest")  # a bureau OPM renamed during the year has a row under each name here, and one in the second count
+            continue
         mine = truth.get(key)
         if mine is None:
             mine = next((m for k, m in truth.items() if all(str(a) == str(b) for a, b in zip(k, key))), None)

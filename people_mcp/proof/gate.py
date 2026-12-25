@@ -331,7 +331,8 @@ class Gate:
 
     def _custom(self, calls: list[Call]) -> list[Fact]:
         """What a custom query returned, as facts the words can be read against."""
-        out, homes = [], {n: (k[0], k[2:]) for k, names in self.counter.labels()["any"].items() if k[0] in "dao" for n in names}
+        by_kind = sorted((x for x in self.counter.labels()["any"].items() if x[0][:2] in ("d:", "a:", "o:")), key=lambda x: "oad".index(x[0][0]))
+        out, homes = [], {n: (k[0], k[2:]) for k, names in by_kind for n in names}  # a department's name is the department, though an agency inside it can share it
         for c in calls:
             if "sql" not in c.tool:
                 continue
@@ -339,7 +340,7 @@ class Gate:
                 texts = [str(v) for v in r.values() if isinstance(v, str)]
                 who = next((homes[t][1] for t in texts if t in homes), next((t for t in texts if t in self.counter.labels()["home"] or t in AGENCIES), ""))
                 only = c.verdict.spec if c.verdict and c.verdict.spec else Spec()
-                who = who or Book._single(only)
+                who = who or ("" if texts else Book._single(only))
                 for k, v in r.items():
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
                         out.append(Fact(who, " / ".join(texts) or None, f"sql:{k} {c.verdict.about.get(k, '') if c.verdict else ''}".rstrip(), float(v), len(str(v).split(".")[1]) if isinstance(v, float) else 0, -1))
@@ -405,7 +406,10 @@ class Gate:
                     rest = [work(others) for f, (work, places, _) in t.verdict.figures.items() if places == 0]
                     if any(x and f"{abs(int(x)):,}" in prose for x in rest):
                         taken.append(n.code)
-        why = objections(asked, specs, homes, parents, sidebar=side, before=before, earlier_work=earlier, taken_out=taken)
+        # A custom query can single out an agency in ways a plain spec doesn't hold, such as a CASE for the Army beside one for the Navy.
+        written = " ".join(str(c.args.get("sql") or "") for c in w.calls if "sql" in c.tool)
+        spelled = [n for n in asked.named if written and (f"'{n.code}'" in written or any(name in written for name in self.counter.labels()["any"].get(f"{n.kind}:{n.code}", ())))]
+        why = [x for x in objections(asked, specs, homes, parents, sidebar=side, before=before, earlier_work=earlier, taken_out=taken) if not any(x.startswith(f"the question names {n.text},") for n in spelled)]
         said = " ".join([question, *(str(m.get("content") or "") for m in history if isinstance(m, dict) and m.get("role") == "user")])
         for c in w.calls:
             if c.verdict and "sql" in c.tool:
@@ -484,7 +488,14 @@ class Gate:
                 for k, x in held.items():
                     if abs(x - best) <= 0.5000001 * 10 ** -places and (str(k) in said or shown and str(k) not in shown and way == "least"):
                         return True
-        return not ranked and bool(book.tables) and any(t.spec.by == "month" for t in book.tables)
+        if ranked:
+            return False
+        lists: dict[tuple[int, str], dict[str, float]] = {}
+        for f in book.facts:
+            if f.table < 0 and f.who:
+                lists.setdefault((f.table, f.figure), {})[f.who] = f.value
+        lists = {k: v for k, v in lists.items() if len(v) > 1}  # a custom query's own list, group by group
+        return not lists or any((min if way == "least" else max)(v, key=v.__getitem__) in said for v in lists.values())
 
     def _fairly(self, prose: str, w: Watch, asked: Asked) -> str:
         """Ten months next to twelve, or a group whose code OPM changed partway through, always said out loud."""

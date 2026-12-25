@@ -101,6 +101,31 @@ def test_every_planted_error_is_caught_and_every_right_answer_let_through() -> N
     command.selftest(DEFAULT_ANALYTICS_DB, n=60)
 
 
+@BUILT
+def test_real_ai_answers_go_through_unless_they_were_wrong(tmp_path: Path) -> None:
+    """48 real turns by the live model, recorded on December 24, 2026. Four used the wrong dates and one added two kinds of exit together. Those five have to be stopped, and nobody else."""
+    from people_mcp.proof.count import LAST
+    with duckdb.connect(str(DEFAULT_ANALYTICS_DB), read_only=True) as con:
+        if stamp.read(con)["made_up"] or LAST != "202609":
+            return  # the answers quote OPM's own numbers up to September 2026
+    from people_mcp.analytics import chat
+    from people_mcp.analytics.engine import PeopleAnalyticsEngine
+    from people_mcp.analytics.storage import AnalyticsStore
+    from tools import proof_probe
+    app = chat.ConversationalAnalyst(PeopleAnalyticsEngine(audit_path=tmp_path / "a"), AnalyticsStore(db_path=tmp_path / "s"))
+    held, gate.log = gate.log, lambda event, **facts: proof_probe.heard.append((event, facts))
+    try:
+        touched = {}
+        for turn in json.loads(Path(__file__).with_name("ai_answers.json").read_text()):
+            _, events = proof_probe.replay(app, turn)
+            if events:
+                touched[turn["question"]] = [f.get("why") for _, f in events]
+    finally:
+        gate.log = held
+    assert set(touched) == {"Compare exits at NOAA and NIST in fiscal year 2026", "What happened at the Census Bureau this year?", "How many people were hired and how many left in fiscal year 2026?",
+                            "How many people retired from Treasury, including deferred resignations?"}, touched
+
+
 def test_fresh_questions_are_fresh() -> None:
     if DEFAULT_ANALYTICS_DB.exists():
         counter = Counter(DEFAULT_ANALYTICS_DB)

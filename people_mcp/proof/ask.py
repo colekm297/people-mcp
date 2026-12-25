@@ -117,6 +117,8 @@ class Reader:
             found = NICK.get(said) or self.forms.get(said) or NICK.get(re.sub(r"[\s\-]+", " ", m[0]))
             if not found or (found[0] == "?" and not shared) or (said in _CASED and text[m.start():m.end()] != _CASED[said]):
                 continue
+            if found == ("d", "NN") and re.search(r"\b(?:departments|agencies)(?: and| plus|,)(?: the)? $", low[:m.start()]):
+                continue  # "across the seven departments and NASA" is everyone, not NASA
             if said in ("labor", "commerce", "agriculture", "defense") and re.match(r"\s+(?:market|force|cost|union|relations|contract)", low[m.end():]):
                 continue
             out.append(Name(m.start(), m.end(), *found, text[m.start():m.end()]))
@@ -378,7 +380,7 @@ def objections(q: Asked, specs: list[Spec], homes: dict[str, str], agencies_of: 
         asked_for = q.work | set(sidebar.work if sidebar else ()) | set(earlier_work)
         if s.work and not set(s.work) & asked_for:
             out.append(f"the numbers are only for {s.work[0]}, which the question never asked for")
-    if q.work and not any(set(s.work) & q.work or s.by == "work" for s in specs):
+    if q.work and not any(set(s.work) & q.work or s.by in ("work", "s") or any(c in ("s", "stem") for c, _ in s.more) for s in specs):
         out.append(f"the question asks about {next(iter(q.work))}, and the numbers aren't limited to it")
     return list(dict.fromkeys(out))
 

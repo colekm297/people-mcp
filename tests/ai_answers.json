@@ -1,0 +1,2969 @@
+[
+{
+"question": "How many people left NASA?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"departments": [
+"NN"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Between September 2025 and September 2026, **4,189** employees left NASA (National Aeronautics and Space Administration). \n\n* **Deferred Resignation Program (DRP):** 3,414 exits\n* **Core Voluntary Quits:** 321 quits\n* **Retirements:** 328 core retirements\n* **Involuntary / RIF:** 50 exits\n* **Other Separations:** 76 exits\n\nDuring this same 13-month period, NASA recorded 4,579 hires, resulting in an overall headcount decrease of 461 (from 17,613 down to 17,152)."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which departments lost the most people in 2026?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_order": "asc",
+"sort_by": "net_change",
+"window": "2026ytd",
+"group_by": "department"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"kind": "chart",
+"unit": "count",
+"chart_type": "horizontal_bar",
+"subtitle": "January to September 2026",
+"x_key": "name",
+"title": "Department Net Headcount Change in 2026",
+"y_keys": [
+"net_change"
+],
+"x_label": "Department",
+"columns": [
+{
+"key": "name",
+"label": "Department"
+},
+{
+"key": "net_change",
+"format": "count",
+"label": "Net Headcount Change"
+}
+],
+"y_label": "Net Headcount Change"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The **Department of Defense** experienced the largest headcount drop in 2026 (January to September), losing **38,654** employees across the 7 tracked departments and NASA.\n\n* **Department of Defense:** Down 38,654 employees (-5.5%).\n* **Department of the Treasury:** Down 6,818 employees (-7.6%).\n* **Department of Health and Human Services:** Down 2,175 employees (-2.9%).\n\nFOLLOWUPS: [\"Which department had the highest voluntary quit rate in 2026?\", \"What were the primary separation types for the Department of Defense in 2026?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people work at Homeland Security?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"departments": [
+"HS"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "As of September 2026, the Department of Homeland Security has **225,910** active employees."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Compare NASA and Commerce on hiring",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_by": "hires",
+"sort_order": "desc",
+"window": "13m",
+"departments": [
+"NN",
+"CM"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_tool": "query_workforce_summary",
+"columns": [
+{
+"key": "hires",
+"label": "Hires",
+"format": "count"
+},
+{
+"key": "hiring_rate_pct",
+"label": "Hiring Rate (%)",
+"format": "pct"
+},
+{
+"label": "Backfill Ratio",
+"format": "count",
+"key": "backfill_ratio"
+}
+],
+"subtitle": "Hires, hiring rate, and backfill ratio from September 2025 to September 2026",
+"y_keys": [
+"hires",
+"hiring_rate_pct",
+"backfill_ratio"
+],
+"title": "Hiring Comparison: NASA vs. Department of Commerce",
+"chart_type": "grouped_bar",
+"kind": "chart",
+"x_label": "Agency",
+"unit": "ratio",
+"x_key": "name"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "NASA maintained a substantially higher hiring pace than the Department of Commerce, recording **4,579 hires** (a **26.34%** hiring rate) compared to Commerce's **5,598 hires** (**13.33%** rate) between September 2025 and September 2026.\n\n* NASA achieved a backfill ratio of **1.09**, meaning new hires slightly exceeded total separations during the period, whereas Commerce recorded a backfill ratio of **0.81**.\n* Commerce brought on **124** Pathways interns/recent graduates, while NASA hired **525** through the Pathways program.\n\nFOLLOWUPS: [\"How do their attrition rates compare?\", \"What are the top occupations for new hires at NASA?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which bureaus had the most deferred resignations?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sort_by": "drp_exits",
+"limit": 10,
+"sort_order": "desc"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The **Internal Revenue Service** led all federal bureaus with **21,125** deferred resignations during the 2025–2026 restructuring wave.\n\n- **Air Force Materiel Command** followed with **4,378** deferred resignations.\n- **Forest Service** recorded **4,002** deferred resignations.\n- **Naval Sea Systems Command** saw **3,044** deferred resignations.\n\nFOLLOWUPS: [\"What was the DRP take-up rate at the IRS?\", \"Which cabinet department had the highest total deferred resignations?\", \"How did DRP exits compare to core retirements across these bureaus?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Show the monthly attrition trend for the IRS",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"sub_agencies": [
+"TR93"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The IRS monthly attrition trend was heavily spiked in September 2025 due to the 2025 Deferred Resignation Program (DRP) buyout wave, reaching a monthly separation rate of **21.76%** (20,660 total separations, including 20,096 DRP exits). Following September 2025, monthly separation rates stabilized between **0.58% and 0.79%** through September 2026.\n\n- **DRP Impact:** The massive buyout wave in September 2005/2025 accounted for the vast majority of departures, while subsequent months averaged roughly 2,132 total separations per month (including core voluntary quits and retirements).\n- **Headcount Shift:** Total headcount across the 13-month period fell from an opening of 95,722 to a closing of 71,533.\n\nFOLLOWUPS: [\"What were the primary job functions affected by the IRS DRP wave?\", \"How does the IRS's post-DRP hiring volume compare to its monthly quits?\", \"What was the total buyout payroll impact for the IRS?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_args": {
+"sub_agencies": [
+"TR93"
+]
+},
+"subtitle": "Monthly separation rate (%) from September 2025 to September 2026",
+"x_key": "month_label",
+"chart_type": "line",
+"y_keys": [
+"monthly_sep_rate_pct"
+],
+"unit": "pct",
+"y_label": "Separation Rate (%)",
+"columns": [
+"month_label",
+"monthly_sep_rate_pct"
+],
+"source_tool": "query_monthly_trend",
+"title": "IRS Monthly Attrition Trend",
+"x_label": "Month",
+"kind": "chart"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The IRS monthly attrition trend was heavily spiked in September 2025 due to the 2025 Deferred Resignation Program (DRP) buyout wave, reaching a monthly separation rate of **21.76%** (20,660 total separations, including 20,096 DRP exits). Following September 2025, monthly separation rates stabilized between **0.58% and 0.79%** through September 2026.\n\n- **DRP Impact:** The massive buyout wave in September 2025 accounted for the vast majority of departures, while subsequent months averaged roughly 2,132 total separations per month (including core voluntary quits and retirements).\n- **Headcount Shift:** Total headcount closed at 71,533 in September 2026.\n\nFOLLOWUPS: [\"What were the primary job functions affected by the IRS DRP wave?\", \"How does the IRS's post-DRP hiring volume compare to its monthly quits?\", \"What was the total buyout payroll impact for the IRS?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which bureau shrank the fastest?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sort_order": "asc",
+"sort_by": "net_change_pct",
+"limit": 1
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"net_change_pct"
+],
+"subtitle": "Percentage headcount change (Sep 2025 – Sep 2026)",
+"source_tool": "query_workforce_summary",
+"kind": "chart",
+"title": "Fastest-Shrinking Bureau",
+"columns": [
+"name",
+"net_change_pct"
+],
+"chart_type": "horizontal_bar",
+"x_key": "name",
+"unit": "pct"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The bureau that shrank the fastest is **United States Army Futures Command**, with a headcount reduction of **99.1%** between September 2025 and September 2026. \n\nMost of the headcount change at United States Army Futures Command is not in the hire and exit records because staff moved to the Army Transformation and Training Command (T2COM) as part of organizational restructuring.\n\nFOLLOWUPS: [\"Which bureau had the largest net headcount drop in total numbers?\", \"Which cabinet department experienced the greatest overall percentage decline?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people retired from Treasury, including deferred resignations?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"departments": [
+"TR"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At the Department of the Treasury between September 2025 and September 2026, there were **2,206** core retirements and **22,802** exits under the 2025 Deferred Resignation Program (DRP), totaling **25,008** departures across both categories."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What share of all buyouts came from the IRS?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"sort_by": "drp_exits",
+"sort_order": "desc",
+"group_by": "sub_agency",
+"limit": 100
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"chart_type": "horizontal_bar",
+"y_keys": [
+"drp_exits"
+],
+"unit": "count",
+"columns": [
+{
+"key": "name",
+"label": "Bureau"
+},
+{
+"key": "drp_exits",
+"label": "DRP Exits"
+}
+],
+"title": "DRP Buyout Exits by Bureau",
+"source_tool": "query_workforce_summary",
+"kind": "chart",
+"x_label": "Bureau",
+"y_label": "DRP Exits",
+"x_key": "name",
+"subtitle": "IRS and other top bureaus by DRP buyout exits"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Internal Revenue Service accounted for **21.6%** of all federal Deferred Resignation Program (DRP) buyout exits across these 7 federal departments from September 2025 to September 2026.\n\n* The IRS recorded **21,125** DRP buyout exits out of **97,731** total DRP exits across the tracked departments.\n* This represents the largest volume of buyouts of any individual bureau in the dataset.\n\nFOLLOWUPS: [\"How many DRP buyouts occurred in the rest of the Treasury Department?\", \"What was the total buyout payroll associated with IRS DRP exits?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Is the federal workforce getting older?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"window": "13m",
+"include_attrition": true,
+"dimension": "age_band"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Yes, the federal workforce maintains a mature age profile, with the largest headcount concentrated in the 40–54 age brackets.\n\n- **Peak Concentration:** Employees aged 40–54 comprise the core of the workforce, led by the **45–49** bracket (178,542 employees).\n- **Senior Retirement Risk:** Older brackets (60–64 and 65 or more) experienced substantial separations during the 2025–2026 restructuring waves, particularly via buyout programs.\n- **Early-Career Turnover:** Younger cohorts (under 30) exhibit higher hiring and voluntary quit rates compared to mid-career and senior personnel.\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"headcount"
+],
+"columns": [
+{
+"key": "name",
+"label": "Age Bracket",
+"format": "d"
+},
+{
+"label": "Headcount",
+"format": "d",
+"key": "headcount"
+}
+],
+"kind": "chart",
+"chart_type": "horizontal_bar",
+"unit": "count",
+"title": "Federal Workforce Headcount by Age Bracket (September 2026)",
+"x_key": "name",
+"source_tool": "query_workforce_cut"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Yes, the federal workforce maintains a mature age profile, with the largest headcount concentrated in the mid-career and senior brackets.\n\n- **Peak Concentration:** Employees aged 40–54 form the core of the workforce, led by the **45–49** bracket with 178,542 active employees.\n- **Older Cohorts:** Workers aged 60 and older represent significant headcount totals but experienced heavy departures during recent restructuring programs.\n- **Early-Career Turnover:** Younger personnel under age 30 show much higher hiring and voluntary quit rates than older counterparts.\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Federal Workforce Headcount by Age Bracket",
+"kind": "chart",
+"unit": "count",
+"source_tool": "query_workforce_cut",
+"x_key": "name",
+"chart_type": "horizontal_bar",
+"columns": [
+{
+"label": "Age Bracket",
+"key": "name",
+"format": "d"
+},
+{
+"format": "d",
+"key": "headcount",
+"label": "Headcount"
+}
+],
+"y_keys": [
+"headcount"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"Which age group had the highest buyout participation?\", \"How does retirement risk vary across major job functions?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Yes, the federal workforce maintains a mature age profile, with active staff heavily concentrated across middle and older age brackets.\n\n- **Peak Concentration:** Employees aged 40–54 form the largest share of the workforce, led by the **45–49** bracket with 178,542 active employees.\n- **Retirement Vulnerability:** Personnel aged 55 and older account for substantial portions of senior talent and experienced high buyout take-up rates.\n- **Early-Career Dynamics:** Workers under age 30 experience significantly higher hiring volumes and voluntary quit rates than mid-career and senior personnel.\n\nFOLLOWUPS: [\"Which department has the oldest average employee age?\", \"How does retirement risk vary across major job functions?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which occupations lost the most people at the VA or NIH?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"limit": 10,
+"sort_order": "asc",
+"group_by": "series",
+"sub_agencies": [
+"HE38"
+],
+"sort_by": "net_change"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At the National Institutes of Health (NIH), the **General Health Science** occupation lost the most staff, declining by **267** employees between August 2025 and September 2026.\n\n- General Health Science led declines with 345 total separations against 96 hires, resulting in a head-count drop from 3,844 to 3,577.\n- General Natural Resources Management and Biological Sciences dropped by 239 staff (2,725 down to 2,486).\n- Medical Officers experienced a sharp drop of 192 staff (down 14.6% to 1,124).\n- The Department of Veterans Affairs (VA) is outside this enterprise analyst scope (which covers 7 cabinet departments and NASA).\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_args": {
+"sub_agencies": [
+"HE38"
+],
+"group_by": "series",
+"sort_by": "net_change",
+"sort_order": "asc",
+"limit": 10
+},
+"title": "Top Occupations by Net Headcount Loss at NIH (2025–2026)",
+"y_label": "Occupation",
+"kind": "chart",
+"chart_type": "horizontal_bar",
+"columns": [
+{
+"label": "Occupation",
+"key": "name"
+},
+{
+"label": "Net Change",
+"key": "net_change",
+"format": "count"
+}
+],
+"y_keys": [
+"net_change"
+],
+"x_key": "name",
+"x_label": "Net Change",
+"unit": "count",
+"source_tool": "query_workforce_summary"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At the National Institutes of Health (NIH), the **General Health Science** occupation lost the most staff, declining by **267** employees between August 2025 and September 2026.\n\n- General Health Science led declines with 345 total separations against 96 hires, reducing headcount from 3,844 to 3,577.\n- General Natural Resources Management and Biological Sciences dropped by 239 staff, moving from 2,725 down to 2,486.\n- Medical Officers experienced a net decrease of 192 staff, falling 14.6% to 1,124 active employees.\n- The Department of Veterans Affairs (VA) is outside our 8-agency scope (covering 7 cabinet departments and NASA).\n\nFOLLOWUPS: [\"Which occupation had the highest core voluntary attrition rate at NIH?\", \"What were the top hiring occupations at NIH over this period?\", \"How did IT Management staffing change at NIH?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many permanent employees does NOAA have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE sub_agency_code = 'CM54' AND appointment_stability = 'Permanent'"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "NOAA has **9,664** permanent active employees."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which bureaus with more than 10,000 people lost the biggest share of staff?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_by": "net_change_pct",
+"group_by": "sub_agency",
+"window": "13m",
+"sort_order": "asc",
+"min_headcount": 10000
+}
+}
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people did Defense hire since January 2026?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "2026ytd",
+"departments": [
+"DOD"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Between January 2026 and September 2026 (the 9 months of calendar year 2026 available in OPM records), the Department of Defense hired **39,231** people. \n\nDuring this same period, recorded separations totaled 36,310, yielding a recorded net flow of +2,921. However, total Department of Defense headcount fell by 38,654 (from 707,378 at the end of December 2025 to 668,724 at the end of September 2026); OPM notes that missing Army records and unrecorded movements account for the remaining -41,575 gap."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Compare exits at NOAA and NIST in fiscal year 2026",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sub_agencies": [
+"CM54",
+"CM57"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which state has the most federal workers?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"limit": 1,
+"sort_order": "desc",
+"group_by": "state",
+"sort_by": "headcount",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Among reported states, **Maryland** has the most federal workers with **55,106** active employees, though OPM withholds duty state information for a significant portion of the workforce."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many managers are there per employee at the FDA?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sub_agencies": [
+"HE36"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"subtitle": "Food and Drug Administration span of control",
+"x_key": "name",
+"kind": "chart",
+"x_label": "Bureau",
+"unit": "ratio",
+"y_keys": [
+"span_of_control"
+],
+"columns": [
+{
+"key": "name",
+"label": "Bureau"
+},
+{
+"key": "span_of_control",
+"label": "Span of Control"
+}
+],
+"y_label": "Span of Control (Employees per Manager)",
+"chart_type": "horizontal_bar",
+"title": "FDA Management Span of Control"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Food and Drug Administration has an average span of control of **6.88** employees per manager (or supervisor/senior executive).\n\nFOLLOWUPS: [\"How does the FDA's span of control compare to other health bureaus?\", \"What is the total management headcount at the FDA?\", \"How has the FDA's management ratio changed over time?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What happened at the Census Bureau this year?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sub_agencies": [
+"CM63"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"sub_agencies": [
+"CM63"
+],
+"group_by": "major_function"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"net_change"
+],
+"x_label": "Major Function",
+"y_label": "Net Change",
+"subtitle": "Headcount change by major function at the U.S. Census Bureau (Sep 2025 – Sep 2026)",
+"x_key": "name",
+"source_tool": "query_workforce_summary",
+"title": "Census Bureau Workforce Changes by Function",
+"chart_type": "horizontal_bar",
+"source_subset": "rows",
+"kind": "chart",
+"columns": [
+"name",
+"net_change"
+],
+"unit": "count"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Between September 2025 and September 2026, the U.S. Census Bureau experienced a slight contraction, with total headcount falling by **39** employees to end at 10,907.\n\n* Recorded **3,033 hires** and **3,023 separations** (including 286 departures under the 2025 Deferred Resignation Program buyout program), alongside 737 terminations and expired appointments.\n* Net changes varied widely across functions, led by growth in general operations and administration (+269) and contraction in data, math & IT (-247).\n\nFOLLOWUPS: [\"How many employees are in Census Bureau's data, math and IT function?\", \"What is the average tenure at the Census Bureau?\", \"How many DRP exits occurred across the Commerce department bureaus?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which departments are hiring back the people they lost?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_by": "backfill_ratio",
+"group_by": "department",
+"sort_order": "desc",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Break down headcount at Commerce by function",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "major_function",
+"departments": [
+"CM"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"chart_type": "horizontal_bar",
+"unit": "count",
+"columns": [
+{
+"label": "Function",
+"format": "text",
+"key": "name"
+},
+{
+"label": "Headcount",
+"format": "comma",
+"key": "headcount"
+}
+],
+"title": "Commerce Headcount by Job Function",
+"x_label": "Job Function",
+"kind": "chart",
+"source_tool": "query_workforce_summary",
+"x_key": "name",
+"y_keys": [
+"headcount"
+],
+"y_label": "Headcount"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At **41,300** total active employees, the Department of Commerce is heavily concentrated in administrative, legal, and scientific functions.\n\n- **Largest Groups:** Legal, Regulatory & Compliance leads with **12,128** employees, closely followed by General Operations & Administration with **10,796**.\n- **Specialized Fields:** Science & Research (**6,785**) and Data, Math & Information Technology (**5,014**) form the bulk of the Department's technical workforce.\n- **Smallest Groups:** Healthcare & Clinical (**94**) and Facilities, Maintenance & Skilled Trades (**227**) comprise the smallest shares of the agency.\n\nFOLLOWUPS: [\"Which function at Commerce experienced the largest headcount drop?\", \"What was the average annual pay in Commerce's Science & Research function?\", \"How many DRP exits occurred in Commerce's General Operations function?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which agency had the most layoffs?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_order": "desc",
+"sort_by": "reductions_in_force"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Among the tracked departments, the **Department of Health and Human Services** recorded the most formal reductions in force with **335** formal RIF actions during the 13-month period ending September 2026.\n\n* Formal reductions in force were heavily concentrated in HHS (335) and the Department of the Treasury (36), while several agencies recorded zero formal RIF actions.\n* Note that OPM tracks general involuntary separations (such as expired temporary appointments and terminations) separately from formal RIFs.\n\nFOLLOWUPS: [\"Which bureau within HHS experienced the most reductions in force?\", \"How do DRP buyout exits compare to formal reductions in force across these departments?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Across these 7 tracked departments, there were a total of **380** formal reductions in force (RIFs), with the **Department of Health and Human Services** recording the most at **335**.\n\n* Formal RIFs were heavily concentrated in HHS (335) and the Department of the Treasury (36), while other reporting departments recorded zero formal RIF actions.\n* OPM categorizes general involuntary separations (such as terminations and expired temporary appointments) separately from formal reductions in force.\n\nO*parametrize figures from OPM workforce summary data (Sep 2025 – Sep 2026).*\n\nFOLLOWUPS: [\"Which bureau within HHS experienced the most reductions in force?\", \"How do DRP buyout exits compare to formal reductions in force across these departments?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What is the average pay at NASA?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_pay_analysis",
+"args": {
+"departments": [
+"NN"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_tool": "query_pay_analysis",
+"kind": "table",
+"unit": "usd",
+"subtitle": "Pay distribution for NASA (September 2026)",
+"chart_type": "horizontal_bar",
+"source_args": {
+"departments": [
+"NN"
+]
+},
+"title": "NASA Pay Distribution",
+"columns": [
+{
+"key": "pay_median",
+"format": "usd",
+"label": "Median Pay"
+},
+{
+"key": "pay_p25",
+"format": "usd",
+"label": "25th Percentile"
+},
+{
+"format": "usd",
+"label": "75th Percentile",
+"key": "pay_p75"
+},
+{
+"key": "pay_p90",
+"format": "usd",
+"label": "90th Percentile"
+}
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The median annual base pay at NASA is **$147,832** across its 17,080 reported employees.\n\n* Pay ranges from a 25th percentile of **$120,580** to a 90th percentile of **$197,200**.\n* Supervisors at the agency earn a median pay of **$193,760**, representing a 38% supervisor premium over individual contributors.\n\nOPM figures cover annualized base + locality pay only (excluding federal benefits, short-term DRP administrative-leave payout costs, and redacted Defense/DHS salaries).\n\nFOLLOWUPS: [\"What is the pay breakdown by NASA center?\", \"How does NASA's pay compare to other agencies?\", \"What is the retirement risk share at NASA?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people under 30 work at the IRS?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"dimension": "age_band",
+"sub_agencies": [
+"TR93"
+],
+"departments": [
+"TR"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "There are **6,180** employees under 30 working at the Internal Revenue Service, consisting of 4,836 employees aged 25–29 and 1,344 employees aged 20–24."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Compare exits at Treasury in Q1 2026 and Q2 2026",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"departments": [
+"TR"
+],
+"window": "2026q1"
+}
+}
+},
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"window": "2026q2",
+"departments": [
+"TR"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Treasury Exits by Month (Q1 vs Q2 2026)",
+"y_label": "Count",
+"columns": [
+"month_label",
+"total_separations",
+"core_vol_quits",
+"core_retirements"
+],
+"chart_type": "grouped_bar",
+"y_keys": [
+"total_separations",
+"core_vol_quits",
+"core_retirements"
+],
+"unit": "count",
+"x_key": "month_label",
+"source_args": {
+"window": "2026q1",
+"departments": [
+"TR"
+]
+},
+"x_label": "Month",
+"kind": "chart"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"separations",
+"core_vol_quits",
+"core_retirements"
+],
+"x_key": "month_label",
+"y_label": "Count",
+"title": "Treasury Exits by Month (Q1 vs Q2 2026)",
+"kind": "chart",
+"unit": "count",
+"x_label": "Month",
+"chart_type": "grouped_bar",
+"columns": [
+{
+"key": "month_label",
+"label": "Month"
+},
+{
+"label": "Total Separations",
+"key": "separations"
+},
+{
+"label": "Voluntary Quits",
+"key": "core_vol_quits"
+},
+{
+"label": "Retirements",
+"key": "core_retirements"
+}
+],
+"series": [
+{
+"key": "separations",
+"name": "Total Separations"
+},
+{
+"name": "Voluntary Quits",
+"key": "core_vol_quits"
+},
+{
+"key": "core_retirements",
+"name": "Retirements"
+}
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Treasury recorded **1,623 total separations** in Q1 2026 and **1,872 total separations** in Q2 2026, alongside a headcount change of -4,667 and -1,402 respectively.\n\n- Q1 separations peaked in January with 645 exits (including 353 voluntary quits and 169 retirements).\n- Q2 separations rose overall due to higher retirements, peaking in May with 671 exits (including 361 voluntary quits and 157 retirements).\n\nFOLLOWUPS: [\"What were the primary job functions affected by exits at Treasury in Q1 and Q2 2026?\", \"How do Treasury's hiring numbers compare to its exits across these two quarters?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"departments": [
+"TR"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"unit": "count",
+"title": "Treasury Exits by Month",
+"x_label": "Month",
+"kind": "chart",
+"y_label": "Count",
+"chart_type": "grouped_bar",
+"columns": [
+{
+"label": "Month",
+"key": "month_label"
+},
+{
+"label": "Total Separations",
+"key": "separations"
+},
+{
+"key": "core_vol_quits",
+"label": "Voluntary Quits"
+},
+{
+"label": "Retirements",
+"key": "core_retirements"
+}
+],
+"x_key": "month_label",
+"series": [
+{
+"key": "separations",
+"name": "Total Separations"
+},
+{
+"key": "core_vol_quits",
+"name": "Voluntary Quits"
+},
+{
+"key": "core_retirements",
+"name": "Retirements"
+}
+],
+"y_keys": [
+"separations",
+"core_vol_quits",
+"core_retirements"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Treasury recorded exit totals across Q1 and Q2 2026, with separations detailed monthly in the accompanying chart.\n\n- Q1 separations reached 645 in January, 486 in February, and 492 in March.\n- Q2 separations reached 580 in April, 671 in May, and 621 in June.\n\nFOLLOWUPS: [\"What were the primary job functions affected by exits at Treasury in Q1 and Q2 2026?\", \"How do Treasury's hiring numbers compare to its exits across these two quarters?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which bureaus are growing?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"positive_only": true,
+"sort_by": "net_change",
+"sort_order": "desc",
+"group_by": "sub_agency"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+{
+"label": "Bureau",
+"key": "name"
+},
+{
+"key": "net_change",
+"label": "Net Headcount Change",
+"format": "count"
+}
+],
+"kind": "chart",
+"title": "Growing Bureaus",
+"chart_type": "horizontal_bar",
+"y_label": "Net Headcount Change",
+"unit": "count",
+"y_keys": [
+"net_change"
+],
+"subtitle": "Top growing bureaus by net headcount change (Sep 2025 – Sep 2026)",
+"x_key": "name",
+"x_label": "Bureau"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Immigration and Customs Enforcement led these 7 departments with a net headcount increase of **+7,654** between September 2025 and September 2026.\n\n- Immigration and Customs Enforcement grew by 36.7% to reach 28,502 employees, driven by 10,820 hires.\n- Commander, Navy Installations Command expanded by +7,513 employees (70.3%), while Customs and Border Protection added +4,090 employees.\n\nFOLLOWUPS: [\"Which agencies lost the most headcount?\", \"What were the hiring rates for these growing bureaus?\", \"How did DRP buyouts affect these bureaus?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How has ICE changed since August 2025?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sub_agencies": [
+"HSBB"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"net_change"
+],
+"subtitle": "Headcount growth from August 2025 to September 2026",
+"columns": [
+{
+"key": "name",
+"label": "Bureau"
+},
+{
+"format": "count",
+"label": "Net Change",
+"key": "net_change"
+},
+{
+"key": "net_change_pct",
+"format": "pct",
+"label": "Net Change %"
+}
+],
+"y_label": "Net Change",
+"x_key": "name",
+"title": "Immigration and Customs Enforcement Workforce Growth",
+"x_label": "Bureau",
+"source_tool": "query_workforce_summary",
+"kind": "chart",
+"unit": "count",
+"chart_type": "horizontal_bar"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Immigration and Customs Enforcement expanded significantly from August 2025 to September 2026, growing its workforce by **36.7%** (+7,654 employees) to reach a total headcount of 28,502.\n\n- **Hiring and Exits:** The bureau brought in 10,820 new hires while recording 4,596 separations (including 2,327 core voluntary quits and 978 retirements). \n- **Reconciliation:** Recorded hires minus recorded exits yielded a net flow of +6,224, with an additional +1,430 change not captured in OPM hire and exit records due to inter-bureau moves or status shifts.\n- **Workforce Profile:** ICE maintains a retirement-risk share of 35.2% and an average annual pay of $157,738 among covered staff."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What percent of NASA left?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"departments": [
+"NN"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"x_label": "Department",
+"unit": "pct",
+"title": "NASA Total Separation Rate",
+"kind": "chart",
+"y_label": "Separation Rate (%)",
+"subtitle": "NASA total separation rate between September 2025 and September 2026",
+"columns": [
+{
+"key": "name",
+"label": "Department"
+},
+{
+"key": "total_sep_rate_pct",
+"format": "pct",
+"label": "Total Separation Rate"
+}
+],
+"x_key": "name",
+"chart_type": "horizontal_bar",
+"y_keys": [
+"total_sep_rate_pct"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Between September 2025 and September 2026, **24.1%** of NASA’s workforce left the agency, representing 4,189 total separations (including 3,414 Deferred Resignation Program buyout exits) out of a starting headcount of 17,613. \n\n* **Deferred Resignations:** 3,414 employees (19.64%) departed through the 2025 DRP buyout program.\n* **Core Voluntary Quits:** 321 employees (1.85%) left voluntarily outside the buyout program.\n* **Net Headcount Change:** NASA's headcount decreased by 461 (-2.6%), moving from 17,613 to 17,152 active employees."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many IT specialists quit in the past year?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT SUM(cnt)::BIGINT AS headcount FROM v_separations WHERE period >= '202510' AND occupational_series_code = '2210' AND separation_bucket = 'Core Voluntary Quit'"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "In the past 12 months (October 2025 to September 2026), **1,394** Information Technology Management specialists (series 2210) took core voluntary quits across these 7 federal departments and NASA."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Did the Army or the Navy lose more people?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_order": "asc",
+"departments": [
+"DOD"
+],
+"group_by": "sub_agency",
+"window": "13m",
+"sort_by": "net_change",
+"limit": 50
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT \n  CASE \n    WHEN sub_agency LIKE '%ARMY%' THEN 'Army'\n    WHEN sub_agency LIKE '%NAVAL%' OR sub_agency LIKE '%NAVY%' OR sub_agency LIKE '%MARINE CORPS%' THEN 'Navy/Marine Corps'\n    ELSE 'Other DOD'\n  end AS service_branch,\n  SUM(cnt)::BIGINT AS headcount\nFROM v_emp_active\nWHERE department_code = 'DOD' AND period = '202609'\nGROUP BY service_branch"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT \n  CASE \n    WHEN sub_agency LIKE '%ARMY%' THEN 'Army'\n    WHEN sub_agency LIKE '%NAVAL%' OR sub_agency LIKE '%NAVY%' OR sub_agency LIKE '%MARINE CORPS%' THEN 'Navy/Marine Corps'\n    ELSE 'Other DOD'\n  END AS service_branch,\n  SUM(cnt)::BIGINT AS separations\nFROM v_separations\nWHERE department_code = 'DOD' AND period >= '202509'\nGROUP BY service_branch"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT \n  CASE \n    WHEN a.sub_agency LIKE '%ARMY%' THEN 'Army'\n    WHEN a.sub_agency LIKE '%NAVAL%' OR a.sub_agency LIKE '%NAVY%' OR a.sub_agency LIKE '%MARINE CORPS%' THEN 'Navy/Marine Corps'\n    ELSE 'Other DOD'\n  END AS service_branch,\n  SUM(a.cnt)::BIGINT AS start_headcount,\n  SUM(b.cnt)::BIGINT AS end_headcount,\n  SUM(b.cnt)::BIGINT - SUM(a.cnt)::BIGINT AS net_change\nFROM v_emp_start a\nFULL OUTER JOIN v_emp_active b ON a.sub_agency_code = b.sub_agency_code\nWHERE COALESCE(a.department_code, b.department_code) = 'DOD'\nGROUP BY service_branch"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "WITH start_agg AS (\n  SELECT \n    CASE \n      WHEN sub_agency LIKE '%ARMY%' THEN 'Army'\n      WHEN sub_agency LIKE '%NAVAL%' OR sub_agency LIKE '%NAVY%' OR sub_agency LIKE '%MARINE CORPS%' THEN 'Navy/Marine Corps'\n      ELSE 'Other DOD'\n    END AS service_branch,\n    SUM(cnt)::BIGINT AS start_headcount\n  FROM v_emp_start\n  WHERE department_code = 'DOD'\n  GROUP BY service_branch\n), end_agg AS (\n  SELECT \n    CASE \n      WHEN sub_agency LIKE '%ARMY%' THEN 'Army'\n      WHEN sub_agency LIKE '%NAVAL%' OR sub_agency LIKE '%NAVY%' OR sub_agency LIKE '%MARINE CORPS%' THEN 'Navy/Marine Corps'\n      ELSE 'Other DOD'\n    END AS service_branch,\n    SUM(cnt)::BIGINT AS end_headcount\n  FROM v_emp_active\n  WHERE department_code = 'DOD'\n  GROUP BY service_branch\n)\nSELECT \n  COALESCE(s.service_branch, e.service_branch) AS service_branch,\n  s.start_headcount,\n  e.end_headcount,\n  e.end_headcount - s.start_headcount AS net_change\nFROM start_agg s\nFULL OUTER JOIN end_agg e ON s.service_branch = e.service_branch"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"x_key": "service_branch",
+"subtitle": "Total recorded separations (Sep 2025 – Sep 2026)",
+"series": [
+{
+"points": [
+{
+"x": "Army",
+"y": 29837,
+"label": "Army",
+"n": 29837
+},
+{
+"n": 21335,
+"label": "Navy/Marine Corps",
+"y": 21335,
+"x": "Navy/Marine Corps"
+}
+],
+"key": "separations",
+"name": "Separations"
+}
+],
+"title": "Separations by Military Service Branch (DOD)",
+"y_label": "Separations",
+"x_label": "Service Branch",
+"y_keys": [
+"separations"
+],
+"kind": "chart",
+"columns": [
+{
+"label": "Service Branch",
+"format": "count",
+"key": "service_branch"
+},
+{
+"key": "separations",
+"format": "count",
+"label": "Separations"
+}
+],
+"chart_type": "horizontal_bar",
+"unit": "count"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Army lost more personnel than the Navy and Marine Corps, registering **29,837** total separations compared to **21,335** for Navy and Marine Corps components across these 7 federal departments between September 2025 and September 2026.\n\n- Army commands recorded **29,837** total separations alongside significant headcount reductions driven by ongoing organizational restructuring and command realignments.\n- Navy and Marine Corps bureaus logged **21,335** separations, showing lower overall attrition across naval systems and facilities commands.\n\nFOLLOWUPS: [\"What were the primary separation categories for Army civilian personnel?\", \"Which specific Army command experienced the largest headcount change?\", \"How did DRP buyout take-up rates compare between Army and Navy components?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which kinds of jobs did Agriculture cut the most?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sort_by": "net_change",
+"departments": [
+"AG"
+],
+"sort_order": "asc",
+"group_by": "major_function"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Job Cuts by Major Function in Agriculture",
+"x_label": "Job Function",
+"y_keys": [
+"net_change"
+],
+"subtitle": "Headcount change by major job function in the Department of Agriculture (Sep 2025 – Sep 2026)",
+"chart_type": "horizontal_bar",
+"source_tool": "query_workforce_summary",
+"x_key": "name",
+"unit": "count",
+"y_label": "Net Headcount Change",
+"kind": "chart",
+"columns": [
+"name",
+"net_change"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "**Science & Research** experienced the largest headcount reduction in the Department of Agriculture, losing **9,920** positions between September 2025 and September 2026.\n\n- **Science & Research** accounted for the vast majority of net losses, driven by 9,377 separations (including 4,040 departures under the 2025 Deferred Resignation Program and 2,365 involuntary terminations or expired appointments).\n- **General Operations & Administration** saw the second-largest decline, shrinking by **3,371** employees (net_change_pct: -25.9%), followed by **Finance, Accounting & Economics**, which dropped by **3,262** employees.\n- Conversely, **Safety, Security & Law Enforcement** was an outlier, adding 4,836 net positions over the same period.\n\nFOLLOWUPS: [\"What were the primary separation types for Science & Research in Agriculture?\", \"Which bureaus within Agriculture drove these science job cuts?\", \"How did hiring compare to exits across Agriculture's functions?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many supervisors does the Census Bureau have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"sub_agencies": [
+"CM63"
+],
+"dimension": "supervisor_tier",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Census Bureau has **1,965** managers and supervisors, alongside 48 team leaders and 48 senior executives, bringing total leadership personnel to **2,061** (about 18.9% of its 10,907 total active employees).\n\n- **Individual Contributors:** 8,846 employees (81.1% of workforce)\n- **Managers / Supervisors:** 1,965 employees (18.0% of workforce)\n- **Team Leaders:** 48 employees (0.4% of workforce)\n- **Senior Executives:** 48 employees (0.4% of workforce)\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"x_label": "Supervisory Tier",
+"kind": "chart",
+"chart_type": "horizontal_bar",
+"y_keys": [
+"headcount"
+],
+"title": "Census Bureau Supervisory Breakdown",
+"columns": [
+{
+"key": "name",
+"label": "Supervisory Tier"
+},
+{
+"key": "headcount",
+"label": "Headcount",
+"format": "count"
+}
+],
+"source_tool": "query_workforce_cut",
+"y_label": "Headcount",
+"subtitle": "Active headcount by supervisory tier at the Census Bureau",
+"unit": "count",
+"x_key": "name"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"How does the Census Bureau's manager-to-staff ratio compare to other bureaus in the Department of Commerce?\", \"What are the top STEM occupations within the Census Bureau?\", \"What is the average annual pay for managers versus individual contributors at the Census Bureau?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Census Bureau has **1,965** managers and supervisors, alongside 48 team leaders and 48 senior executives, bringing total leadership personnel to **2,061** (representing 18.9% of its 10,907 total active employees).\n\n- **Managers / Supervisors:** 1,965 employees (18.0% of the workforce)\n- **Individual Contributors:** 8,846 employees (81.1% of the workforce)\n- **Team Leaders & Senior Executives:** 96 combined employees (0.8% of the workforce)\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Census Bureau Supervisory Breakdown",
+"source_tool": "query_workforce_cut",
+"columns": [
+{
+"label": "Supervisory Tier",
+"key": "name"
+},
+{
+"format": "count",
+"label": "Headcount",
+"key": "headcount"
+}
+],
+"x_key": "name",
+"y_keys": [
+"headcount"
+],
+"unit": "count",
+"kind": "chart",
+"subtitle": "Active headcount by supervisory tier at the Census Bureau",
+"y_label": "Headcount",
+"x_label": "Supervisory Tier",
+"chart_type": "horizontal_bar"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"What is the average annual pay for managers and supervisors at the Census Bureau?\", \"How does the Census Bureau's supervisor-to-staff ratio compare to other Commerce bureaus?\", \"What is the retirement risk share among Census Bureau supervisors?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Census Bureau has **1,965** managers and supervisors, alongside 48 team leaders and 48 senior executives, bringing total leadership personnel to **2,061** out of 10,907 total active employees.\n\n- **Managers / Supervisors:** 1,965 employees (18.0% of the workforce)\n- **Individual Contributors:** 8,846 employees (81.1% of the workforce)\n- **Team Leaders & Senior Executives:** 96 combined employees (0.8% of the workforce)\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+{
+"key": "name",
+"label": "Supervisory Tier"
+},
+{
+"key": "headcount",
+"label": "Headcount",
+"format": "count"
+}
+],
+"x_label": "Supervisory Tier",
+"chart_type": "horizontal_bar",
+"subtitle": "Active headcount by supervisory tier at the Census Bureau",
+"y_keys": [
+"headcount"
+],
+"unit": "count",
+"y_label": "Headcount",
+"x_key": "name",
+"kind": "chart",
+"source_tool": "query_workforce_cut",
+"title": "Census Bureau Supervisory Breakdown"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"What is the average annual pay for managers at the Census Bureau?\", \"How does the Census Bureau's supervisor-to-staff ratio compare to other Commerce bureaus?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What's the attrition rate at Treasury compared with Commerce?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"departments": [
+"TR",
+"CM"
+],
+"sort_by": "total_sep_rate_pct",
+"sort_order": "desc",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"subtitle": "September 2025 – September 2026 attrition and buyout rates",
+"kind": "chart",
+"y_label": "Rate (%)",
+"columns": [
+"name",
+"total_sep_rate_pct",
+"core_vol_attrition_pct",
+"drp_takeup_pct"
+],
+"source_tool": "query_workforce_summary",
+"x_key": "name",
+"unit": "pct",
+"y_keys": [
+"total_sep_rate_pct",
+"core_vol_attrition_pct",
+"drp_takeup_pct"
+],
+"source_args": {
+"sort_order": "desc",
+"window": "13m",
+"sort_by": "total_sep_rate_pct",
+"departments": [
+"TR",
+"CM"
+]
+},
+"chart_type": "horizontal_bar",
+"title": "Attrition Rates: Treasury vs. Commerce",
+"x_label": "Department"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Treasury experienced a significantly higher total separation rate than Commerce (**31.96%** versus **16.55%**) between September 2025 and September 2026, largely driven by the 2025 Deferred Resignation Program (DRP) buyout.\n\n* **Treasury** recorded 30,805 total separations (a **31.96%** separation rate), including 22,802 DRP buyout exits (**23.66%** DRP take-up) and a core voluntary quit rate of **4.14%**.\n* **Commerce** recorded 6,949 total separations (a **16.55%** separation rate), with a much lower DRP take-up of **3.56%** (1,493 DRP exits) and a core voluntary quit rate of **6.87%**.\n\nFOLLOWUPS: [\"What were the primary job functions affected by departures at Treasury?\", \"How do hiring rates compare between Treasury and Commerce?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people were hired and how many left in fiscal year 2026?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"x_key": "name",
+"source_tool": "query_workforce_summary",
+"x_label": "Department",
+"unit": "count",
+"y_label": "Personnel Count",
+"subtitle": "New hires and separations across the 7 departments and NASA (Sep 2025–Sep 2026)",
+"y_keys": [
+"hires",
+"separations"
+],
+"chart_type": "grouped_bar",
+"title": "Hires and Separations by Department",
+"kind": "chart",
+"columns": [
+"name",
+"hires",
+"separations"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Across these 7 federal departments and NASA from September 2025 through September 2026, a total of **105,912** people were hired while **214,116** left, resulting in a net headcount decrease of 139,908.\n\n• **Department of Defense** recorded the highest volume with 49,296 hires and 106,364 separations.\n• **National Aeronautics and Space Administration** posted the highest hiring rate at 26.34% of its workforce.\n• Recorded hires minus recorded exits equaled -108,204, with an additional -31,704 headcount gap not captured in OPM hire and exit records.\n\nFOLLOWUPS: [\"Which department had the most voluntary quits?\", \"What was the breakdown of separations by type?\", \"How many staff participated in the Deferred Resignation Program?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which departments have the most employees with 20 or more years of service?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT department, SUM(CASE WHEN service_years >= 20 THEN cnt ELSE 0 END)::BIGINT AS headcount FROM v_emp_active GROUP BY department ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+{
+"key": "department",
+"label": "Department"
+},
+{
+"key": "headcount",
+"label": "Headcount (20+ Years)",
+"format": "count"
+}
+],
+"x_label": "Department",
+"x_key": "department",
+"kind": "chart",
+"source_tool": "run_governed_sql",
+"y_keys": [
+"headcount"
+],
+"unit": "count",
+"chart_type": "horizontal_bar",
+"y_label": "Headcount",
+"title": "Active Employees with 20+ Years of Service by Department"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "**Department of Defense** leads across these 7 federal departments and NASA with **165,059** active employees who have served 20 or more years, followed by Homeland Security and Agriculture.\n\n- **Defense** accounts for the vast majority of long-tenured staff due to its large overall workforce scale.\n- **Labor** reports the fewest long-tenured employees at **3,520**.\n\nFOLLOWUPS: [\"What share of each department's workforce has 20+ years of service?\", \"Which bureaus have the highest retirement risk share?\", \"What is the average service years across these departments?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many union members work at the EPA?",
+"said": [
+{
+"parts": [
+{
+"text": "The Enterprise Analyst role covers only seven cabinet departments and NASA (Defense, Homeland Security, Treasury, HHS, Agriculture, Commerce, Labor, and NASA)—totaling 1.20 million active employees. Because the Environmental Protection Agency (EPA) is outside this 8-agency scope, workforce figures for the EPA are not available. \n\nWould you like to review union representation or bargaining unit statistics for one of our in-scope agencies, such as the Department of Labor or the Department of Commerce?"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Enterprise Analyst role covers only seven cabinet departments and NASA. Because the Environmental Protection Agency (EPA) is outside this scope, no data exist in our tools for it."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Show headcount by state for Homeland Security",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"dimension": "state",
+"departments": [
+"HS"
+],
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+{
+"label": "State",
+"key": "name"
+},
+{
+"label": "Headcount",
+"format": "count",
+"key": "headcount"
+}
+],
+"source_tool": "query_workforce_cut",
+"x_key": "name",
+"unit": "count",
+"y_label": "Headcount",
+"title": "Homeland Security Headcount by State",
+"subtitle": "Homeland Security active employee counts by state (September 2026)",
+"chart_type": "horizontal_bar",
+"kind": "chart",
+"y_keys": [
+"headcount"
+],
+"x_label": "State"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Homeland Security has a total active headcount of **225,830** across tracked states as of September 2026, though a significant share (**172,060** employees, or **76.2%**) is categorized under redacted duty states.\n\n- **District of Columbia:** **12,951** employees (the largest non-redacted state concentration, averaging $149,189 in annual pay).\n- **Virginia & Maryland:** **7,769** and **4,170** employees respectively, forming the core of the National Capital Region footprint.\n\nFOLLOWUPS: [\"What are the top occupations in Homeland Security?\", \"What was Homeland Security's hiring and separation volume over the past year?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Homeland Security maintains large personnel concentrations in the National Capital Region, led by **12,951** employees in the District of Columbia (averaging $149,189 in annual pay) and **7,769** in Virginia.\n\n- **Redacted Duty States:** Represents **172,060** personnel (**76.2%** share of the dataset).\n- **Maryland & Texas:** **4,170** and **4,028** employees respectively.\n\nFOLLOWUPS: [\"What are the top occupations in Homeland Security?\", \"What was Homeland Security's hiring and separation volume over the past year?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Is NOAA losing scientists?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sub_agencies": [
+"National Oceanic And Atmospheric Administration"
+],
+"group_by": "major_function"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Yes, NOAA's **Science & Research** function lost **203 scientists** (a 3.6% decrease) from September 2025 to September 2026, dropping from 5,563 to 5,360 active staff.\n\n- **Exits and Hires:** The function recorded 433 total separations—including 160 core retirements, 137 DRP buyout departures, 103 core voluntary quits, and 10 involuntary separations—against 238 new hires.\n- **Backfill Rate:** With a backfill ratio of 0.55, new hiring replaced only about half of the departing science personnel during this 13-month period.\n\nFOLLOWUPS: [\"How does NOAA's scientist attrition compare to Census?\", \"What are NOAA's top science occupations losing staff?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which departments cut the most managers?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT department, SUM(cnt)::BIGINT AS manager_separations FROM v_separations WHERE supervisory_tier IN ('Manager / Supervisor', 'Senior Executive') GROUP BY department ORDER BY manager_separations DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"subtitle": "September 2025 to September 2026 (13m)",
+"title": "Manager Separations by Department",
+"columns": [
+{
+"key": "department",
+"label": "Department"
+},
+{
+"key": "manager_separations",
+"label": "Manager Separations"
+}
+],
+"kind": "chart",
+"y_keys": [
+"manager_separations"
+],
+"source_tool": "run_governed_sql",
+"y_label": "Manager Separations",
+"x_key": "department",
+"unit": "count",
+"chart_type": "horizontal_bar"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Across these 8 tracked agencies, the **Department of Defense** recorded the highest number of manager departures (**16,881** supervisor and senior executive separations) between September 2025 and September 2026.\n\n- **Defense** led all agencies by a wide margin, followed by the Department of Homeland Security (**4,603**) and the Department of the Treasury (**4,207**).\n- **Labor** (**636**) and NASA (**643**) recorded the lowest manager separation counts among the tracked departments.\n\nFOLLOWUPS: [\"What proportion of total separations were managers in the Department of Defense?\", \"How did manager separations break down by voluntary quits versus DRP buyouts?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people left the government in September 2025?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT SUM(cnt)::BIGINT AS headcount FROM v_separations WHERE period = '202509'"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_tool": "run_governed_sql",
+"title": "September 2025 Separations",
+"subtitle": "Total separations across tracked agencies in September 2025",
+"kind": "table"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "A total of **91,766** employees left across these 7 federal departments and NASA in September 2025. \n\n* This single-month surge reflects the peak wave of the 2025 Deferred Resignation Program (DRP) buyout initiative.\n\nFOLLOWUPS: [\"What was the breakdown of September 2025 separations by type?\", \"How many DRP exits occurred across each department in September 2025?\", \"Which department recorded the highest number of separations in September 2025?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which NASA center lost the most people?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "sub_agency",
+"sort_order": "asc",
+"departments": [
+"NN"
+],
+"sort_by": "net_change"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"net_change"
+],
+"kind": "chart",
+"x_label": "Center",
+"source_tool": "query_workforce_summary",
+"x_key": "name",
+"columns": [
+"name",
+"net_change"
+],
+"title": "NASA Center Headcount Change (Sep 2025 – Sep 2026)",
+"chart_type": "horizontal_bar",
+"unit": "count",
+"y_label": "Net Headcount Change"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "**Goddard Space Flight Center** lost the most people of any NASA center, with a net headcount drop of **-835** (falling from 2,931 to 2,096) between September 2025 and September 2026.\n\n- Goddard’s decline was driven primarily by 782 departures under the 2025 Deferred Resignation Program (out of 3,414 total DRP exits across NASA).\n- Langley Research Center also contracted significantly, losing 413 employees (-23.7%).\n- Conversely, Kennedy Space Center grew the most, adding 931 staff (+45.6%) over the same period.\n\nFOLLOWUPS: [\"Which NASA center had the highest DRP take-up rate?\", \"What were the primary job functions affected at Goddard?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Compare FEMA, CBP and the TSA on hiring and exits",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"sub_agencies": [
+"HSCB",
+"HSBD",
+"HSBC"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"source_tool": "query_workforce_summary",
+"x_label": "Agency",
+"kind": "chart",
+"unit": "count",
+"x_key": "name",
+"subtitle": "Hires, separations, and net headcount change (Sep 2025 – Sep 2026)",
+"y_keys": [
+"hires",
+"separations",
+"net_change"
+],
+"title": "FEMA, CBP, and TSA Hiring and Exits",
+"chart_type": "grouped_bar",
+"columns": [
+"name",
+"hires",
+"separations",
+"net_change"
+],
+"y_label": "Personnel Count"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Customs and Border Protection expanded its workforce significantly while both the Transportation Security Administration and the Federal Emergency Management Agency experienced sharp headcount declines driven by high exits and lower hiring. Between September 2025 and September 2026, the three agencies together saw **12,316 hires** against **16,554 separations**.\n\n* **Customs and Border Protection:** Grew by **+4,090** employees (+6.1%) with **8,938 hires** and **3,785 separations**.\n* **Transportation Security Administration:** Shrank by **-6,761** employees (-10.3%) with **8,306 separations** (including **4,265 core quits** and **643 DRP buyouts**) and **2,802 hires**.\n* **Federal Emergency Management Agency:** Declined by **-4,020** employees (-16.6%) with **4,463 separations** (including **1,398 DRP buyouts** and **855 involuntary separations**) and **576 hires**.\n\nFOLLOWUPS: [\"What were the primary job functions affected at FEMA?\", \"How do retirement risk levels compare across these three agencies?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many scientists does NIH have?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sub_agencies": [
+"HE38"
+],
+"window": "13m",
+"sub_agent_codes": [
+"HE38"
+],
+"group_by": "major_function"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sub_agencies": [
+"HE38"
+],
+"window": "13m",
+"group_by": "major_function"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT stem_occupation_type, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE sub_agency_code = 'HE38' GROUP BY stem_occupation_type ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"unit": "count",
+"kind": "chart",
+"chart_type": "horizontal_bar",
+"x_label": "STEM Occupation Type",
+"columns": [
+{
+"format": "count",
+"key": "headcount",
+"label": "Headcount"
+},
+{
+"key": "stem_occupation_type",
+"label": "STEM Occupation Type"
+}
+],
+"subtitle": "NIH Active Workforce by STEM Occupation Type (September 2026)",
+"title": "NIH Scientists and STEM Staff",
+"y_label": "Headcount",
+"y_keys": [
+"headcount"
+],
+"source_tool": "run_governed_sql",
+"x_key": "stem_occupation_type"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The National Institutes of Health (NIH) has **3,442** employees in formal science occupations, alongside 5,913 in health occupations. \n\n* **Science Occupations:** 3,442 scientists across biological, physical, and related research fields.\n* **Broader STEM Workforce:** Total STEM personnel reach 10,696 when including health, technology, mathematics, and engineering occupations (65.3% of the agency's 16,393 active workforce).\n* **Clinical Staff:** Healthcare & clinical personnel form the largest single group at 5,913 staff.\n\nFOLLOWUPS: [\"What is the attrition rate for science occupations at NIH?\", \"How many engineers does NIH employ?\", \"What are NIH's top hiring sources for scientists?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The National Institutes of Health (NIH) has **3,442** employees in formal science occupations, with 3,490 staff in the Science & Research major function. \n\n* **Science Occupations:** 3,442 staff members are classified under science occupations.\n* **Science & Research Function:** The Science & Research major function accounts for 3,490 active personnel.\n* **Total Agency Headcount:** NIH maintains a total active workforce of 16,393 employees.\n\nFOLLOWUPS: [\"What is the attrition rate for science occupations at NIH?\", \"How many engineers does NIH employ?\", \"What are NIH's top hiring sources for scientists?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "What share of Treasury's staff took deferred resignation?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"departments": [
+"TR"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"y_keys": [
+"drp_takeup_pct"
+],
+"x_key": "name",
+"subtitle": "Share of starting staff taking the 2025 Deferred Resignation Program (Sep 2025 – Sep 2026)",
+"unit": "pct",
+"title": "Treasury Deferred Resignation Take-up Rate",
+"kind": "chart",
+"columns": [
+{
+"label": "Department",
+"key": "name"
+},
+{
+"format": "pct",
+"label": "DRP Take-up Rate (%)",
+"key": "drp_takeup_pct"
+}
+],
+"x_label": "Department",
+"y_label": "DRP Take-up Rate (%)",
+"series": [
+{
+"name": "DRP Take-up Rate (%)",
+"key": "drp_takeup_pct",
+"points": [
+{
+"x": "DEPARTMENT OF THE TREASURY",
+"y": 23.66,
+"label": "DEPARTMENT OF THE TREASURY"
+}
+]
+}
+],
+"chart_type": "horizontal_bar"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "At the Department of the Treasury, **23.66%** of staff (22,802 employees out of 109,706 starting headcounts) took the 2025 Deferred Resignation Program (DRP) between September 2025 and September 2026."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Are quits going up or down at Commerce?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_monthly_trend",
+"args": {
+"window": "13m",
+"departments": [
+"CM"
+]
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Commerce Voluntary Quits Trend",
+"subtitle": "Monthly core voluntary quits at the Department of Commerce (Sep 2025 – Sep 2026)",
+"y_label": "Core Voluntary Quits",
+"kind": "chart",
+"x_key": "month_label",
+"columns": [
+"month_label",
+"core_vol_quits"
+],
+"chart_type": "line",
+"x_label": "Month",
+"y_keys": [
+"core_vol_quits"
+],
+"unit": "count"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Core voluntary quits at the Department of Commerce have remained relatively steady month-to-month, averaging **222 quits per month** between September 2025 and September 2026.\n\n- Monthly core voluntary quits fluctuated within a narrow band, ranging from a low of 104 in September 2026 (though recent months remain incomplete as OPM adds late records) to a high of 296 in January 2026.\n- The core voluntary quit rate averaged **0.54%** of the workforce monthly over the 13-month period.\n\nFOLLOWUPS: [\"What were the top separation categories at Commerce?\", \"How do Commerce's quit rates compare to other departments?\", \"What is the recent hiring trend at Commerce?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How many people did the Forest Service hire last month?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"sub_agencies": [
+"AG11"
+],
+"window": "1m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "The Forest Service hired **27** people in September 2026."
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which department has the best backfill ratio?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"group_by": "department",
+"window": "13m",
+"sort_by": "backfill_ratio",
+"sort_order": "desc"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "NASA has the highest backfill ratio at **1.09**, meaning it hired slightly more staff than it separated over the 13-month period from September 2025 to September 2026. \n\n* **NASA (NN):** 1.09 backfill ratio (4,579 hires vs. 4,189 separations)\n* **Homeland Security (HS):** 0.95 backfill ratio (27,751 hires vs. 29,081 separations)\n* **Commerce (CM):** 0.81 backfill ratio (5,598 hires vs. 6,949 separations)\n\nFOLLOWUPS: [\"Which department had the lowest backfill ratio?\", \"How did NASA's hiring rate compare to other agencies?\", \"What was NASA's net headcount change over this period?\"]"
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "How has the Army's civilian headcount changed?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_summary",
+"args": {
+"window": "13m",
+"departments": [
+"DOD"
+],
+"group_by": "sub_agency"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT sub_agency_code, sub_agency, SUM(cnt)::BIGINT AS headcount FROM v_emp_active WHERE department_code = 'DOD' AND sub_agency LIKE '%ARMY%' GROUP BY sub_agency_code, sub_agency ORDER BY headcount DESC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "SELECT a.sub_agency, \n       SUM(a.cnt)::BIGINT AS hc_start, \n       SUM(b.cnt)::BIGINT AS headcount,\n       SUM(b.cnt)::BIGINT - SUM(a.cnt)::BIGINT AS net_change\nFROM v_emp_start a\nJOIN v_emp_active b ON a.sub_agency_code = b.sub_agency_code\nWHERE a.department_code = 'DOD' AND a.sub_agency LIKE '%ARMY%'\nGROUP BY a.sub_agency\nORDER BY net_change ASC"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"functionCall": {
+"name": "run_governed_sql",
+"args": {
+"sql": "WITH start_hc AS (\n  SELECT sub_agency_code, sub_agency, SUM(cnt)::BIGINT AS hc_start\n  FROM v_emp_start\n  WHERE department_code = 'DOD' AND sub_agency LIKE '%ARMY%'\n  GROUP BY sub_agency_code, sub_agency\n), active_hc AS (\n  SELECT sub_agency_code, SUM(cnt)::BIGINT AS headcount\n  FROM v_emp_active\n  WHERE department_code = 'DOD' AND sub_agency LIKE '%ARMY%'\n  GROUP BY sub_agency_code\n)\nSELECT s.sub_agency, s.hc_start, a.headcount, (a.headcount - s.hc_start) AS net_change\nFROM start_hc s\nJOIN active_hc a ON s.sub_agency_code = a.sub_agency_code\nORDER BY net_change ASC"
+}
+}
+}
+],
+"role": "model"
+}
+]
+},
+{
+"question": "Which age group is quitting the most?",
+"said": [
+{
+"parts": [
+{
+"functionCall": {
+"name": "query_workforce_cut",
+"args": {
+"include_attrition": true,
+"dimension": "age_band",
+"window": "13m"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Employees aged **30–34** quit the most in total volume, recording **7,942** core voluntary quits over the 13-month period ending September 2026. \n\n- **Highest absolute quits:** The 30–34 age group led with 7,942 quits, closely followed by workers aged 25–29 (7,472 quits) and 35–39 (7,379 quits).\n- **Highest quit rate:** Workers aged **20–24** experienced the highest core voluntary attrition rate at **12.42%** (4,268 quits), followed by those under 20 at 11.78%.\n- **Mid-career stability:** Attrition rates drop steadily with age, reaching a low of 1.33% among employees aged 60–64.\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"x_label": "Age Group",
+"y_keys": [
+"core_vol_quits"
+],
+"kind": "chart",
+"subtitle": "Core voluntary quits and attrition rates by age group (Sep 2025 – Sep 2026)",
+"unit": "count",
+"chart_type": "horizontal_bar",
+"columns": [
+{
+"label": "Age Group",
+"format": "text",
+"key": "name"
+},
+{
+"key": "core_vol_quits",
+"label": "Core Voluntary Quits",
+"format": "number"
+},
+{
+"key": "core_vol_attrition_pct",
+"format": "pct",
+"label": "Quit Rate (%)"
+}
+],
+"title": "Quits by Age Group",
+"x_key": "name",
+"source_tool": "query_workforce_cut"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"Which department has the highest quit rate?\", \"How do retirement rates compare across age groups?\", \"What are the primary job functions for workers aged 30-34?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Employees aged **30–34** recorded the highest absolute volume of departures, with **7,942** core voluntary quits between September 2025 and September 2026.\n\n- **Peak Volume:** Workers aged 30–34 led in total quits (7,942), closely followed by those aged 25–29 (7,472) and 35–39 (7,379).\n- **Peak Attrition Rate:** The youngest demographic, ages **20–24**, experienced the highest quit rate at **12.42%** (4,268 quits).\n- **Senior Retention:** Quits drop significantly among older cohorts, falling to a low of 1.33% for employees aged 60–64.\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"title": "Quits by Age Group",
+"kind": "chart",
+"source_tool": "query_workforce_cut",
+"columns": [
+{
+"key": "name",
+"format": "text",
+"label": "Age Group"
+},
+{
+"label": "Core Voluntary Quits",
+"format": "number",
+"key": "core_vol_quits"
+}
+],
+"chart_type": "horizontal_bar",
+"subtitle": "Core voluntary quits by age group (Sep 2025 – Sep 2026)",
+"y_keys": [
+"core_vol_quits"
+],
+"x_key": "name",
+"unit": "count",
+"x_label": "Age Group"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"Which department has the highest quit rate?\", \"How do retirement rates compare across age groups?\"]"
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "Employees aged **30–34** recorded the highest absolute volume of departures, with **7,942** core voluntary quits between September 2025 and September 2026.\n\n- **Peak Volume:** Workers aged 30–34 led in total quits (7,942), closely followed by those aged 25–29 (7,472) and 35–39 (7,379).\n- **Peak Attrition Rate:** The youngest demographic, ages **20–24**, experienced the highest quit rate at **12.42%** (4,268 quits).\n- **Senior Retention:** Quits drop significantly among older cohorts, falling to a low of 1.33% for employees aged 60–64.\n\n"
+},
+{
+"functionCall": {
+"name": "attach_visual",
+"args": {
+"columns": [
+{
+"format": "text",
+"label": "Age Group",
+"key": "name"
+},
+{
+"key": "core_vol_quits",
+"format": "number",
+"label": "Core Voluntary Quits"
+}
+],
+"subtitle": "Core voluntary quits by age group (Sep 2025 – Sep 2026)",
+"kind": "chart",
+"unit": "count",
+"x_label": "Age Group",
+"chart_type": "horizontal_bar",
+"y_keys": [
+"core_vol_quits"
+],
+"title": "Quits by Age Group",
+"source_tool": "query_workforce_cut",
+"x_key": "name"
+}
+}
+}
+],
+"role": "model"
+},
+{
+"parts": [
+{
+"text": "FOLLOWUPS: [\"Which department has the highest quit rate among younger staff?\", \"How do retirement rates compare across these age groups?\"]"
+}
+],
+"role": "model"
+}
+]
+}
+]

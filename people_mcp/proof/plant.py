@@ -411,6 +411,10 @@ SOUND: list[tuple[str, list[dict[str, Any]]]] = [
     ("How many permanent employees does NOAA have?", [_call("query_workforce_cut", dimension="appointment_type", sub_agencies=["CM54"]), {"text": "The National Oceanic and Atmospheric Administration (NOAA) has **[CM54 lasting Permanent]** permanent employees."}]),
     ("How many people under 30 work at the IRS?", [_call("query_workforce_cut", dimension="age_band", sub_agencies=["TR93"]), {"text": "As of September 2026, there are **[TR93 age 20-24 25-29]** employees under 30 working at the IRS (comprising [TR93 age 25-29] employees aged 25–29 and [TR93 age 20-24] employees aged 20–24)."}]),
     ("Break down headcount at Commerce by function", [_call(SUMMARY, group_by="major_function", window="13m", departments=["CM"]), {"text": "At the Department of Commerce, headcount totals **[CM headcount]** employees across its major job functions, led by Legal, Regulatory & Compliance and General Operations & Administration."}]),
+    ("How many people under 30 work at the IRS? ", [_call("query_workforce_cut", dimension="age_band", sub_agencies=["TR93"]), {"text": "At the Internal Revenue Service, the workforce includes **[TR93 age 25-29]** employees aged 25–29 and **[TR93 age 20-24]** employees aged 20–24."}]),
+    ("Which bureaus are growing?", [_call(SUMMARY, group_by="sub_agency", window="13m", sort_by="net_change", sort_order="desc", positive_only=True), {"text": "**Kennedy Space Center** and **Immigration and Customs Enforcement** both grew (+[NN76 net_change] and +[HSBB net_change], respectively)."}]),
+    ("How many supervisors does the Census Bureau have?", [_call("query_workforce_cut", dimension="supervisor_tier", sub_agencies=["CM63"]), {"text": "The Census Bureau has **[CM63 role Manager_/_Supervisor]** managers and supervisors, alongside [CM63 role Senior_Executive] senior executives and [CM63 role Team_Leader] team leaders, bringing its total supervisory workforce to [CM63 role Manager_/_Supervisor Senior_Executive Team_Leader] staff."}]),
+    ("Show headcount by state for Commerce", [_call(SUMMARY, group_by="state", window="13m", departments=["CM"]), {"text": "Washington, D.C. has **[CM state DC]** Commerce employees and Maryland has **[CM state MD]**."}]),
     ("Show the monthly attrition trend for the IRS", [_call(TREND, window="13m", sub_agencies=["TR93"]), {"text": "Monthly separations at the IRS averaged **[TR93 exits_a_month]** per month across the 13-month window."}]),
 ]
 
@@ -429,9 +433,9 @@ def fill(text: str, counter: Any) -> str:
         who, figure, *rest = m[1].split()
         if who == "STATE":
             return f"{count(counter.con(), Spec(by='state'))[0][next(k for k, v in STATES.items() if v == figure)]['now']:,}"
-        if figure in ("lasting", "age"):  # "[CM54 age 20-24 25-29]": the people there in those groups
-            groups = count(counter.con(), Spec(by=figure, bureaus=(who,)))[0]
-            return f"{sum(groups[g]['now'] for g in rest):,}"
+        if figure in ("lasting", "age", "role", "state"):  # "[CM54 age 20-24 25-29]": the people there in those groups
+            groups = count(counter.con(), Spec(by=figure, **{"agencies" if who in AGENCIES else "bureaus": (who,)}))[0]
+            return f"{sum(groups[g.replace('_', ' ')]['now'] for g in rest):,}"
         if figure == "backwards":
             return "grew" if value_of(who, "net_change") < 0 else "fell"
         if "|" in who:  # the one of the two with less of it

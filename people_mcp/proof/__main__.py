@@ -129,10 +129,13 @@ def selftest(db: Path = DB, *, n: int = 100, seed: int | None = None, extra: Cal
         bad += _tell("a database changed after its check", plant.run_seal(twin))
     with _app(db) as (real, _, chat):
         bad += _tell("the running app", plant.run_app(real, chat))
-        sound = plant.run_sound(real, chat)
+        with duckdb.connect(str(db), read_only=True) as con:
+            invented = stamp.read(con)["made_up"]
+        sound = [] if invented else plant.run_sound(real, chat)  # these are sentences about the real agencies
     say("Right answers let through")
     blocked = [f"blocked or changed: {q} ({why})" for q, fine, why in sound if not fine]
-    say(f"  in the AI's words: {len(sound) - len(blocked)} of {len(sound)}")
+    if sound:
+        say(f"  in the AI's words: {len(sound) - len(blocked)} of {len(sound)}")
     for b in blocked:
         say(f"    {b}")
     bad += blocked

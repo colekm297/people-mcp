@@ -13,7 +13,7 @@ import duckdb
 from .tables import Report, check
 
 STAMP = {"passed": "BOOLEAN", "checked_at": "VARCHAR", "cells": "BIGINT", "faults": "VARCHAR", "seconds": "DOUBLE", "uncovered": "VARCHAR", "files": "VARCHAR", "recipe": "VARCHAR", "fingerprint": "VARCHAR", "made_up": "BOOLEAN"}
-BUILDERS = ("analytics/build_db.py", "analytics/taxonomy.py", "analytics/registry.py", "load.py", "domain.py", "proof/ledger.py", "proof/codes.py", "proof/tables.py", "proof/published.json", "proof/reasons.json")
+BUILDERS = ("analytics/build_db.py", "analytics/taxonomy.py", "analytics/registry.py", "load.py", "domain.py", "proof/ledger.py", "proof/count.py", "proof/codes.py", "proof/tables.py", "proof/published.json", "proof/reasons.json")
 
 
 class Unproven(RuntimeError):

@@ -1,17 +1,22 @@
-"""Poke at the self-checks by hand. Nothing here calls the AI.
+"""Poke at the self-checks by hand. Only `record` calls the AI.
 
     python tools/proof_probe.py ask "How many people left NASA?" [...]     each answer, its check, and why it was changed
     python tools/proof_probe.py quiet 1500 7                               1,500 fresh questions and the prompt library; prints every answer the checks touched
+    python tools/proof_probe.py replay tests/ai_answers.json               real AI turns, recorded once, put through the whole app again for free
+    PROBE_KEY=... python tools/proof_probe.py record questions.txt out.json     records them. This one calls the AI and costs about 2 cents a question
     python tools/proof_probe.py requests 500 3                             500 random requests straight to the engine; prints every one the second count disputes
 """
 from __future__ import annotations
 
 import collections
+import copy
+import json
 import os
 import pathlib
 import random
 import sys
 import tempfile
+import time
 
 os.environ["GEMINI_API_KEY"] = ""
 from people_mcp.analytics import chat  # noqa: E402
@@ -44,6 +49,24 @@ def library() -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def replay(app: chat.ConversationalAnalyst, turn: dict) -> tuple[dict, list]:
+    """One recorded turn through the app as it is now, checks and all."""
+    left = copy.deepcopy(turn["said"])
+
+    def again(self, payload, t):
+        t.rounds += 1
+        if not left:
+            raise ValueError("nothing more was recorded")
+        return left.pop(0)
+    cls, heard[:] = chat.ConversationalAnalyst, []
+    kept = cls._generate, cls.llm_mode
+    cls._generate, cls.llm_mode = again, lambda self: "gemini"
+    try:
+        return app.answer(message=turn["question"], role_id=ROLES[0]), list(heard)
+    finally:
+        cls._generate, cls.llm_mode = kept
+
+
 def main() -> None:
     box = pathlib.Path(tempfile.mkdtemp())
     engine = PeopleAnalyticsEngine(audit_path=box / "a")
@@ -59,6 +82,36 @@ def main() -> None:
             for event, facts in heard:
                 print("   ", event, facts.get("why"), (facts.get("said") or [""])[0][:200])
             heard.clear()
+    elif what == "record":
+        os.environ["GEMINI_API_KEY"] = os.environ.pop("PROBE_KEY")
+        held, turns = chat.ConversationalAnalyst._generate, []
+
+        def keep(self, payload, turn):
+            reply = held(self, payload, turn)
+            made = copy.deepcopy(reply)
+            for part in made.get("parts", []):
+                part.pop("thoughtSignature", None)
+            turns[-1]["said"].append(made)
+            return reply
+        chat.ConversationalAnalyst._generate = keep
+        spent = 0.0
+        for q in pathlib.Path(rest[0]).read_text().splitlines():
+            if q.strip():
+                turns.append({"question": q.strip(), "said": []})
+                got = app.answer(message=q.strip(), role_id=ROLES[0])
+                spent += got["provenance"]["cost_usd"]
+                print(f"{len(turns)} ${spent:.2f} {q} {len(turns[-1]['said'])} {got['provenance'].get('fallback_note')}", flush=True)
+                time.sleep(1)
+        pathlib.Path(rest[1]).write_text(json.dumps([t for t in turns if t["said"]], ensure_ascii=False, indent=0))
+    elif what == "replay":
+        for turn in json.loads(pathlib.Path(rest[0]).read_text()):
+            got, events = replay(app, turn)
+            check = got["provenance"].get("double_check") or {}
+            raw = next((p["text"] for m in reversed(turn["said"]) for p in m.get("parts", []) if p.get("text")), "")
+            if events or "-v" in rest:
+                print(f"\n# {turn['question']}  [{check.get('status')}]\n  AI: {raw[:700]!r}\n  shown: {got['answer_markdown'][:300]!r}")
+                for event, facts in events:
+                    print("   ", event, "|", facts.get("why"), "|", (facts.get("said") or [""])[0][:300])
     elif what == "quiet":
         n, seed = int(rest[0]), int(rest[1])
         items = [(q, r) for q in library() for r in ROLES] + [(i.question, i.role) for i in clean.make(app.gate.counter, n, seed)]
