@@ -735,7 +735,9 @@ def plainly(book: Book, asked: Asked, short: Any) -> str:
     say = {"net_change": "people, net", "headcount": "people", "hires": "hired", "core_vol_quits": "quit", "drp_exits": "took deferred resignation", "core_retirements": "retired", "reductions_in_force": "laid off", "involuntary_rif": "fired, laid off or at the end of a term", "separations": "left"}
     for t in book.tables:
         s = t.spec
-        if s.by == "month" or not s.by:
+        if s.by == "month" or not s.by or asked.trait and s.by != asked.trait and asked.trait not in {c for c, _ in s.more}:
+            continue  # a checked number for a different question is still the wrong answer
+        if asked.dates and wanted != ["headcount"] and (s.first, s.last) != asked.dates:
             continue
         key = lambda r, t=t: r.get("code") if r.get("code") in t.verdict.truth else r.get("name")  # noqa: E731
         rows = [r for r in t.result.get("rows") or [] if key(r) in t.verdict.truth and not r.get("suppressed")]

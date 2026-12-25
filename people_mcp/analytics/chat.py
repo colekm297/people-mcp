@@ -4194,7 +4194,8 @@ class ConversationalAnalyst:
                 if any(k in low for k in ("laid off", "layoff", "layoffs", "rif", "involuntary")):
                     most = (res.get("highest") or {}).get("reductions_in_force")
                     lead_txt = (
-                        f"Over **{res['window_label']}**, **{_fmt_int(scope_totals['total_reductions_in_force'])} employees** were laid off in a reduction in force. "
+                        f"Over **{res['window_label']}**, " + ("a few people, too few to show the number, were" if scope_totals["total_reductions_in_force"] is None else f"**{_fmt_int(scope_totals['total_reductions_in_force'])} employees** were")
+                        + " laid off in a reduction in force. "
                         + (f"{_short_name(most['name'])} had the most, **{most['value']:,}**. " if most else "") +
                         f"All involuntary exits, which are mostly terminations and expired appointments, come to **{_fmt_int(tot_rif)}** "
                         f"(out of **{_fmt_int(tot_seps)}** total separations).")

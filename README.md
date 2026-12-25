@@ -160,7 +160,7 @@ claude mcp add federal-brief --env PEOPLE_ANALYTICS_ROLE=noaa_manager -- \
 make test             # full local suite (539 tests; needs both local databases)
 make test-fixture     # CI mode: synthetic data, no download (257 tests, any skip fails the run)
 make verify           # independently recompute headline OPM figures directly from raw parquets
-make proof            # recount every table, plant 100 errors, ask 300 fresh questions, run the tests
+make proof            # recount every table, plant 102 errors, ask 300 fresh questions, run the tests
 ```
 
 `python -m people_mcp.proof ship` is how it deploys: everything above, then a version with no readers, 20 fresh questions to it, then readers, then more questions, and straight back to the old version if one is wrong. The image also runs the checks on itself as it is built, so a deploy that skips the command still can't ship a build that fails. `python -m people_mcp.proof nightly URL` asks the live site 20 new questions, without calling the AI, and compares the answers with OPM's files.

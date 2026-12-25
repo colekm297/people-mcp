@@ -439,6 +439,7 @@ class Gate:
             raise CheckFailed("question", ["the question asks for deferred resignations to be counted in, and the number leaves them out"])
         if asked.rank and all(c.verdict for c in w.calls) and re.search(r"\d", prose) and not self._names_the_most(asked, prose, book):
             raise CheckFailed("question", ["the question asks which one had the most or the least, and it didn't name the right one"])
+        self._in_those_months(asked, prose, w)
         wanted = asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"}
         if not wanted or not book.facts or not re.search(r"\d", prose) or any(c.verdict is None for c in w.calls) or re.search(r"\bhidden\b|under five", prose):
             return
@@ -453,6 +454,25 @@ class Gate:
         if missing and len(missing) == len(wanted):
             say = {"hired": "hires", "quit": "quits", "deferred": "deferred resignations", "retired": "retirements", "laid_off": "layoffs", "let_go": "firings", "left": "exits"}
             raise CheckFailed("question", [f"the question is about {say[missing[0]]}, and it had no number for that"])
+
+    @staticmethod
+    def _in_those_months(asked: Asked, prose: str, w: Watch) -> None:
+        """"Since May" answered from a month-by-month table has to add up those months. A total for some other stretch beside it isn't the answer."""
+        specs = [c.verdict.spec for c in w.calls if c.verdict and c.verdict.spec]
+        bits = {"hired": "hired", "quit": "quit", "deferred": "deferred", "retired": "retired", "laid_off": "laid_off", "let_go": "let_go", "left": "left"}
+        wanted = [bits[m] for m in asked.measures if m in bits]
+        if not asked.dates or len(wanted) != 1 or len(specs) < len(w.calls) or any((s.first, s.last) == asked.dates for s in specs if s.by != "month") or not any(s.by != "month" for s in specs):
+            return
+        a, b = asked.dates
+        for c in w.calls:
+            if c.verdict and c.verdict.spec and c.verdict.spec.by == "month":
+                lines: dict[Any, int] = {}
+                for k, people in c.verdict.truth.items():
+                    if isinstance(k, tuple) and a <= k[0] <= b:
+                        lines[k[1]] = lines.get(k[1], 0) + people.get(wanted[0], 0)
+                if any(f"{n:,}" in prose for n in lines.values()):
+                    return
+        raise CheckFailed("question", [f"the question asks about {a[:4]}-{a[4:]} to {b[:4]}-{b[4:]}, and the total given is for other months"])
 
     def _with_the_deferred(self, asked: Asked, prose: str, book: Book) -> bool:
         """"Retired, including deferred resignations" has one number: everyone who left that way."""

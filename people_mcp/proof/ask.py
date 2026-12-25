@@ -75,6 +75,7 @@ class Asked:
     work: set[str] = field(default_factory=set)
     floor: tuple[str, int] | None = None
     with_deferred: bool = False  # "retired, including deferred resignations"
+    trait: str = ""  # a trait it asks for outright, such as full-time, as a ledger column
     elsewhere: str = ""  # an agency this data doesn't hold
     moving: bool = False  # asks how much something grew or shrank
     rank: tuple[str, tuple[str, ...]] | None = None  # "most" or "least", and the figures that would each be a fair way to rank it
@@ -158,6 +159,7 @@ class Reader:
             q.groups.discard("month")
             q.dates, q.month, q.beyond = None, "", ""
         q.rank = _rank(low, bare, q)
+        q.trait = next((t for t, (_, outright, _) in TRAITS.items() if outright and outright.search(low)), "")
         q.elsewhere = next((name for name, words in ELSEWHERE.items() if words.search(question)), "")
         if m := _FLOOR.search(low):
             n = int(float(m["n"].replace(",", "")) * (1000 if m["k"] else 1))
