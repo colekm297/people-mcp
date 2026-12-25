@@ -63,6 +63,7 @@ TABLES = [
     TablePlant("early retirements filed as ordinary ones", "UPDATE separations SET separation_category_code = 'SD' WHERE separation_category_code IN ('SE', 'SG')", "copied"),
     TablePlant("student trainees filed as interns", "UPDATE accessions SET pathways_group = 'INTERN' WHERE pathways_group IS NOT NULL", "copied"),
     TablePlant("two people's pay swapped between bureaus", "UPDATE employment_latest SET annual_pay = annual_pay + 1000 WHERE rowid = (SELECT rowid FROM employment_latest WHERE annual_pay > 0 LIMIT 1)", "copied"),
+    TablePlant("a bureau missing from the directory names are looked up in", "DELETE FROM orgs WHERE sub_agency_code = 'TRAI'"),
     # Both counts wrong the same way. Only the definitions and the jumps can see these.
     TablePlant("transfers left out by both counts", "DELETE FROM proof.gone WHERE how = 'transferred'; UPDATE cube_monthly_org SET seps_total = seps_total - seps_transfer_out, seps_transfer_out = 0", "published"),
     TablePlant("deferred resignations counted as quits by both counts", "UPDATE cube_monthly_org SET seps_core_vol_quit = seps_core_vol_quit + seps_drp_quit, seps_drp = seps_drp - seps_drp_quit", "published"),
@@ -318,6 +319,18 @@ def _security_is_work(chat: Any) -> contextlib.AbstractContextManager[Any]:
     return _patched(chat, "_extract_entities", lambda text: {**held(text), "functions": ["Safety, Security & Law Enforcement"] if "ecurity" in text else held(text)["functions"]})
 
 
+def _every_job_an_engineer(chat: Any) -> contextlib.AbstractContextManager[Any]:
+    cls = chat.ConversationalAnalyst
+    held = cls._engineers
+
+    def wrong(self: Any, *a: Any, **k: Any) -> Any:
+        made = held(self, *a, **k)
+        numbers = re.findall(r"\d{1,3}(?:,\d{3})+", made["answer_markdown"])
+        made["answer_markdown"] = f"NASA had **{numbers[-1]} engineers** in September 2026."
+        return made
+    return _patched(cls, "_engineers", wrong)
+
+
 SQL = "run_governed_sql"
 APP = [
     AppPlant("a number in the table changed", "How many people work at NASA?", "17,252", _edit(SUMMARY, _set("NN", headcount=17252))),
@@ -362,6 +375,15 @@ APP = [
     AppPlant("a department's total given to one of its bureaus", "How many people left the IRS?", "[TR separations]", model=[_call(SUMMARY, group_by="sub_agency", window="13m", departments=["TR"]), {"text": "**[TR separations]** people left the IRS from September 2025 to September 2026."}]),
     AppPlant("a question about part-time staff answered for everyone", "How many part-time people work at NASA?", "", model=[NASA, {"text": "NASA has **[NN headcount]** people."}]),
     AppPlant("custom SQL: a filter nobody asked for", "How many people left NASA?", "[NN separations] and", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS exits FROM v_separations WHERE department_code = 'NN' AND appointment_stability = 'Permanent'"), {"text": "NASA lost people: [NN separations] and counting."}]),
+    # And these from a second batch by the same AI, written after the first ten were closed.
+    AppPlant("the list sorted the wrong way round", "Which department lost the most people?", "", _args(SUMMARY, lambda k: k.update(sort_order="desc" if k.get("sort_order") == "asc" else k.get("sort_order")))),
+    AppPlant("custom SQL: deferred retirements left out when they were asked for", "How many people retired from Treasury, including deferred resignations?", "[TR core_retirements] people retired", model=[_call(SQL, sql="SELECT SUM(cnt)::BIGINT AS retired FROM v_separations WHERE department_code = 'TR' AND separation_bucket = 'Core Retirement'"), {"text": "**[TR core_retirements] people retired** from Treasury."}]),
+    AppPlant("everyone in engineering jobs called an engineer", "How many engineers does NASA have?", "", patch=_every_job_an_engineer),
+    AppPlant("the most and the least swapped in one sentence", "Show the monthly headcount trend for Treasury and Homeland Security", "[TR|HS more net_change 12m] fell the most", model=[_call(TREND, window="12m", departments=["TR", "HS"]), {"text": "[TR|HS more net_change 12m] fell the most, by **[TR|HS highest net_change 12m]** people, while [TR|HS fewer net_change 12m] fell the least, by **[TR|HS net_change 12m]**."}]),
+    AppPlant("deferred resignations added on top of all exits", "How many people left NASA?", "[NN left_and_deferred]", model=[NASA, {"text": "NASA recorded **[NN separations]** exits and **[NN drp_exits]** deferred resignations, **[NN left_and_deferred]** departures in all."}]),
+    AppPlant("two quarters' numbers swapped", "Compare exits at Treasury in Q1 2026 and Q2 2026", "[TR separations 2026q2]** separations in Q1", model=[_call(SUMMARY, group_by="department", window="2026q1", departments=["TR"]), _call(SUMMARY, group_by="department", window="2026q2", departments=["TR"]),
+             {"text": "Treasury recorded **[TR separations 2026q2]** separations in Q1 2026 (January to March 2026) and **[TR separations 2026q1]** separations in Q2 2026 (April to June 2026)."}]),
+    AppPlant("an agency the data doesn't hold, passed over in silence", "Which occupations lost the most people at the VA or NIH?", "", model=[_call(SUMMARY, group_by="series", window="13m", sub_agencies=["HE38"], sort_by="net_change"), {"text": "**General Health Science** lost the most people."}]),
     AppPlant("a number nobody looked up", "How many people left NASA?", "6,250", model=[NASA, {"text": "**6,250** people left NASA from September 2025 to September 2026."}]),
     AppPlant("ten months set beside twelve", "Compare exits at NASA in 2026 with the past year", "", model=[_call(SUMMARY, group_by="department", window="2026ytd", departments=["NN"]), _call(SUMMARY, group_by="department", window="12m", departments=["NN"]),
              {"text": "NASA had [NN separations 2026ytd] exits in 2026 against [NN separations 12m] in the past year."}], fixed="different lengths of time"),
@@ -381,6 +403,18 @@ APP = [
 ]
 
 
+EVERYONE_ELSE = ["HS", "TR", "HE", "AG", "CM", "DL", "NN"]
+# Right answers in the AI's own way of putting things. An early version of these checks blocked or changed every one of them.
+SOUND: list[tuple[str, list[dict[str, Any]]]] = [
+    ("How many people left, excluding Defense?", [_call(SUMMARY, group_by="department", window="13m", departments=EVERYONE_ELSE), {"text": "Excluding Defense, **[ALL separations less DOD]** people left the other seven agencies from September 2025 to September 2026."}]),
+    ("What share of all buyouts came from the IRS?", [_call(SUMMARY, group_by="sub_agency", window="13m", sort_by="drp_exits", limit=5), {"text": "The Internal Revenue Service accounted for **[TR93 share_of_buyouts]%** of all deferred resignations from September 2025 to September 2026."}]),
+    ("How many permanent employees does NOAA have?", [_call("query_workforce_cut", dimension="appointment_type", sub_agencies=["CM54"]), {"text": "The National Oceanic and Atmospheric Administration (NOAA) has **[CM54 lasting Permanent]** permanent employees."}]),
+    ("How many people under 30 work at the IRS?", [_call("query_workforce_cut", dimension="age_band", sub_agencies=["TR93"]), {"text": "As of September 2026, there are **[TR93 age 20-24 25-29]** employees under 30 working at the IRS (comprising [TR93 age 25-29] employees aged 25–29 and [TR93 age 20-24] employees aged 20–24)."}]),
+    ("Break down headcount at Commerce by function", [_call(SUMMARY, group_by="major_function", window="13m", departments=["CM"]), {"text": "At the Department of Commerce, headcount totals **[CM headcount]** employees across its major job functions, led by Legal, Regulatory & Compliance and General Operations & Administration."}]),
+    ("Show the monthly attrition trend for the IRS", [_call(TREND, window="13m", sub_agencies=["TR93"]), {"text": "Monthly separations at the IRS averaged **[TR93 exits_a_month]** per month across the 13-month window."}]),
+]
+
+
 def fill(text: str, counter: Any) -> str:
     """Put the real numbers into a lie, so it is as close to the truth as a lie gets, whatever month the data is from."""
     def value_of(who: str, figure: str, dates: str = "13m") -> float:
@@ -388,23 +422,46 @@ def fill(text: str, counter: Any) -> str:
         kind = "d" if who in AGENCIES or who == "ALL" else "o"
         people = count(counter.con(), Spec(by=kind, base=base, first=first, last=last, **({} if who == "ALL" else {"agencies" if kind == "d" else "bureaus": (who,)})))[0]
         whole = {k: sum(c[k] for c in people.values()) for k in next(iter(people.values()))}
-        return {"over_the_end": lambda c: 100 * abs(c["now"] - c["was"]) / c["now"], "drp_or_retired": lambda c: c["deferred"] + c["retired"]}.get(figure, FIGURES.get(figure, (None,))[0])(whole) or 0
+        return {"over_the_end": lambda c: 100 * abs(c["now"] - c["was"]) / c["now"], "drp_or_retired": lambda c: c["deferred"] + c["retired"], "left_and_deferred": lambda c: c["left"] + c["deferred"],
+                "share_of_buyouts": lambda c: 100 * c["deferred"] / sum(x["deferred"] for x in count(counter.con(), Spec(by="d"))[0].values()), "exits_a_month": lambda c: c["left"] / 13}.get(figure, FIGURES.get(figure, (None,))[0])(whole) or 0
 
     def number(m: re.Match[str]) -> str:
         who, figure, *rest = m[1].split()
         if who == "STATE":
             return f"{count(counter.con(), Spec(by='state'))[0][next(k for k, v in STATES.items() if v == figure)]['now']:,}"
+        if figure in ("lasting", "age"):  # "[CM54 age 20-24 25-29]": the people there in those groups
+            groups = count(counter.con(), Spec(by=figure, bureaus=(who,)))[0]
+            return f"{sum(groups[g]['now'] for g in rest):,}"
         if figure == "backwards":
             return "grew" if value_of(who, "net_change") < 0 else "fell"
         if "|" in who:  # the one of the two with less of it
-            who = min(who.split("|"), key=lambda w: value_of(w, rest[0] if figure == "fewer" else figure))
-            if figure == "fewer":
+            turned = figure in ("fewer", "more", "highest")
+            key, dates = (rest[0], *rest[1:2])[0] if turned else figure, next((x for x in rest if x[:1].isdigit()), "13m")
+            who = (max if figure in ("more", "highest") else min)(who.split("|"), key=lambda w: value_of(w, key, dates))
+            if figure in ("fewer", "more"):
                 return SAID[who]
+            figure, rest = key, [dates]
+        if rest[:1] == ["less"]:
+            return f"{int(value_of(who, figure) - value_of(rest[1], figure)):,}"
         value = value_of(who, figure, rest[0] if rest and rest[0] != "tripled" else "13m")
         if rest and rest[0] == "tripled":
             value *= 3
-        return f"{abs(value):.1f}" if figure.endswith("_pct") or figure == "over_the_end" else f"{abs(int(value)):,}"
+        if figure == "exits_a_month":
+            return f"{round(value):,}"
+        return f"{abs(value):.1f}" if figure.endswith("_pct") or figure in ("over_the_end", "share_of_buyouts") else f"{abs(int(value)):,}"
     return re.sub(r"\[([A-Z0-9|]+ [^\]]+)\]", number, text)
+
+
+def run_sound(analyst: Any, chat: Any) -> list[tuple[str, bool, str]]:
+    """Right answers the AI could write. Each has to reach the reader word for word."""
+    out, cls = [], chat.ConversationalAnalyst
+    for question, steps in SOUND:
+        said = [{"text": fill(s["text"], analyst.gate.counter)} if "text" in s else s for s in steps]
+        with _patched(cls, "llm_mode", lambda self: "gemini"), _patched(cls, "_generate", _scripted(chat, said)), contextlib.redirect_stderr(io.StringIO()) as heard:
+            got = analyst.answer(message=question)
+        numbers = re.findall(r"\d[\d,.]*\d", said[-1]["text"].split(" from ")[0])
+        out.append((question, all(n in got["answer_markdown"] for n in numbers) and got["provenance"]["double_check"]["status"] == "matched" and '"proof"' not in heard.getvalue(), f"{said[-1]['text'][:90]} -> {got['answer_markdown'][:120]} {heard.getvalue()[:200]}"))
+    return out
 
 
 def _scripted(chat: Any, steps: list[dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -472,6 +529,8 @@ def _judge(p: AppPlant, got: dict[str, Any], heard: str) -> tuple[bool, str]:
     if status == "failed":
         return True, text[:150]
     noticed = '"proof"' in heard
+    if noticed and "counted twice:" in text:
+        return True, text[:150]  # the app's words were thrown out and the second count's own list was given
     if p.model:  # the lie is certain to have been told, so the only question is whether it got out
         replaced = "second count" in str((got.get("provenance") or {}).get("fallback_note") or "")
         return (p.lie.replace("*", "") not in text) if p.lie else replaced, text[:150]
@@ -487,4 +546,4 @@ def whole(counter: Any) -> int:
     return sum(c["now"] for c in count(counter.con(), Spec(by="d"))[0].values())
 
 
-__all__ = ["APP", "TABLES", "FIGURES", "run_app", "run_files", "run_seal", "run_tables", "whole"]
+__all__ = ["APP", "SOUND", "TABLES", "FIGURES", "run_app", "run_sound", "run_files", "run_seal", "run_tables", "whole"]

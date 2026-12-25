@@ -82,7 +82,7 @@ def _tell(name: str, results: list[tuple[str, bool, str]]) -> list[str]:
 def _questions(db: Path, n: int, seed: int) -> tuple[list[str], float]:
     """Fresh questions through the running app. Returns what went wrong and the time the checks added, 19 times in 20."""
     touched: list[str] = []
-    held, gate.log = gate.log, lambda event, **facts: touched.append(f"{event}: {facts.get('question') or facts.get('title')} ({'; '.join(map(str, facts.get('why') or []))})") if event in ("words", "chart", "file") else None
+    held, gate.log = gate.log, lambda event, **facts: touched.append(f"{event}: {facts.get('question') or facts.get('title') or facts.get('tool')} ({'; '.join(map(str, facts.get('why') or []))})") if event in ("words", "chart", "file", "broke") else None
     try:
         with _app(db) as (real, bare, _), contextlib.redirect_stderr(io.StringIO()):
             items = clean.make(real.gate.counter, n, seed)
@@ -129,7 +129,13 @@ def selftest(db: Path = DB, *, n: int = 100, seed: int | None = None, extra: Cal
         bad += _tell("a database changed after its check", plant.run_seal(twin))
     with _app(db) as (real, _, chat):
         bad += _tell("the running app", plant.run_app(real, chat))
+        sound = plant.run_sound(real, chat)
     say("Right answers let through")
+    blocked = [f"blocked or changed: {q} ({why})" for q, fine, why in sound if not fine]
+    say(f"  in the AI's words: {len(sound) - len(blocked)} of {len(sound)}")
+    for b in blocked:
+        say(f"    {b}")
+    bad += blocked
     bad += _questions(db, n, seed)[0]
     if bad:
         raise Failed(f"{len(bad)} thing{'s' if len(bad) > 1 else ''} wrong. Nothing should ship.")
@@ -264,7 +270,7 @@ def ship(db: Path = DB, raw: Path = RAW, *, tested: bool = False) -> None:
 def _refused() -> list[str]:
     """What the site's own checks stopped in the last day, from its log."""
     lines = json.loads(_cloud("logging", "read", f'resource.type="cloud_run_revision" AND resource.labels.service_name="{SITE["service"]}" AND jsonPayload.proof:*', "--freshness", "1d", "--limit", "200", "--format", "json") or "[]")
-    kept = [x["jsonPayload"] for x in lines if x["jsonPayload"].get("proof") in ("count", "leak", "question", "chart", "file")]
+    kept = [x["jsonPayload"] for x in lines if x["jsonPayload"].get("proof") in ("count", "leak", "question", "chart", "file", "broke")]
     return [f"{x['proof']}: {x.get('question') or x.get('title') or ''} ({'; '.join(map(str, (x.get('why') or [])[:2]))})" for x in kept]
 
 
@@ -294,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n", type=int)
     ap.add_argument("--seed", type=int)
     ap.add_argument("--no-tests", action="store_true", help="leave the test suite out, when it has just run")
+    ap.add_argument("--match", type=Path, help="live: the site has to be running exactly this database")
     ap.add_argument("--tell", default="", help="nightly: a command that takes a message for a person")
     a = ap.parse_args(argv)
     if a.what in ("live", "nightly") and not a.url:
@@ -303,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.what == "all":
         everything(a.db, a.raw, n=a.n or 300, seed=a.seed, tests=not a.no_tests)
     elif a.what == "live":
-        return 1 if live(a.url, a.raw, n=a.n or 20, seed=a.seed) else 0
+        return 1 if live(a.url, a.raw, n=a.n or 20, seed=a.seed, match=a.match) else 0
     elif a.what == "ship":
         ship(a.db, a.raw, tested=a.no_tests)
     else:

@@ -234,6 +234,7 @@ _RANK_ASKED = (
     (r"\bgr[eo]w\w*|\bgain\w*|\badded\b", "net_change", "net_change_pct", "up", "up"),
     (r"\bpeople\b|\bemployees\b|\bstaff\b|\bworkers\b|\bheadcount\b|\b(?:largest|biggest|smallest) (?:federal )?(?:department|agency|bureau|state|occupation)", "headcount", None, "people", ""),
 )
+_LEAVING_OUT = re.compile(r"\b(?:excluding|exclude|except(?: for)?|other than|besides|apart from|not counting|not including|leaving out|outside(?: of)?|without)\b(?: the)?")
 _STATES = (lambda t: dict(zip(t[::2], (n.replace("_", " ") for n in t[1::2]))))((
     "AL Alabama AK Alaska AZ Arizona AR Arkansas CA California CO Colorado CT Connecticut DE Delaware DC District_of_Columbia FL Florida GA Georgia HI Hawaii ID Idaho IL Illinois IN Indiana IA Iowa KS Kansas KY Kentucky LA Louisiana "
     "ME Maine MD Maryland MA Massachusetts MI Michigan MN Minnesota MS Mississippi MO Missouri MT Montana NE Nebraska NV Nevada NH New_Hampshire NJ New_Jersey NM New_Mexico NY New_York NC North_Carolina ND North_Dakota OH Ohio OK Oklahoma "
@@ -2597,6 +2598,32 @@ class ConversationalAnalyst:
             {"chart_type": "horizontal_bar", "title": title[0].upper() + title[1:], "subtitle": res["window_label"], "x_key": "name", "y_keys": [key], "unit": "pct" if key.endswith("_pct") else "count", "sort_order": "none"}, res)}, res)
         return self._from_summary(res, role, draft, chart, args, depts, f"Ranked by {_human_label(key)}, {by}")
 
+    def _everyone_but(self, low, role, subs, funcs, window):
+        """"How many people left, excluding Defense?" used to get Defense's own number. None when nothing is left out."""
+        out = _LEAVING_OUT.search(low)
+        if not out or subs or role.scope_level != "enterprise":
+            return None
+        gone = sorted({code for name, code in DEPT_ALIASES.items() if re.search(rf"\b{re.escape(name)}\b", low[out.end():])})
+        if not gone or any(re.search(rf"\b{re.escape(name)}\b", low[:out.start()]) for name in DEPT_ALIASES):
+            return None
+        others = [d for d in _DEPT_CODE_NAMES if d not in gone]
+        res = self.engine.query_workforce_summary(role, group_by="department", window=window, department_codes=others, major_functions=funcs, include_pay=False, sort_by="headcount", limit=12)
+        key, said = next(((key, said) for words, key, said in _COUNT_ASKED if re.search(words, low[:out.start()])), ("headcount", ""))
+        total = res["totals"].get({"separations": "total_seps", "core_retirements": "total_core_retirements", "reductions_in_force": "total_reductions_in_force", "core_vol_quits": "total_core_vol_quits",
+                                   "drp_exits": "total_drp_exits", "hires": "total_hires", "headcount": "total_headcount"}[key])
+        if total is None:
+            return None
+        base, start, end = res["period_months"]
+        span = f"in {_period_month_name(end)}" if start == end or key == "headcount" else f"from {_period_month_name(start)} through {_period_month_name(end)}"
+        left_out = " and ".join(_DEPT_CODE_NAMES[d] for d in gone)
+        what = said.format(who="the other agencies") if said else "work at the other agencies"
+        rows = sorted((r for r in res["rows"] if isinstance(r.get(key), int)), key=lambda r: -r[key])
+        draft = f"Leaving out {left_out}, **{total:,} people** {what} {span}. " + ", ".join(f"{_short_name(r['name'])} {r[key]:,}" for r in rows[:4]) + (" and the rest." if len(rows) > 4 else ".")
+        args = {k: v for k, v in {"group_by": "department", "window": window, "department_codes": others, "major_functions": funcs, "sort_by": key, "limit": 12}.items() if v is not None}
+        chart = self._render({"tool": "workforce_summary", "visual_kind": "chart", "args": args, "render_config": _render_config(
+            {"chart_type": "horizontal_bar", "title": f"{_human_label(key)} without {left_out}", "subtitle": res["window_label"], "x_key": "name", "y_keys": [key], "unit": "count", "sort_order": "desc"}, res)}, res)
+        return self._from_summary(res, role, draft, chart, args, others, f"Everyone but {left_out}")
+
     def _senior_share(self, by, role, depts, funcs, window):
         """How much of each group is GS-14, GS-15 or executive, with its average years of service."""
         res = self.engine.query_workforce_summary(role, group_by=by, window=window, department_codes=depts, major_functions=funcs, include_pay=False, sort_by="senior_band_pct", limit=12)
@@ -2801,6 +2828,9 @@ class ConversationalAnalyst:
 
         if ranked := self._ranked(low, role, depts, subs, funcs, window):
             return ranked
+
+        if rest := self._everyone_but(low, role, subs, funcs, window):
+            return rest
 
         # 0. Quick Factual Single-Entity Question (returns concise plain prose — NO forced chart/table!)
         is_quick_fact = (

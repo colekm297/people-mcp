@@ -193,6 +193,13 @@ def sums(con: duckdb.DuckDBPyConnection, report: Report) -> None:
             odd = con.execute(f"SELECT {code}, {name} FROM (SELECT DISTINCT {code}, {name} FROM {table}) t LEFT JOIN proof.labels l ON l.kind = '{kind}' AND l.code = t.{code} AND l.name = t.{name} WHERE l.code IS NULL LIMIT 3").fetchall()
             if odd:
                 say(f"{table}: {odd[0][0]} is called {odd[0][1]!r}, which OPM never calls it")
+    # The app looks names up here. A bureau that isn't listed can't be found, and a question about it gets everyone's number.
+    # The few that closed during the year aren't listed. The check on each question knows them by name.
+    lost = con.execute("SELECT count(*), min(o_name) FROM proof.names n LEFT JOIN orgs t ON t.sub_agency_code = n.o AND t.department_code = n.d AND t.agency_code = n.a "
+                       f"WHERE t.sub_agency_code IS NULL AND n.o IN (SELECT o FROM proof.staff WHERE p = '{ledger.MONTHS[-1]}')").fetchone()
+    extra = con.execute("SELECT count(*) FROM orgs t LEFT JOIN proof.names n ON t.sub_agency_code = n.o WHERE n.o IS NULL").fetchone()[0]
+    if lost[0] or extra:
+        say(f"orgs: {lost[0]} bureaus are missing from the directory, such as {lost[1]}, and {extra} are in it that OPM doesn't have")
     have = {r[0] for r in con.execute("SELECT DISTINCT department_code FROM cube_monthly_org").fetchall()}
     if have != set(codes.AGENCIES):
         say(f"agencies: the tables hold {sorted(have)}, not {sorted(codes.AGENCIES)}")

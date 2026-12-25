@@ -13,10 +13,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import count, sql
-from .ask import Asked, Reader, left_unasked, objections, wrong_people
+from .ask import ELSEWHERE, Asked, Reader, left_unasked, objections, wrong_people
 from .codes import AGENCIES
 from .count import FIGURES, Counter, People, Spec, Verdict, window
-from .words import LABELS, NOBODY, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
+from .words import CLAIM, LABELS, NOBODY, SENTENCES, Book, Fact, Table, drop, families_shown, plainly, read_csv, read_prose, read_visual
 
 COLUMN = {"department": "d", "agency": "a", "sub_agency": "o", "major_function": "work", "state": "state", "series": "s", "sub_function": "s",
           # the app's own names for the groups people are split into, by tool argument and by column
@@ -134,7 +134,13 @@ class Checked:
             if name in ("run_governed_sql", "run_sql_fallback") and isinstance(result, dict):
                 verdict, stopped = sql.recount(self._counter, str(kwargs.get("sql") or (args[0] if args else "")), result, role.scope_value if role.scope_level != "enterprise" else None)
             else:
-                verdict = self.recount(name, role, kwargs, result) if isinstance(result, dict) else None
+                try:
+                    verdict = self.recount(name, role, kwargs, result) if isinstance(result, dict) else None
+                except CheckFailed:
+                    raise
+                except Exception as exc:  # the check itself broke. The answer goes out marked as not checked, and someone hears about it
+                    verdict = None
+                    log("broke", tool=name, args=kwargs, why=[f"{type(exc).__name__}: {str(exc)[:300]}"])
             why = "" if verdict and not verdict.skipped else NOT_YET.get(name, "") if verdict is None else ", ".join(sorted({count.UNCOUNTED.get(k, NOT_YET.get(name, "")) for k in verdict.skipped} - {""}))
             if (w := _now.get()) is not None:
                 w.calls.append(Call(name, dict(kwargs), role, result, verdict, why))
@@ -408,6 +414,8 @@ class Gate:
             have = {s.by for s in specs} | {k for s in specs for k, _ in s.more} | {u for c in w.calls for u in c.verdict.uses} | {ANSWERED_BY[k] for c in w.calls for r in (c.result.get("rows") or [])[:8] for k in r if k in ANSWERED_BY and r[k] is not None and re.search(ANSWERED_BY[k + "?"], prose, re.I)}
             if missing := left_unasked(question, asked, have):
                 why.append(missing)
+        if asked.elsewhere and not re.search(re.escape(asked.elsewhere.removeprefix("the ")) + "|" + ELSEWHERE[asked.elsewhere].pattern, prose):
+            why.append(f"the question names {asked.elsewhere}, and this data doesn't cover it")
         if role.scope_level != "enterprise":  # this role only ever sees one bureau, and says so
             why = [x for x in why if "leaves out" in x or "this data runs" in x or "asks about 20" in x]
         if asked.floor:
@@ -423,6 +431,8 @@ class Gate:
 
     def _answers_it(self, asked: Asked, question: str, prose: str, visuals: list[dict[str, Any]], book: Book, w: Watch) -> None:
         """A question about hires has to get a number about hires, and "which had the most" has to get the name of the one that did."""
+        if asked.with_deferred and all(c.verdict for c in w.calls) and not self._with_the_deferred(asked, prose, book):
+            raise CheckFailed("question", ["the question asks for deferred resignations to be counted in, and the number leaves them out"])
         if asked.rank and all(c.verdict for c in w.calls) and re.search(r"\d", prose) and not self._names_the_most(asked, prose, book):
             raise CheckFailed("question", ["the question asks which one had the most or the least, and it didn't name the right one"])
         wanted = asked.measures & {"hired", "quit", "deferred", "retired", "laid_off", "let_go", "left"}
@@ -440,9 +450,23 @@ class Gate:
             say = {"hired": "hires", "quit": "quits", "deferred": "deferred resignations", "retired": "retirements", "laid_off": "layoffs", "let_go": "firings", "left": "exits"}
             raise CheckFailed("question", [f"the question is about {say[missing[0]]}, and it had no number for that"])
 
+    def _with_the_deferred(self, asked: Asked, prose: str, book: Book) -> bool:
+        """"Retired, including deferred resignations" has one number: everyone who left that way."""
+        way = "retired" if "retired" in asked.measures else "quit"
+        for t in book.tables:
+            whole = sum_people(t.verdict.truth.values())
+            if f"deferred_{way}" in whole:
+                each = [whole, *t.verdict.truth.values()]
+                return any(f"{c[way] + c[f'deferred_{way}']:,}" in prose for c in each if c.get(f"deferred_{way}"))
+        return True
+
     def _names_the_most(self, asked: Asked, prose: str, book: Book) -> bool:
         way, figures = asked.rank  # type: ignore[misc]
-        said = {n.code for n in book.names(prose)}
+        # The name has to be in the sentence that makes the claim, not only somewhere below it.
+        claims = [s for s in SENTENCES.split(prose) if CLAIM.search(s) and book.names(s)]
+        first = book.names(claims[0])[:1] if claims else []
+        only_one = len(claims) == 1 and not re.search(r"\b(?:than|unlike|compared|after|behind|besides|while|ahead of)\b", claims[0], re.I)
+        said = {n.code for n in (first if only_one else [n for s in claims for n in book.names(s)] if claims else book.names(prose))}
         ranked = False
         for t in book.tables:
             groups = {k: c for k, c in t.verdict.truth.items() if not isinstance(k, tuple) and str(k).lower() not in NOBODY and (not t.verdict.fits or k in t.verdict.fits)}
@@ -456,7 +480,7 @@ class Gate:
                 if len(held) < 2:
                     continue
                 ranked = True
-                best = max(held.values()) if way == "most" else min(held.values())
+                best = min(held.values()) if way == "least" or way == "fell" and figure.startswith("net_change") else max(held.values())
                 for k, x in held.items():
                     if abs(x - best) <= 0.5000001 * 10 ** -places and (str(k) in said or shown and str(k) not in shown and way == "least"):
                         return True
@@ -465,6 +489,8 @@ class Gate:
     def _fairly(self, prose: str, w: Watch, asked: Asked) -> str:
         """Ten months next to twelve, or a group whose code OPM changed partway through, always said out loud."""
         spans = {(c.verdict.spec.first, c.verdict.spec.last) for c in w.calls if c.verdict and c.verdict.spec and c.verdict.spec.by != "month"}
+        if any(c.verdict and c.verdict.spec and not c.verdict.spec.agencies and not c.verdict.spec.bureaus for c in w.calls):
+            prose = _SEVEN.sub(f"{len(AGENCIES)} agencies", prose)  # the AI counts departments and forgets NASA is in the numbers
         length = {_months(a, b) for a, b in spans}
         if len(length) > 1 and not re.search(r"\b(?:per|a|each) month\b|\bmonthly\b|\baverage\b|aren't alike|like for like", prose, re.I) and asked.measures & {"hired", "left", "quit", "deferred", "retired", "laid_off", "let_go"}:
             prose += "\n\nThese cover different lengths of time (" + " and ".join(f"{n} month{'s' if n > 1 else ''}" for n in sorted(length)) + "), so the totals can't be set side by side."
@@ -530,6 +556,9 @@ class Gate:
                 log("file", why=wrong[:5])
                 raise CheckFailed("count", wrong[:4])
         return text
+
+
+_SEVEN = re.compile(r"\b(?:7|seven) (?:(?:tracked|federal|cabinet|major|U\.S\.) ){0,3}departments\b(?!,? (?:and|plus) (?:the )?NASA)", re.I)
 
 
 def sum_people(groups: Any) -> People:

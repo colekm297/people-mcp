@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from .count import FIRST, LAST, Spec, shift
@@ -31,6 +32,7 @@ _NOISE = re.compile(r"^(?:the )?(?:department of the |department of |united stat
 _DASH = re.compile(r"[^a-z0-9&]+")
 
 
+@lru_cache(50_000)
 def plain(name: str) -> str:
     text = _DASH.sub(" ", (name or "").lower().replace("&", " and ").replace("'", "")).strip()
     text = re.sub(r"\bu s\b", "us", text)
@@ -39,6 +41,7 @@ def plain(name: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+@lru_cache(200_000)
 def fits(label: str, official: str, kind: str, code: str) -> bool:
     """Whether a label on a chart or in a sentence can only mean this agency. Shortened is fine, someone else's name is not."""
     said, real = plain(label), plain(official)
@@ -71,8 +74,19 @@ class Asked:
     groups: set[str] = field(default_factory=set)
     work: set[str] = field(default_factory=set)
     floor: tuple[str, int] | None = None
+    with_deferred: bool = False  # "retired, including deferred resignations"
+    elsewhere: str = ""  # an agency this data doesn't hold
     moving: bool = False  # asks how much something grew or shrank
     rank: tuple[str, tuple[str, ...]] | None = None  # "most" or "least", and the figures that would each be a fair way to rank it
+
+
+# Agencies people ask about that this data doesn't hold. In capitals where the letters are also a word.
+ELSEWHERE = {name: re.compile(words) for name, words in {
+    "Veterans Affairs": r"\bVA\b(?! (?:hiring|state))|(?i:\bveterans affairs\b|\bveterans health administration\b)", "the State Department": r"\bState Department\b|(?i:\bdepartment of state\b)", "Justice": r"\bDOJ\b|\bFBI\b|\bBOP\b|\bDEA\b|\bATF\b|(?i:\b(?:department of justice|justice department|bureau of prisons)\b)",
+    "Interior": r"\bDOI\b|(?i:\b(?:department of the interior|interior department|national park service|park service)\b)", "Energy": r"\bDOE\b|(?i:\b(?:department of energy|energy department)\b)", "Transportation": r"\bFAA\b|(?i:\b(?:department of transportation|transportation department)\b)",
+    "Education": r"(?i:\b(?:department of education|education department)\b)", "Housing and Urban Development": r"\bHUD\b", "the EPA": r"\bEPA\b|(?i:\benvironmental protection agency\b)", "Social Security": r"\bSSA\b|(?i:\bsocial security administration\b)",
+    "GSA": r"\bGSA\b|(?i:\bgeneral services administration\b)", "OPM": r"(?i:\b(?:work|works|working|left|people|staff|employees|hired|headcount) (?:at|in|by|for)? ?OPM\b)", "USAID": r"\bUSAID\b", "the Small Business Administration": r"\bSBA\b|(?i:\bsmall business administration\b)", "the Postal Service": r"\bUSPS\b|(?i:\bpostal service\b(?! agency))",
+}.items()}
 
 
 def _loose(form: str) -> str:
@@ -126,7 +140,8 @@ class Reader:
             q.measures.discard("headcount")  # "how many people quit" counts quits
         if "deferred" in q.measures and not re.search(r"\bquit|\bother resign|\bregular", low):
             q.measures.discard("quit")
-        if q.measures & {"retired", "quit"} and re.search(r"\b(?:including|counting|with|plus|along with)\b[^.?]{0,20}\b(?:deferred|drp|buyouts?)", low):
+        q.with_deferred = bool(q.measures & {"retired", "quit"}) and bool(re.search(r"\b(?:including|counting|with|plus|along with)\b[^.?]{0,20}\b(?:deferred|drp|buyouts?)", low))
+        if q.with_deferred:
             q.measures.discard("deferred")  # "retired, including deferred resignations" is a question about retiring
         for by, words in GROUPS:
             if words.search(low):
@@ -141,6 +156,7 @@ class Reader:
             q.groups.discard("month")
             q.dates, q.month, q.beyond = None, "", ""
         q.rank = _rank(low, bare, q)
+        q.elsewhere = next((name for name, words in ELSEWHERE.items() if words.search(question)), "")
         if m := _FLOOR.search(low):
             n = int(float(m["n"].replace(",", "")) * (1000 if m["k"] else 1))
             q.floor = ("over" if re.match(r"more|over|above|at least|bigger|larger", m["how"]) else "under", n)
@@ -196,6 +212,7 @@ GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((k, re.compile(p)) for k
     ("month", r"\b(?:monthly|by month|each month|per month|month[- ]by[- ]month|month over month|trend(?:s|line)?|over time)\b"),
     ("state", r"\b(?:by|across|per|each|which) (?:the )?(?:duty )?states?\b"), ("s", r"\b(?:by|across|per|each|which|what) (?:the )?(?:occupations?|job series|job titles?|jobs)\b"),
     ("band", r"\bby (?:pay |gs )?(?:grade|seniority|grade band)s?\b"), ("service", r"\bby (?:tenure|years of service|length of service)\b"), ("age", r"\bby age\b"), ("degree", r"\bby (?:education|degree)\b"),
+    ("lasting", r"\bby (?:type of )?appointment\b"), ("hours", r"\bby work schedule\b"), ("category", r"\bby occupational category\b"),
 ))
 _MONTHS = {m: i for i, names in enumerate(("january jan", "february feb", "march mar", "april apr", "may", "june jun", "july jul", "august aug", "september sept sep", "october oct", "november nov", "december dec"), 1) for m in names.split()}
 _MON = "(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
@@ -275,6 +292,8 @@ def wrong_people(question: str, q: Asked, kinds: list[set[tuple[str, bool]]], on
         if trait in TRAITS and not TRAITS[trait][0].search(low):
             out.append(f"the query only counts some people by {trait.replace('_', ' ')}, which the question never asked for")
     asked = q.measures & set(_KIND)
+    if kinds and q.with_deferred and any(how in ("quit", "retired") for k in kinds for how, _ in k) and not any(flag for k in kinds for _, flag in k):
+        out.append("the question asks for deferred resignations to be counted in, and the query leaves them out")
     if kinds and asked and all(how in ("quit", "retired", "laid off", "let go", "transferred", "other") for k in kinds for how, _ in k):
         together = len(asked) > 1 and re.search(r"\b(?:and|or|plus|both|combined)\b", low)
         fits_one = any(k and (any(all(_KIND[m](*x) for x in k) for m in asked) or together and all(any(_KIND[m](*x) for m in asked) for x in k)) for k in kinds)
@@ -334,7 +353,7 @@ def objections(q: Asked, specs: list[Spec], homes: dict[str, str], agencies_of: 
     if strangers and len(strangers) == sum(bool(s.agencies or s.bureaus) for s in specs):
         out.append(f"the numbers are for {strangers[0]}, which the question never mentions")
     for n in q.kept_out:
-        kept = [covers(s, n) for s in specs if not any(c in ("d", "a", "o") and n.code in v for c, v in s.never)]
+        kept = [how for s in specs if not any(c in ("d", "a", "o") and n.code in v for c, v in s.never) and (how := covers(s, n))]
         if kept and all(k == "filter" for k in kept):
             out.append(f"the question leaves out {n.text}, and the numbers are {n.text}'s own")
         elif kept and n.code not in taken_out:
@@ -353,7 +372,7 @@ def objections(q: Asked, specs: list[Spec], homes: dict[str, str], agencies_of: 
             out.append(f"the question asks about {q.month[:4]}-{q.month[4:]}, and the numbers cover {specs[0].first[:4]}-{specs[0].first[4:]} to {specs[0].last[:4]}-{specs[0].last[4:]}")
     for by in q.groups:
         if not any(s.by == by or s.split == by or (by == "d" and s.by == "a") or (by == "month" and s.by == "month") for s in specs):
-            if by in ("work", "month", "state", "s", "band", "service", "age", "degree"):
+            if by not in ("d", "o"):
                 out.append(f"the question asks for numbers by {SAID[by]}, and there are none")
     for s in specs:
         asked_for = q.work | set(sidebar.work if sidebar else ()) | set(earlier_work)
@@ -364,4 +383,4 @@ def objections(q: Asked, specs: list[Spec], homes: dict[str, str], agencies_of: 
     return list(dict.fromkeys(out))
 
 
-SAID = {"work": "kind of work", "month": "month", "state": "state", "s": "occupation", "band": "grade", "service": "years of service", "age": "age", "degree": "education", "o": "bureau", "d": "department"}
+SAID = {"work": "kind of work", "month": "month", "state": "state", "s": "occupation", "band": "grade", "service": "years of service", "age": "age", "degree": "education", "lasting": "appointment type", "hours": "work schedule", "category": "occupational category", "o": "bureau", "d": "department"}

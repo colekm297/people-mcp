@@ -92,17 +92,27 @@ _WIDE = frozenset(("d", "a", "o", "work", "s"))  # what the short form of the le
 _LISTS = (("staff", {"now": "true", **STAFF_BITS}), ("gone", EXIT_BITS), ("joined", HIRE_BITS))
 
 
+_ONE = ("band", "role", "service", "stem", "degree", "age", "hours", "lasting", "category", "state", "place", "member")  # one more trait at a time
+
+
 def shorten(con: duckdb.DuckDBPyConnection) -> None:
-    """The ledger again with one row per job, bureau and month, for the questions that need nothing else. Made from the ledger, never from the app's tables."""
+    """The ledger again in fewer rows, for the questions that need nothing else: one form by job and kind of work, and one for each other trait.
+    Made from the ledger, never from the app's tables."""
     for table, bits in _LISTS:
-        sums = ", ".join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "{b}"' for b, w in bits.items())
+        for trait in _ONE if table == "staff" else ():
+            sums = ", ".join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "n_{b}"' for b, w in bits.items())
+            con.execute(f"CREATE OR REPLACE TABLE proof.staff_by_{trait} AS SELECT p, d, a, o, {trait}, {sums} FROM proof.staff GROUP BY ALL ORDER BY p, d, o")
+        sums = ", ".join(f'coalesce(sum(n) FILTER ({w}), 0)::INT AS "n_{b}"' for b, w in bits.items())
         con.execute(f"CREATE OR REPLACE TABLE proof.{table}_short AS SELECT p, d, a, o, work, s, {sums} FROM proof.{table} GROUP BY ALL ORDER BY p, d, o")
 
 
 def _source(table: str, bits: dict[str, str], spec: Spec) -> tuple[str, list[str]]:
     """Which form of the ledger answers this, and how each count reads there."""
     if {spec.by, spec.split, *(c for c, _ in (*spec.more, *spec.never))} - {"", "month"} <= _WIDE:
-        return f"proof.{table}_short", [f'coalesce(sum("{b}"), 0)' for b in bits]
+        return f"proof.{table}_short", [f'coalesce(sum("n_{b}"), 0)' for b in bits]
+    others = ({spec.by, spec.split, *(c for c, _ in (*spec.more, *spec.never))} | ({"work"} if spec.work else set())) - {"", "month", "d", "a", "o"}
+    if table == "staff" and len(others) == 1 and (trait := next(iter(others))) in _ONE:
+        return f"proof.staff_by_{trait}", [f'coalesce(sum("n_{b}"), 0)' for b in bits]
     return f"proof.{table}", [f"coalesce(sum(n) FILTER ({w}), 0)" for w in bits.values()]
 
 

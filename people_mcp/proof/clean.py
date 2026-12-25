@@ -56,9 +56,34 @@ def _first(r: random.Random, counter: Counter) -> Item | None:
     return Item(f"Which {dict(d='department', o='bureau', s='occupation', state='state')[kind]} {words}{when}?", "" if places else f"{int(value):,}", spec, figure, names=(ordered[0], *called))
 
 
+SPLITS = {"age": "age bracket", "lasting": "appointment type", "hours": "work schedule", "degree": "education", "band": "grade", "service": "tenure band", "category": "occupational category"}
+
+
+def _split(r: random.Random, counter: Counter) -> Item | None:
+    """One agency's staff by one trait."""
+    trait, kind = r.choice(list(SPLITS)), r.choice(("d", "o"))
+    code = r.choice(AGENCIES if kind == "d" else list(BUREAUS))
+    spec = Spec(by=trait, **{"agencies" if kind == "d" else "bureaus": (code,)})
+    people = count(counter.con(), spec)[0]
+    groups = sorted((c["now"] for k, c in people.items() if c["now"] and str(k).lower() not in NOBODY), reverse=True)
+    if len(groups) < 2 or any(0 < c["now"] < 5 for c in people.values()):
+        return None
+    return Item(f"Break down headcount at {(SAID if kind == 'd' else BUREAUS)[code]} by {SPLITS[trait]}", f"{groups[0]:,}", spec, "headcount", also=tuple(f"{n:,}" for n in groups[:6]))
+
+
+def _without(r: random.Random, counter: Counter) -> Item | None:
+    """Everyone but one agency."""
+    code, (words, figure) = r.choice(AGENCIES), r.choice((("How many people left", "separations"), ("How many people were hired", "hires"), ("How many people quit", "core_vol_quits")))
+    spec = Spec(by="d")
+    rest = sum(int(FIGURES[figure][0](c) or 0) for k, c in count(counter.con(), spec)[0].items() if k != code)
+    return Item(f"{words}, excluding {SAID[code]}?", f"{rest:,}", spec, figure)
+
+
 def _wider(r: random.Random, counter: Counter) -> Item | None:
     """Two agencies side by side, one agency by kind of work, one agency month by month, or the one with the most."""
-    con, shape = counter.con(), r.randrange(4)
+    con, shape = counter.con(), r.randrange(6)
+    if shape > 3:
+        return _split(r, counter) if shape == 4 else _without(r, counter)
     if shape == 3:
         return _first(r, counter)
     when, dates = _dates(r)
